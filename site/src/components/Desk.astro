@@ -243,7 +243,6 @@ const appearsIn = (who: string) =>
   const night = desk.querySelector<HTMLElement>("#desk-night")!;
   const paper = (on: boolean) => (desk.dataset.paper = on ? "night" : "day");
   night.addEventListener("click", () => paper(flip(night)));
-  if (matchMedia("(prefers-color-scheme: dark)").matches) paper(flip(night));
 
   showSheet("mara");
   recount();

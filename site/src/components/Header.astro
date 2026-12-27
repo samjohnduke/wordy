@@ -1,6 +1,4 @@
 ---
-import { REPO_URL } from "../lib/site";
-
 const path = Astro.url.pathname;
 const links = [
   { href: "/download", label: "Download" },
@@ -21,9 +19,6 @@ const links = [
           {l.label}
         </a>
       ))}
-      <a href={REPO_URL} rel="noopener" class="repo">
-        GitHub
-      </a>
     </nav>
   </div>
 </header>
@@ -69,9 +64,6 @@ const links = [
     outline-offset: 3px;
   }
   @media (max-width: 480px) {
-    .repo {
-      display: none;
-    }
     nav {
       gap: 1rem;
       font-size: 0.9rem;

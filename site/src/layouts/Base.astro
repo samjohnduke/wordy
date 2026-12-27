@@ -10,6 +10,8 @@ interface Props {
   cloth?: keyof typeof CLOTHS;
   /** `cover` lies behind the page's opening, `band` holds the `band` slot, `plate` is the whole page. */
   binding?: "cover" | "band" | "plate";
+  /** `day` keeps the page on light paper whatever the reader's system prefers. */
+  paper?: "day";
 }
 
 const CLOTHS = {
@@ -22,13 +24,19 @@ const CLOTHS = {
   5: "#3a3d5c",
 };
 
-const { title, description, cloth = "front", binding = "band" } = Astro.props;
+const {
+  title,
+  description,
+  cloth = "front",
+  binding = "band",
+  paper,
+} = Astro.props;
 const canonical = new URL(Astro.url.pathname, Astro.site);
 const fullTitle = title === "Wordy" ? "Wordy" : `${title} · Wordy`;
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" data-paper={paper}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />

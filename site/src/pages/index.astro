@@ -1,69 +1,103 @@
 ---
 import Base from "../layouts/Base.astro";
 import Desk from "../components/Desk.astro";
-import { REPO_URL } from "../lib/site";
 
-const folder = [
-  ["project.loro", "The whole book and every change ever made to it"],
-  ["project.json", "The same thing in a form any program can read"],
-  ["snapshots", "Backups, made as you go"],
-  ["assets", "Pictures and files you attached"],
+const formats = [
+  [
+    "Word",
+    "in standard manuscript format, double-spaced, for agents and editors",
+  ],
+  ["EPUB", "for beta readers who’d rather hold it like a book"],
+  ["PDF", "for printing out and attacking with a pencil"],
 ];
 
-const rest = [
+const questions = [
   [
-    "Goals.",
-    "Set words a day, a target length and a deadline. Wordy keeps the streak and works out the pace.",
+    "Does Wordy use AI?",
+    "No. There’s no AI anywhere in Wordy, and your writing is never used to train any.",
   ],
   [
-    "Quiet.",
-    "Focus mode clears the desk and, in your browser, fades every paragraph but yours. Typewriter scrolling keeps that one in the middle.",
+    "Is it really free?",
+    "Yes, forever. There’s no trial to run out and no paid version.",
   ],
   [
-    "Comments.",
-    "Leave yourself notes in the margin, or share the project with an editor and let them.",
+    "Can I lose my work?",
+    "Wordy saves as you write. The desktop app also backs the book up every half hour, keeps a copy from each of the last 30 days you wrote, and opens the latest good one if the file is ever damaged.",
   ],
   [
-    "Gaps.",
-    "Type TK where you don’t know yet. Wordy lists every one that’s left to fill in.",
+    "Who can read my book?",
+    "Without an account it never leaves your computer. If you sync it, a copy is kept on Wordy’s server and shown only to you and the people you invite. That copy isn’t end-to-end encrypted, so if nobody else may ever hold it, use the desktop app without syncing.",
   ],
   [
-    "Search.",
-    "Find a phrase anywhere in the manuscript, the world or your notes, and jump to it.",
+    "What if Wordy goes away?",
+    "The desktop app needs no account and no connection, keeps the book on your own computer and exports to Word whenever you like. If you write in the browser, open the book there too and you’ll always have your own copy.",
   ],
   [
-    "Spelling.",
-    "Teach it your invented names once. The dictionary travels with the project.",
+    "What does it run on?",
+    "Macs with Apple silicon, Windows 10 or later, and Linux. On any other computer, use it in your browser.",
   ],
 ];
 ---
 
 <Base
   title="Wordy"
-  description="Wordy is a writing app for novels. Keep the manuscript, its world and your notes together, on macOS, Linux, Windows and the web."
+  description="Wordy is a free writing app for novelists. Keep your chapters, characters and notes in one place, in your browser or on your computer. No AI."
   binding="cover"
+  paper="day"
 >
   <section class="hero on-cloth">
     <div class="wrap">
       <h1>Write the whole book.</h1>
       <div class="pitch">
         <p>
-          Wordy keeps your chapters, the people in them and everything you
-          haven’t worked out yet in one place. Go on, this one’s unfinished.
+          Your chapters, your characters and your notes, all in one place. Start
+          in your browser now and carry on at your desk.
         </p>
         <div>
           <div class="cta">
             <a class="btn btn-primary" href="/app">
-              Write in your browser
+              Start writing
             </a>
             <a class="btn btn-secondary" href="/download">
               Download the app
             </a>
           </div>
-          <small>Free. Sign up with an email address and a passkey.</small>
+          <small>Free forever. No AI.</small>
         </div>
       </div>
       <Desk />
+    </div>
+  </section>
+
+  <section class="cast wrap">
+    <div>
+      <h2>Who was Mara’s sister again?</h2>
+      <p>
+        Give every person and place a page of their own. Wordy spots their names
+        as you write, nicknames included, so who they are and every scene
+        they’re in is one click away.
+      </p>
+    </div>
+    <div class="entry">
+      <h3>Ines Vane</h3>
+      <p>
+        Also called the keeper. Sister of <mark>Mara Vane</mark>. Counts things
+        when she’s frightened.
+      </p>
+      <dl>
+        <div>
+          <dt>Night watch</dt>
+          <dd>
+            <mark>The keeper</mark> had not slept in three days.
+          </dd>
+        </div>
+        <div>
+          <dt>The letter</dt>
+          <dd>
+            <mark>Ines</mark> read it once standing up and once sitting down.
+          </dd>
+        </div>
+      </dl>
     </div>
   </section>
 
@@ -100,46 +134,100 @@ const rest = [
     </blockquote>
   </section>
 
-  <section class="own">
+  <section class="editor">
     <div class="wrap">
       <div>
-        <h2>It’s your book, so it’s your folder.</h2>
+        <h2>Hand it to your editor.</h2>
         <p>
-          The desktop app keeps each project in an ordinary folder on your
-          computer. Copy the folder and you’ve copied the book. It works with no
-          connection and no account.
-        </p>
-        <p>
-          Sign in when you want the same project on another computer or in a
-          browser. Edits made apart come back together, even ones made offline.
-        </p>
-        <p>
-          When it’s finished, export it from the desktop app to Word, EPUB, PDF
-          or Markdown.
+          Invite them by email and they open the book in their browser, with
+          nothing to install. Let them edit and leave notes in the margin, or
+          only read.
         </p>
       </div>
-      <dl>
-        <div class="root">
-          <dt>The Lighthouse</dt>
-        </div>
-        {folder.map(([name, text]) => (
-          <div>
-            <dt>{name}</dt>
-            <dd>{text}</dd>
-          </div>
-        ))}
-      </dl>
+      <div class="marked">
+        <p>
+          By morning there was a rowboat on the shingle below the light, oars
+          shipped, <mark>dry as a church</mark>. Mar had tied knots like that
+          when they were girls. Badly, and twice.
+        </p>
+        <p class="note">
+          Lovely. But it rained all night in the last chapter. Would it be dry?
+        </p>
+      </div>
     </div>
   </section>
 
-  <section class="rest wrap">
-    <h2>For the long middle, too.</h2>
+  <section class="apart cloth" data-cloth="1">
+    <div class="wrap">
+      <h2>From the kitchen table to the train.</h2>
+      <p>
+        Sign in, and the same book is on your other computer and in your
+        browser. Write on both, even with no signal, and Wordy brings the
+        changes together.
+      </p>
+      <div class="sheets">
+        <figure>
+          <figcaption>At the kitchen table</figcaption>
+          <blockquote>
+            She counted the ships she could not see.{" "}
+            <ins>Seven, by the bells.</ins>
+          </blockquote>
+        </figure>
+        <figure>
+          <figcaption>On the train, no signal</figcaption>
+          <blockquote>
+            She counted the ships she could not see.{" "}
+            <ins>Mara would be on the fourth.</ins>
+          </blockquote>
+        </figure>
+        <figure>
+          <figcaption>Home again</figcaption>
+          <blockquote>
+            She counted the ships she could not see. Seven, by the bells. Mara
+            would be on the fourth.
+          </blockquote>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="out wrap">
     <div>
-      {rest.map(([name, text]) => (
-        <p>
-          <strong>{name}</strong> {text}
-        </p>
-      ))}
+      <h2>Then send it out.</h2>
+      <p>When the book is done, the desktop app exports it as:</p>
+      <ul>
+        {formats.map(([name, text]) => (
+          <li>
+            <strong>{name}</strong> {text}
+          </li>
+        ))}
+      </ul>
+    </div>
+    <div class="manuscript" aria-hidden="true">
+      <span>THE LIGHTHOUSE / 1</span>
+      <strong>The keeper</strong>
+      <p>
+        The keeper had not slept in three days. The lamp turned, and turned, and
+        the sea came up the rocks like something hungry.
+      </p>
+      <p>
+        She counted the ships she could not see. Seven, by the bells. Mara would
+        be on the fourth, if the letter was true.
+      </p>
+    </div>
+  </section>
+
+  <section class="questions">
+    <div class="wrap">
+      <h2>Before you trust us with a novel</h2>
+      <dl>
+        {questions.map(([question, answer]) => (
+          <div>
+            <dt>{question}</dt>
+            <dd>{answer}</dd>
+          </div>
+        ))}
+      </dl>
     </div>
   </section>
 
@@ -148,20 +236,12 @@ const rest = [
       <h2>Chapter one is waiting.</h2>
       <div class="cta">
         <a class="btn btn-primary" href="/app">
-          Write in your browser
+          Start writing
         </a>
         <a class="btn btn-secondary" href="/download">
           Download the app
         </a>
       </div>
-      <p>
-        Free, for macOS, Linux and Windows. It’s one person’s writing tool,
-        shared in case it’s useful to you, and the{" "}
-        <a href={REPO_URL} rel="noopener">
-          source is public
-        </a>
-        .
-      </p>
     </div>
   </section>
 </Base>
@@ -204,7 +284,12 @@ const rest = [
     line-height: 1.05;
     letter-spacing: -0.02em;
   }
-  .drafts {
+  .cast,
+  .drafts,
+  .editor,
+  .apart,
+  .out,
+  .questions {
     padding-block: clamp(5rem, 11vw, 9rem);
   }
   .drafts .intro {
@@ -257,12 +342,12 @@ const rest = [
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
-  blockquote {
+  .drafts blockquote {
     margin: clamp(2rem, 5vw, 3.5rem) 0 0;
     font: clamp(1.6rem, 3.9vw, 2.9rem) / 1.4 var(--serif);
     text-wrap: pretty;
   }
-  del {
+  .drafts del {
     color: var(--muted);
     text-decoration-color: var(--accent);
     text-decoration-thickness: 2px;
@@ -282,61 +367,151 @@ const rest = [
     text-decoration: none;
   }
 
-  .own {
-    padding-block: clamp(4rem, 9vw, 7.5rem);
-    background: var(--paper-2);
-  }
-  .own .wrap {
+  .cast,
+  .editor .wrap,
+  .out {
     display: grid;
     gap: 3rem 5rem;
     align-items: center;
   }
-  .own p {
+  :is(.cast, .editor, .apart, .out) p {
     max-width: 34em;
+    text-wrap: pretty;
   }
-  .own dl {
-    margin: 0;
-    font-size: 1.05rem;
-  }
-  .own dl div:not(.root) {
-    position: relative;
-    margin-left: 0.6rem;
-    padding: 0.75rem 0 0.75rem 2rem;
-    border-left: 2px solid var(--rule);
-  }
-  .own dl div:not(.root)::before {
-    content: "";
-    position: absolute;
-    top: 1.55rem;
-    left: 0;
-    width: 1.25rem;
-    border-top: 2px solid var(--rule);
-  }
-  .own dl div:last-child {
-    border-image: linear-gradient(var(--rule) 1.6rem, transparent 1.6rem) 1;
-  }
-  .own dt {
-    font: 700 1.25rem var(--serif);
-  }
-  .own .root dt {
-    font-size: 1.7rem;
-  }
-  .own dd {
-    margin: 0;
-    color: var(--ink-2);
+  mark {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: inherit;
   }
 
-  .rest {
-    display: grid;
-    gap: 2rem 5rem;
-    padding-block: clamp(5rem, 11vw, 9rem);
+  .entry {
+    font: 1.3rem/1.5 var(--serif);
   }
-  .rest h2 {
+  .entry h3 {
+    margin-bottom: 0.25rem;
+    font-size: 2.1rem;
+  }
+  .entry dl {
+    margin: 1.75rem 0 0;
+  }
+  .entry dl div {
+    padding-block: 0.9rem;
+    border-top: 1px solid var(--rule);
+  }
+  .entry dt {
+    color: var(--accent);
+  }
+  .entry dd {
     margin: 0;
   }
-  .rest p {
-    margin: 0 0 1.1rem;
-    font: 1.3rem/1.55 var(--serif);
+
+  .drafts {
+    padding-top: 0;
+  }
+
+  .editor,
+  .questions {
+    background: var(--paper-2);
+  }
+  .marked {
+    display: grid;
+    gap: 1.5rem;
+    padding: clamp(1.5rem, 4vw, 2.75rem);
+    border-radius: 6px;
+    background: var(--sheet);
+    font: 1.35rem/1.65 var(--serif);
+  }
+  .marked p {
+    margin: 0;
+  }
+  .marked .note {
+    padding-left: 1rem;
+    border-left: 3px solid var(--accent);
+    color: var(--accent);
+    font-size: 1.15rem;
+    font-style: italic;
+    line-height: 1.45;
+  }
+
+  .apart h2 {
+    max-width: 12em;
+  }
+  .sheets {
+    display: grid;
+    gap: 1.25rem;
+    margin-top: clamp(2rem, 5vw, 3.5rem);
+  }
+  figure {
+    margin: 0;
+    padding: 1.5rem;
+    border-radius: 6px;
+    background: var(--sheet);
+    color: var(--ink);
+  }
+  figcaption {
+    margin-bottom: 0.75rem;
+    color: var(--muted);
+    font-size: 0.95rem;
+  }
+  figure blockquote {
+    margin: 0;
+    font: 1.25rem/1.55 var(--serif);
+  }
+
+  .out ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font: 1.3rem/1.5 var(--serif);
+  }
+  .out li {
+    max-width: 26em;
+    padding-block: 0.6rem;
+  }
+  .manuscript {
+    justify-self: center;
+    display: flex;
+    flex-direction: column;
+    width: min(100%, 27rem);
+    aspect-ratio: 8.5 / 11;
+    padding: 1.75rem 3.2rem 0;
+    overflow: hidden;
+    background: #fff;
+    color: #1e1d24;
+    box-shadow:
+      0 1px 2px rgb(0 0 0 / 0.2),
+      0 24px 50px -24px rgb(0 0 0 / 0.4);
+    font:
+      0.95rem/2 "Times New Roman",
+      Times,
+      serif;
+  }
+  .manuscript span {
+    text-align: right;
+  }
+  .manuscript strong {
+    margin: 22% 0 1rem;
+    text-align: center;
+  }
+  .manuscript p {
+    margin: 0;
+    text-indent: 2.4em;
+  }
+
+  .questions h2 {
+    margin-bottom: clamp(2rem, 5vw, 3.5rem);
+  }
+  .questions dl {
+    display: grid;
+    gap: 2rem 5rem;
+    margin: 0;
+  }
+  .questions dt {
+    margin-bottom: 0.35rem;
+    font: 700 1.35rem/1.3 var(--serif);
+  }
+  .questions dd {
+    max-width: 34em;
+    margin: 0;
     text-wrap: pretty;
   }
 
@@ -347,19 +522,20 @@ const rest = [
     margin-bottom: 1.75rem;
     font-size: clamp(2.6rem, 7vw, 5.4rem);
   }
-  .back p {
-    max-width: 36em;
-    margin: 2.5rem 0 0;
-  }
-  .back a:not(.btn) {
-    color: inherit;
+  @media (max-width: 480px) {
+    .manuscript {
+      padding-inline: 2rem;
+    }
   }
   @media (min-width: 860px) {
-    .own .wrap {
+    .cast,
+    .editor .wrap,
+    .out,
+    .questions dl {
       grid-template-columns: 1fr 1fr;
     }
-    .rest {
-      grid-template-columns: 2fr 3fr;
+    .sheets {
+      grid-template-columns: repeat(3, 1fr);
     }
     .drafts .intro {
       grid-template-columns: 3fr 2fr;

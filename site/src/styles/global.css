@@ -44,8 +44,12 @@
   color-scheme: light dark;
 }
 
+[data-paper="day"] {
+  color-scheme: light;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-paper="day"]) {
     --paper: #1e1d24;
     --paper-2: #28272f;
     --paper-3: #34333c;
