@@ -1,0 +1,42 @@
+---
+interface Props {
+  lit?: boolean;
+}
+const { lit = true } = Astro.props;
+const rays = Array.from({ length: 13 }, (_, index) => {
+  const angle = Math.PI + (Math.PI * index) / 12;
+  const [near, far] = [26, index % 2 ? 46 : 62];
+  return {
+    x1: 80 + Math.cos(angle) * near,
+    y1: 62 + Math.sin(angle) * near,
+    x2: 80 + Math.cos(angle) * far,
+    y2: 62 + Math.sin(angle) * far,
+  };
+});
+---
+
+<svg viewBox="0 0 160 152" aria-hidden="true">
+  {lit && rays.map((ray) => <line {...ray} />)}
+  <path d="M69 56a11 11 0 0 1 22 0zM80 45v-6M67 56h26M71 56v14M89 56v14M80 56v14"></path>
+  <path d="M64 70h32v5H64zM68 75l-6 53h36l-6-53"></path>
+  <path class="solid" d="M66.5 88h27l1.6 14h-30.2z"></path>
+  <path d="M76 128v-11a4 4 0 0 1 8 0v11"></path>
+  <path d="M34 134c6-7 14-8 28-6h36c14-2 22-1 28 6"></path>
+  <path d="M12 140q8.5-6 17 0t17 0 17 0 17 0 17 0 17 0 17 0 17 0M29 148q8.5-6 17 0t17 0 17 0 17 0 17 0 17 0"></path>
+</svg>
+
+<style>
+  svg {
+    display: block;
+    width: 9.5rem;
+    margin-inline: auto;
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .solid {
+    fill: var(--accent);
+  }
+</style>

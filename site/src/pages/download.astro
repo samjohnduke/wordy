@@ -19,92 +19,146 @@ const platforms = (Object.keys(ASSETS) as Platform[]).map((p) => ({
 <Base
   title="Download"
   description="Download Wordy for macOS (Apple Silicon), Linux (x86_64) or Windows (x86_64), or build it from source with Cargo."
+  cloth={1}
 >
-  <section class="section">
-    <div class="wrap">
-      <p class="eyebrow">Download</p>
-      <h1>Get Wordy</h1>
-      {release ? (
-        <p class="lede">
-          Latest release <strong>{release.version}</strong>, published{" "}
-          {formatDate(release.publishedAt)}.
-          <a href={`/changelog#v${release.version}`}>Release notes</a>
+  <Fragment slot="band">
+    <h1>Get Wordy</h1>
+    {release ? (
+      <Fragment>
+        <p>
+          Version {release.version}, from {formatDate(release.publishedAt)}. See{" "}
+          <a href={`/changelog#v${release.version}`}>what’s new</a>.
         </p>
-      ) : (
-        <p class="lede">
-          There is no packaged release yet. The first one appears here as soon
-          as it is tagged; until then you can build Wordy from source below.
-        </p>
-      )}
-
-      <div class="grid">
-        {platforms.map((p) => (
-          <div class="card plat">
-            <h2>{p.label}</h2>
-            <p class="muted">{p.detail}</p>
-            {p.asset ? (
-              <>
-                <a class="btn btn-primary" href={p.asset.url} download>
-                  Download {p.asset.name}
+        <div class="cta">
+          {platforms.map(
+            (p, index) =>
+              p.asset && (
+                <a
+                  class="btn btn-primary"
+                  href={p.asset.url}
+                  data-get={p.key}
+                  hidden={index > 0}
+                  download
+                >
+                  Download for {p.label}
                 </a>
-                <p class="muted small">
-                  {formatSize(p.asset.size)} ·{" "}
-                  <a href={`${p.asset.url}.sha256`}>SHA-256</a>
-                </p>
-              </>
-            ) : (
-              <>
-                <span class="btn btn-primary" aria-disabled="true">
-                  Not released yet
-                </span>
-                <p class="muted small">
-                  Will be <code>{p.name}</code> on the{" "}
-                  <a href={RELEASES_URL}>releases page</a>.
-                </p>
-              </>
-            )}
-          </div>
-        ))}
-      </div>
+              ),
+          )}
+          <a class="btn btn-secondary" href="/app">
+            Write in your browser
+          </a>
+        </div>
+      </Fragment>
+    ) : (
+      <Fragment>
+        <p>
+          The desktop app hasn’t had its first release yet. You can start your
+          book in the browser today and pick it up in the app later.
+        </p>
+        <div class="cta">
+          <a class="btn btn-primary" href="/app">
+            Write in your browser
+          </a>
+          <a class="btn btn-secondary" href="#source">
+            Build the app yourself
+          </a>
+        </div>
+      </Fragment>
+    )}
+  </Fragment>
 
-      <div class="prose notes">
-        <h2>After downloading</h2>
-        <h3>macOS</h3>
-        <p>
-          Unzip and drag <code>Wordy.app</code> to Applications. The build is
-          not signed or notarised, so Gatekeeper will refuse it the first time.
-          Either right-click the app and choose Open, or clear the quarantine
-          flag once:
-        </p>
-        <pre><code>xattr -dr com.apple.quarantine /Applications/Wordy.app</code></pre>
-        <h3>Linux</h3>
-        <p>
-          Extract the archive and run the installer. It copies the binary to{" "}
-          <code>~/.local/bin</code>
-          and adds a launcher entry and icon under <code>~/.local/share</code>;
-          no root needed. Run it again with <code>--uninstall</code> to remove
-          everything.
-        </p>
-        <pre><code>tar xzf wordy-linux-x86_64.tar.gz
+  <div class="wrap sections">
+    <section>
+      <h2>{release ? "Every platform" : "Where it will run"}</h2>
+      <ul class="rows">
+        {platforms.map((p) => (
+          <li>
+            <div>
+              <strong>{p.label}</strong>
+              <span class="muted">{p.detail}</span>
+            </div>
+            {p.asset && (
+              <span>
+                <a href={p.asset.url} download>
+                  Download
+                </a>
+                , {formatSize(p.asset.size)} (
+                <a href={`${p.asset.url}.sha256`}>checksum</a>)
+              </span>
+            )}
+          </li>
+        ))}
+        <li>
+          <div>
+            <strong>Web</strong>
+            <span class="muted">
+              Any current browser, including on a tablet
+            </span>
+          </div>
+          <a href="/app">Open</a>
+        </li>
+      </ul>
+    </section>
+
+    {release && (
+      <section>
+        <h2>Installing it</h2>
+        <div>
+          <details name="platform" data-platform="mac">
+            <summary>macOS</summary>
+            <div>
+              <p>
+                Unzip and drag <code>Wordy.app</code> to Applications. The build
+                is not signed or notarised, so Gatekeeper will refuse it the
+                first time. Either right-click the app and choose Open, or clear
+                the quarantine flag once:
+              </p>
+              <pre><code>xattr -dr com.apple.quarantine /Applications/Wordy.app</code></pre>
+            </div>
+          </details>
+          <details name="platform" data-platform="linux">
+            <summary>Linux</summary>
+            <div>
+              <p>
+                Extract the archive and run the installer. It copies the binary
+                to <code>~/.local/bin</code>
+                and adds a launcher entry and icon under{" "}
+                <code>~/.local/share</code>; no root needed. Run it again with{" "}
+                <code>--uninstall</code> to remove everything.
+              </p>
+              <pre><code>tar xzf wordy-linux-x86_64.tar.gz
 cd wordy-*-linux-x86_64
 ./install.sh</code></pre>
-        <p class="muted">
-          The binary needs Wayland or X11, Vulkan, fontconfig and ALSA at
-          runtime. Most desktop distributions have these already.
-        </p>
-        <h3>Windows</h3>
-        <p>
-          Unzip and run <code>Wordy.exe</code> from wherever you put it; there is
-          no installer. The build is not signed, so SmartScreen will object the
-          first time: click <em>More info</em>, then <em>Run anyway</em>.
-        </p>
-        <p class="muted">
-          The Windows build is compiled and launch-checked on GitHub's Windows
-          runners but has not been used on a real Windows machine yet. If
-          something looks wrong, please <a href={`${REPO_URL}/issues`}>say so</a>.
-        </p>
+              <p class="muted">
+                The binary needs Wayland or X11, Vulkan, fontconfig and ALSA at
+                runtime. Most desktop distributions have these already.
+              </p>
+            </div>
+          </details>
+          <details name="platform" data-platform="windows">
+            <summary>Windows</summary>
+            <div>
+              <p>
+                Unzip and run <code>Wordy.exe</code> from wherever you put it;
+                there is no installer. The build is not signed, so SmartScreen
+                will object the first time: click <em>More info</em>, then{" "}
+                <em>Run anyway</em>.
+              </p>
+              <p class="muted">
+                The Windows build is compiled and launch-checked on GitHub's
+                Windows runners but has not been used on a real Windows machine
+                yet. If something looks wrong, please{" "}
+                <a href={`${REPO_URL}/issues`}>say so</a>.
+              </p>
+            </div>
+          </details>
+        </div>
+      </section>
+    )}
 
-        <h2>Build from source</h2>
+    <section id="source">
+      <h2>Build it yourself</h2>
+      <div>
         <p>
           Wordy is a Rust workspace. With a stable toolchain from{" "}
           <a href="https://rustup.rs">rustup</a>:
@@ -118,7 +172,8 @@ cargo build --release
           fontconfig, freetype, ALSA, Vulkan, OpenSSL); the exact apt list is in
           the repository's CI workflow. On macOS the Xcode command line tools
           are enough. On Windows you need the Visual Studio Build Tools with the
-          C++ workload and a Windows SDK. <code>packaging/linux/install.sh</code> and
+          C++ workload and a Windows SDK.{" "}
+          <code>packaging/linux/install.sh</code> and
           <code>packaging/macos/bundle.sh</code> turn a release build into the
           same install or app bundle as the downloads above.
         </p>
@@ -127,25 +182,68 @@ cargo build --release
           <a href={RELEASES_URL}>GitHub releases page</a>.
         </p>
       </div>
-    </div>
-  </section>
+    </section>
+  </div>
 </Base>
 
+<script>
+  const agent = navigator.userAgent;
+  const mine = /Windows/.test(agent)
+    ? "windows"
+    : /Linux/.test(agent) && !/Android/.test(agent)
+      ? "linux"
+      : "mac";
+  const buttons = document.querySelectorAll<HTMLElement>("[data-get]");
+  if ([...buttons].some((one) => one.dataset.get === mine))
+    for (const one of buttons) one.hidden = one.dataset.get !== mine;
+  document.querySelector(`[data-platform="${mine}"]`)?.setAttribute("open", "");
+</script>
+
 <style>
-  .grid {
+  .cta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
     margin-top: 2rem;
   }
-  .plat h2 {
-    margin-bottom: 0.2rem;
+  .btn[hidden] {
+    display: none;
   }
-  .plat .btn {
-    margin-top: 0.75rem;
+  .sections {
+    display: grid;
+    gap: clamp(3rem, 7vw, 5rem);
+    padding-block: clamp(3rem, 6vw, 4.5rem);
   }
-  .small {
-    font-size: 0.9rem;
-    margin: 0.75rem 0 0;
+  section {
+    display: grid;
+    gap: 1rem 4rem;
+    scroll-margin-top: 2rem;
   }
-  .notes {
-    margin-top: 3rem;
+  section > div {
+    min-width: 0;
+    max-width: 44em;
+  }
+  h2 {
+    margin: 0;
+    font-size: 1.9rem;
+  }
+  .rows li:first-child {
+    padding-top: 0.35rem;
+  }
+  .rows strong {
+    font: 700 1.4rem var(--serif);
+  }
+  details {
+    border-bottom: 1px solid var(--rule);
+  }
+  summary {
+    padding: 0.7rem 0;
+    font: 700 1.4rem var(--serif);
+    cursor: pointer;
+  }
+  @media (min-width: 860px) {
+    section {
+      grid-template-columns: 17rem minmax(0, 1fr);
+    }
   }
 </style>

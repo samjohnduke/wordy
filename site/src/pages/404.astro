@@ -1,16 +1,32 @@
 ---
 import Base from "../layouts/Base.astro";
+import Plate from "../components/Plate.astro";
 ---
 
-<Base title="Not found" description="That page does not exist.">
-  <section class="section">
-    <div class="wrap">
-      <p class="eyebrow">404</p>
-      <h1>Nothing here.</h1>
-      <p class="lede">
-        Try the <a href="/">front page</a>, <a href="/download">downloads</a> or
-        the <a href="/changelog">changelog</a>.
-      </p>
-    </div>
-  </section>
+<Base
+  title="Not found"
+  description="That page does not exist."
+  binding="plate"
+  cloth={5}
+>
+  <Plate title="Nothing out here" lit={false}>
+    <p>
+      There’s no page at this address. It may have moved, or the link may have
+      lost a letter on the way.
+    </p>
+    <a class="btn btn-primary" href="/">
+      Back to the front page
+    </a>
+    <p class="also">
+      Or go to <a href="/app">your projects</a>,{" "}
+      <a href="/download">download</a> or the <a href="/changelog">changelog</a>
+      .
+    </p>
+  </Plate>
 </Base>
+
+<style>
+  .also {
+    margin-top: 1.25rem;
+  }
+</style>

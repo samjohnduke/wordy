@@ -12,76 +12,93 @@ const rendered = await Promise.all(
 );
 ---
 
-<Base title="Changelog" description="What changed in each release of Wordy.">
-  <section class="section">
-    <div class="wrap">
-      <p class="eyebrow">Changelog</p>
-      <h1>What's new</h1>
-      <p class="lede">
-        One entry per release. Binaries for each are on the{" "}
-        <a href={RELEASES_URL}>releases page</a>; there is also an{" "}
-        <a href="/changelog.xml">RSS feed</a>.
-      </p>
+<Base
+  title="Changelog"
+  description="What changed in each release of Wordy."
+  cloth={2}
+>
+  <Fragment slot="band">
+    <h1>What’s new</h1>
+    <p>
+      Everything that changed, version by version. Follow along by{" "}
+      <a href="/changelog.xml">RSS</a>, or see the{" "}
+      <a href={RELEASES_URL}>releases on GitHub</a>.
+    </p>
+  </Fragment>
 
-      {rendered.map((e) => (
-        <article id={`v${e.data.version}`} class="release">
-          <header>
-            <h2>
-              <a href={`#v${e.data.version}`}>{e.data.version}</a>{" "}
-              <span class="t">{e.data.title}</span>
-            </h2>
-            <time
-              datetime={e.data.date.toISOString().slice(0, 10)}
-              class="muted"
-            >
+  <div class="wrap">
+    {rendered.map((e) => (
+      <article id={`v${e.data.version}`}>
+        <header>
+          <h2>{e.data.title}</h2>
+          <p>
+            <a href={`#v${e.data.version}`}>Version {e.data.version}</a>,{" "}
+            <time datetime={e.data.date.toISOString().slice(0, 10)}>
               {formatDate(e.data.date)}
             </time>
-          </header>
-          <div class="prose">
-            <e.Content />
-          </div>
-        </article>
-      ))}
-    </div>
-  </section>
+          </p>
+        </header>
+        <div class="notes">
+          <e.Content />
+        </div>
+      </article>
+    ))}
+  </div>
 </Base>
 
 <style>
-  .release {
-    display: grid;
-    gap: 0.5rem 3rem;
-    padding-block: 2.2rem;
+  article {
+    padding-block: clamp(3rem, 6vw, 5rem);
+  }
+  article + article {
     border-top: 1px solid var(--rule);
-    margin-top: 1rem;
   }
-  @media (min-width: 800px) {
-    .release {
-      grid-template-columns: 14rem 1fr;
+  header h2 {
+    margin: 0;
+    font-size: clamp(2.2rem, 5vw, 3.4rem);
+    letter-spacing: -0.02em;
+  }
+  header p {
+    margin: 0.5rem 0 0;
+    color: var(--muted);
+  }
+  .notes {
+    display: grid;
+    gap: 0.5rem 4rem;
+    margin-top: 2rem;
+  }
+  .notes :global(> *) {
+    min-width: 0;
+    max-width: 40em;
+    margin: 0;
+  }
+  .notes :global(> p) {
+    font: 1.35rem/1.5 var(--serif);
+  }
+  .notes :global(> h2) {
+    margin-top: 2rem;
+    font-size: 1.5rem;
+  }
+  .notes :global(ul) {
+    padding: 0;
+    list-style: none;
+  }
+  .notes :global(li) {
+    margin-bottom: 0.9rem;
+    text-wrap: pretty;
+  }
+  @media (min-width: 860px) {
+    .notes {
+      grid-template-columns: 13rem minmax(0, 1fr);
     }
-  }
-  .release header h2 {
-    font-size: 1.6rem;
-    margin-bottom: 0.2rem;
-  }
-  .release header h2 a {
-    color: var(--ink);
-    text-decoration: none;
-  }
-  .release header h2 a:hover {
-    color: var(--accent);
-  }
-  .t {
-    display: block;
-    font-size: 1.1rem;
-    font-weight: 400;
-    color: var(--ink-2);
-  }
-  .release .prose :global(h2),
-  .release .prose :global(h3) {
-    font-size: 1.15rem;
-    margin-top: 1.2em;
-  }
-  .release .prose :global(> :first-child) {
-    margin-top: 0;
+    .notes :global(> *) {
+      grid-column: 2;
+    }
+    .notes :global(> h2) {
+      grid-column: 1;
+    }
+    .notes :global(> h2 + *) {
+      margin-top: 2.15rem;
+    }
   }
 </style>

@@ -6,7 +6,7 @@
 //   pnpm wrangler dev --port 8787   (in another terminal)
 //   pnpm test:e2e
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -134,7 +134,7 @@ function newestMail(sinceMs) {
       }
     }
   };
-  walk(MAIL_DIR);
+  if (existsSync(MAIL_DIR)) walk(MAIL_DIR);
   return best ? readFileSync(best.path, "utf8") : null;
 }
 
@@ -196,7 +196,7 @@ try {
   }
   let mail = null;
   for (let i = 0; i < 50 && !mail; i++) {
-    mail = newestMail(t0 - 1000);
+    mail = newestMail(t0);
     if (!mail) await sleep(100);
   }
   assert(mail, "no email written under .wrangler/tmp/email");
@@ -226,7 +226,7 @@ try {
     await page.waitFor(`document.body.innerText.includes('You are in')`);
     await page.goto(BASE + "/account");
     const text = await page.eval(`document.querySelector('main').innerText`);
-    assert(/you are (a reader|an editor)/.test(text), `project not listed on the account page:\n${text}`);
+    assert(/Shared with you to (read|edit)/.test(text), `project not listed on the account page:\n${text}`);
     console.log(`joined as ${EMAIL}`);
   } else {
     await page.waitFor("location.pathname === '/account'");

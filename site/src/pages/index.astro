@@ -1,105 +1,128 @@
 ---
 import Base from "../layouts/Base.astro";
-import AppMock from "../components/AppMock.astro";
+import Desk from "../components/Desk.astro";
 import { REPO_URL } from "../lib/site";
 
-const spaces = [
-  {
-    name: "Manuscript",
-    text: "Acts, chapters and scenes in a tree you can drag around. Each scene is rich text with its own versions, tags, status and word count.",
-  },
-  {
-    name: "World",
-    text: "Characters, locations, cultures, systems and objects as sheets with fields, relations and aliases. Every mention in the manuscript is detected and linked back.",
-  },
-  {
-    name: "Notes",
-    text: "Research, outlines, loose threads. Same editor, same links, same search, kept out of the manuscript word count.",
-  },
+const folder = [
+  ["project.loro", "The whole book and every change ever made to it"],
+  ["project.json", "The same thing in a form any program can read"],
+  ["snapshots", "Backups, made as you go"],
+  ["assets", "Pictures and files you attached"],
 ];
 
-const features = [
+const rest = [
   [
-    "A real editor",
-    "Bold, italic, underline, strikethrough, highlight colours, smart quotes and dashes, inline comments, find and replace, rich copy and paste.",
+    "Goals.",
+    "Set words a day, a target length and a deadline. Wordy keeps the streak and works out the pace.",
   ],
   [
-    "Links and mentions",
-    "Link to an entity explicitly, or let Wordy spot names and aliases as you type. Backlinks are indexed; the reference pane pins whatever you click.",
+    "Quiet.",
+    "Focus mode clears the desk and, in your browser, fades every paragraph but yours. Typewriter scrolling keeps that one in the middle.",
   ],
   [
-    "Versions and history",
-    "Snapshot a scene and diff it against the live text. Every keystroke is kept in the document's history, with rolling backups on disk.",
+    "Comments.",
+    "Leave yourself notes in the margin, or share the project with an editor and let them.",
   ],
   [
-    "Goals and reports",
-    "A daily word goal, a streak, a manuscript target and a deadline. Reports by chapter, by day and by entity.",
+    "Gaps.",
+    "Type TK where you don’t know yet. Wordy lists every one that’s left to fill in.",
   ],
   [
-    "Export",
-    "Manuscript to .docx, .epub, .pdf and Markdown. Quotes to a PNG snippet. The whole project to a zip.",
+    "Search.",
+    "Find a phrase anywhere in the manuscript, the world or your notes, and jump to it.",
   ],
   [
-    "Sync between your machines",
-    "Link each computer to your account and a project follows you, live. Changes merge without conflicts, because the document is a CRDT. Share a project with an editor or a reader.",
-  ],
-  [
-    "Focus",
-    "Focus mode, typewriter scrolling, split panes, a command palette and keyboard navigation through the whole tree.",
-  ],
-  [
-    "Spellcheck",
-    "Hunspell dictionaries, a personal dictionary that syncs with the project, and a toggle when you want it out of the way.",
+    "Spelling.",
+    "Teach it your invented names once. The dictionary travels with the project.",
   ],
 ];
 ---
 
 <Base
   title="Wordy"
-  description="Wordy is a native writing desk for fiction on macOS, Linux and Windows: manuscript, world and notes in one window, with full history, exports, and sync between your own machines."
+  description="Wordy is a writing app for novels. Keep the manuscript, its world and your notes together, on macOS, Linux, Windows and the web."
+  binding="cover"
 >
-  <section class="hero wrap">
-    <div class="copy">
-      <p class="eyebrow">For macOS, Linux and Windows</p>
-      <h1>A writing desk for fiction, on your own machine.</h1>
-      <p class="lede">
-        Manuscript, world and notes in one native window. Rich text with full
-        history, exports to Word, ePub and PDF, and optional sync between your
-        computers through an account. Works offline; no subscription.
-      </p>
-      <div class="cta">
-        <a class="btn btn-primary" href="/download">
-          Download
-        </a>
-        <a class="btn btn-secondary" href="/changelog">
-          What's new
-        </a>
-      </div>
-    </div>
-    <AppMock />
-  </section>
-
-  <section class="section">
+  <section class="hero on-cloth">
     <div class="wrap">
-      <p class="eyebrow">Three spaces</p>
-      <h2>Everything a novel needs, nothing it doesn't.</h2>
-      <div class="grid spaces">
-        {spaces.map((s) => (
-          <div class="card">
-            <h3>{s.name}</h3>
-            <p>{s.text}</p>
+      <h1>Write the whole book.</h1>
+      <div class="pitch">
+        <p>
+          Wordy keeps your chapters, the people in them and everything you
+          haven’t worked out yet in one place. Go on, this one’s unfinished.
+        </p>
+        <div>
+          <div class="cta">
+            <a class="btn btn-primary" href="/app">
+              Write in your browser
+            </a>
+            <a class="btn btn-secondary" href="/download">
+              Download the app
+            </a>
           </div>
-        ))}
+          <small>Free. Sign up with an email address and a passkey.</small>
+        </div>
       </div>
+      <Desk />
     </div>
   </section>
 
-  <section class="section">
+  <section class="drafts wrap">
+    <div class="intro">
+      <h2>Cut hard. Every draft is still there.</h2>
+      <p>
+        Save a version before you take the knife to a scene, then compare it
+        with what’s left or put it back.
+      </p>
+      <fieldset>
+        <legend>Show</legend>
+        <label>
+          <input type="radio" name="draft" value="before" />
+          <span>First draft</span>
+        </label>
+        <label>
+          <input type="radio" name="draft" value="changes" checked />
+          <span>Changes</span>
+        </label>
+        <label>
+          <input type="radio" name="draft" value="after" />
+          <span>Now</span>
+        </label>
+      </fieldset>
+    </div>
+    <blockquote>
+      <del>It was a dark and stormy night, and the </del>
+      <ins>The</ins> keeper had <del>really</del> not slept in{" "}
+      <del>what must have been about</del> three days. The lamp turned,{" "}
+      <ins>and turned,</ins> and the <del>cold, black, unforgiving</del> sea
+      came up the rocks like <del>some kind of terrible</del>{" "}
+      <ins>something</ins> hungry<del> animal</del>.
+    </blockquote>
+  </section>
+
+  <section class="own">
     <div class="wrap">
-      <p class="eyebrow">Features</p>
-      <h2>Built for the long middle of a book.</h2>
-      <dl class="features">
-        {features.map(([name, text]) => (
+      <div>
+        <h2>It’s your book, so it’s your folder.</h2>
+        <p>
+          The desktop app keeps each project in an ordinary folder on your
+          computer. Copy the folder and you’ve copied the book. It works with no
+          connection and no account.
+        </p>
+        <p>
+          Sign in when you want the same project on another computer or in a
+          browser. Edits made apart come back together, even ones made offline.
+        </p>
+        <p>
+          When it’s finished, export it from the desktop app to Word, EPUB, PDF
+          or Markdown.
+        </p>
+      </div>
+      <dl>
+        <div class="root">
+          <dt>The Lighthouse</dt>
+        </div>
+        {folder.map(([name, text]) => (
           <div>
             <dt>{name}</dt>
             <dd>{text}</dd>
@@ -109,113 +132,240 @@ const features = [
     </div>
   </section>
 
-  <section class="section">
-    <div class="wrap two">
-      <div>
-        <p class="eyebrow">Yours, on disk</p>
-        <h2>A project is a folder.</h2>
+  <section class="rest wrap">
+    <h2>For the long middle, too.</h2>
+    <div>
+      {rest.map(([name, text]) => (
         <p>
-          One file holds the whole project and its history. Next to it sits a
-          readable JSON mirror, a folder of rolling backups, and your
-          attachments. Copy the folder and you have copied the book. Nothing
-          leaves the machine unless you point Wordy at your other one.
+          <strong>{name}</strong> {text}
         </p>
-      </div>
-      <pre><code>My Novel/
-├── project.loro     the project and its full history
-├── project.json     readable mirror, rewritten as you work
-├── snapshots/       rolling backups
-├── assets/          attachments
-└── index.sqlite     search index, safe to delete</code></pre>
+      ))}
     </div>
   </section>
 
-  <section class="section">
-    <div class="wrap two">
-      <div>
-        <p class="eyebrow">Native</p>
-        <h2>Fast to open, light to run.</h2>
-        <p>
-          Wordy is written in Rust on GPUI, the GPU-rendered UI framework behind
-          the Zed editor. It starts in a blink, follows your system's light or
-          dark theme, and runs on Apple Silicon Macs, on Linux under Wayland
-          or X11, and on Windows 10 and later.
-        </p>
-        <p>
-          The source is public on{" "}
-          <a href={REPO_URL} rel="noopener">
-            GitHub
-          </a>
-          . It is a personal tool first, shared in case it is useful to you too.
-        </p>
-      </div>
-      <div class="card">
-        <h3>Get it</h3>
-        <p>
-          Unsigned builds for macOS, Linux and Windows, or build it yourself with Cargo.
-        </p>
-        <a class="btn btn-primary" href="/download">
-          Download Wordy
+  <section class="back cloth">
+    <div class="wrap">
+      <h2>Chapter one is waiting.</h2>
+      <div class="cta">
+        <a class="btn btn-primary" href="/app">
+          Write in your browser
+        </a>
+        <a class="btn btn-secondary" href="/download">
+          Download the app
         </a>
       </div>
+      <p>
+        Free, for macOS, Linux and Windows. It’s one person’s writing tool,
+        shared in case it’s useful to you, and the{" "}
+        <a href={REPO_URL} rel="noopener">
+          source is public
+        </a>
+        .
+      </p>
     </div>
   </section>
 </Base>
 
 <style>
-  .hero {
-    display: grid;
-    gap: 2.5rem;
-    padding-block: clamp(3rem, 8vw, 6rem) clamp(2rem, 5vw, 4rem);
-    align-items: center;
+  .hero h1 {
+    margin: clamp(2.5rem, 7vw, 5.5rem) 0 1.75rem;
+    font-size: clamp(3.4rem, 10.6vw, 8.2rem);
+    line-height: 0.95;
+    letter-spacing: -0.03em;
   }
-  @media (min-width: 960px) {
-    .hero {
-      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-      gap: 3.5rem;
-    }
+  .pitch {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    justify-content: space-between;
+    gap: 1.75rem 3rem;
+    margin-bottom: clamp(2.5rem, 5vw, 4rem);
+  }
+  .pitch p {
+    flex: 1 1 20rem;
+    max-width: 33em;
+    margin: 0;
+    font: 1.35rem/1.5 var(--serif);
+    text-wrap: pretty;
+  }
+  .pitch small {
+    display: block;
+    margin-top: 0.8rem;
+    font-size: 0.95rem;
   }
   .cta {
     display: flex;
     flex-wrap: wrap;
     gap: 0.75rem;
-    margin-top: 1.5rem;
   }
-  .spaces h3 {
-    margin-bottom: 0.4rem;
+
+  h2 {
+    font-size: clamp(2.1rem, 4.6vw, 3.4rem);
+    line-height: 1.05;
+    letter-spacing: -0.02em;
   }
-  .spaces p {
+  .drafts {
+    padding-block: clamp(5rem, 11vw, 9rem);
+  }
+  .drafts .intro {
+    display: grid;
+    gap: 1rem 4rem;
+    align-items: end;
+  }
+  .drafts h2 {
+    max-width: 11em;
+    margin: 0;
+  }
+  .drafts .intro p {
+    max-width: 30em;
+    margin: 0;
+  }
+  fieldset {
+    display: flex;
+    gap: 0.25rem;
+    margin: 1rem 0 0;
+    padding: 0;
+    border: 0;
+  }
+  legend {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  fieldset label {
+    margin: 0;
+  }
+  fieldset input {
+    position: absolute;
+    opacity: 0;
+  }
+  fieldset label > span {
+    margin: 0;
+    padding: 0.5rem 1rem;
+    border-radius: 999px;
+    color: var(--ink);
+    font-size: 1rem;
+    cursor: pointer;
+  }
+  fieldset label > span:hover {
+    background: var(--paper-2);
+  }
+  fieldset input:checked + span {
+    background: var(--ink);
+    color: var(--paper);
+  }
+  fieldset input:focus-visible + span {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  blockquote {
+    margin: clamp(2rem, 5vw, 3.5rem) 0 0;
+    font: clamp(1.6rem, 3.9vw, 2.9rem) / 1.4 var(--serif);
+    text-wrap: pretty;
+  }
+  del {
+    color: var(--muted);
+    text-decoration-color: var(--accent);
+    text-decoration-thickness: 2px;
+  }
+  ins {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    text-decoration: none;
+  }
+  .drafts:has([value="before"]:checked) ins,
+  .drafts:has([value="after"]:checked) del {
+    display: none;
+  }
+  .drafts:has([value="before"]:checked) del,
+  .drafts:has([value="after"]:checked) ins {
+    background: none;
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .own {
+    padding-block: clamp(4rem, 9vw, 7.5rem);
+    background: var(--paper-2);
+  }
+  .own .wrap {
+    display: grid;
+    gap: 3rem 5rem;
+    align-items: center;
+  }
+  .own p {
+    max-width: 34em;
+  }
+  .own dl {
+    margin: 0;
+    font-size: 1.05rem;
+  }
+  .own dl div:not(.root) {
+    position: relative;
+    margin-left: 0.6rem;
+    padding: 0.75rem 0 0.75rem 2rem;
+    border-left: 2px solid var(--rule);
+  }
+  .own dl div:not(.root)::before {
+    content: "";
+    position: absolute;
+    top: 1.55rem;
+    left: 0;
+    width: 1.25rem;
+    border-top: 2px solid var(--rule);
+  }
+  .own dl div:last-child {
+    border-image: linear-gradient(var(--rule) 1.6rem, transparent 1.6rem) 1;
+  }
+  .own dt {
+    font: 700 1.25rem var(--serif);
+  }
+  .own .root dt {
+    font-size: 1.7rem;
+  }
+  .own dd {
     margin: 0;
     color: var(--ink-2);
   }
-  .features {
+
+  .rest {
     display: grid;
-    gap: 1.6rem 2.5rem;
-    grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
-    margin: 1.5rem 0 0;
+    gap: 2rem 5rem;
+    padding-block: clamp(5rem, 11vw, 9rem);
   }
-  .features dt {
-    font-family: var(--serif);
-    font-weight: 700;
-    font-size: 1.2rem;
-    margin-bottom: 0.25rem;
-  }
-  .features dd {
+  .rest h2 {
     margin: 0;
-    color: var(--ink-2);
   }
-  .two {
-    display: grid;
-    gap: 2rem;
-    align-items: start;
+  .rest p {
+    margin: 0 0 1.1rem;
+    font: 1.3rem/1.55 var(--serif);
+    text-wrap: pretty;
   }
-  @media (min-width: 800px) {
-    .two {
+
+  .back {
+    padding-block: clamp(5rem, 11vw, 9rem);
+  }
+  .back h2 {
+    margin-bottom: 1.75rem;
+    font-size: clamp(2.6rem, 7vw, 5.4rem);
+  }
+  .back p {
+    max-width: 36em;
+    margin: 2.5rem 0 0;
+  }
+  .back a:not(.btn) {
+    color: inherit;
+  }
+  @media (min-width: 860px) {
+    .own .wrap {
       grid-template-columns: 1fr 1fr;
-      gap: 3rem;
     }
-  }
-  .two pre {
-    margin: 0;
+    .rest {
+      grid-template-columns: 2fr 3fr;
+    }
+    .drafts .intro {
+      grid-template-columns: 3fr 2fr;
+    }
+    .drafts fieldset {
+      grid-column: 1 / -1;
+    }
   }
 </style>

@@ -21,7 +21,7 @@ const links = [
           {l.label}
         </a>
       ))}
-      <a href={REPO_URL} rel="noopener">
+      <a href={REPO_URL} rel="noopener" class="repo">
         GitHub
       </a>
     </nav>
@@ -29,20 +29,12 @@ const links = [
 </header>
 
 <style>
-  header {
-    border-bottom: 1px solid var(--rule);
-    background: color-mix(in srgb, var(--paper) 88%, transparent);
-    backdrop-filter: blur(10px);
-    position: sticky;
-    top: 0;
-    z-index: 10;
-  }
   .bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 1rem;
-    padding-block: 0.7rem;
+    padding-block: 0.9rem;
   }
   .brand {
     display: inline-flex;
@@ -51,7 +43,7 @@ const links = [
     font-family: var(--serif);
     font-weight: 700;
     font-size: 1.35rem;
-    color: var(--ink);
+    color: var(--on-cloth);
     text-decoration: none;
   }
   .brand img {
@@ -63,20 +55,39 @@ const links = [
     font-size: 0.95rem;
   }
   nav a {
-    color: var(--ink-2);
+    color: var(--on-cloth);
     text-decoration: none;
     padding-block: 0.25rem;
     border-bottom: 2px solid transparent;
   }
   nav a:hover,
   nav a[aria-current="page"] {
-    color: var(--ink);
-    border-bottom-color: var(--accent);
+    border-bottom-color: var(--on-cloth);
+  }
+  a:focus-visible {
+    outline: 2px solid var(--on-cloth);
+    outline-offset: 3px;
   }
   @media (max-width: 480px) {
+    .repo {
+      display: none;
+    }
     nav {
       gap: 1rem;
       font-size: 0.9rem;
+    }
+  }
+  @media (max-width: 360px) {
+    .bar {
+      gap: 0.5rem;
+    }
+    nav {
+      gap: 0.5rem;
+      font-size: 0.8rem;
+    }
+    .brand {
+      gap: 0.4rem;
+      font-size: 1.2rem;
     }
   }
 </style>

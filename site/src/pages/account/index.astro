@@ -65,6 +65,9 @@ const projects = await Promise.all(
     invitations: m.role === "owner" ? await listInvitations(m.project.id) : [],
   })),
 );
+const ROLES = { owner: "Owner", editor: "Editor", reader: "Reader" };
+// The web app picks covers the same way.
+const clothFor = (id: string) => [...id].reduce((sum, character) => sum + character.charCodeAt(0), 0) % 6;
 const projectTitle = (name: string) => name.trim() || "Untitled project";
 
 const passkeys = await getAuth().api.listPasskeys({ headers: Astro.request.headers });
@@ -72,224 +75,304 @@ const devices = await listDevices(user.id, session.id);
 const when = (iso: string | Date | null | undefined) => (iso ? formatDate(new Date(iso)) : "");
 ---
 
-<Base title="Account" description="Your Wordy account: passkeys, linked devices and shared projects.">
-  <section class="wrap section narrow">
-    <p class="eyebrow">Account</p>
-    <h1>{user.email}</h1>
-    {notice && <p class="notice">{notice}</p>}
-    {error && <p class="error">{error}</p>}
+<Base title="Account" description="Your Wordy account: passkeys, linked devices and shared projects." cloth={5}>
+  <Fragment slot="band">
+    <h1>Your account</h1>
+    <p>Signed in as {user.email}</p>
+    <form method="POST" action="/logout">
+      <button class="btn btn-secondary" type="submit">Sign out</button>
+    </form>
+  </Fragment>
 
-    <h2>Passkeys</h2>
-    <p class="muted">How you sign in here. Keep at least one you can reach.</p>
-    <ul class="rows">
-      {
-        passkeys.map((p) => (
-          <li>
-            <div>
-              <strong>{p.name || "Unnamed passkey"}</strong>
-              <span class="muted small">
-                {p.deviceType === "multiDevice" ? "synced" : "on one device"}
-                {p.createdAt ? ` · added ${when(p.createdAt)}` : ""}
-              </span>
-            </div>
-            <form method="POST">
-              <input type="hidden" name="action" value="delete-passkey" />
-              <input type="hidden" name="id" value={p.id} />
-              <button class="link" type="submit" disabled={passkeys.length <= 1}>
-                Remove
-              </button>
-            </form>
-          </li>
-        ))
-      }
-    </ul>
-    <p><a class="btn btn-secondary" href="/account/passkey">Add a passkey</a></p>
-
-    <h2>Linked devices</h2>
-    <p class="muted">
-      Copies of Wordy that can sync with this account. Link one from the app under Settings →
-      Account.
-    </p>
+  <div class="wrap sections">
     {
-      devices.length === 0 ? (
-        <p class="card">No devices linked yet.</p>
-      ) : (
-        <ul class="rows">
-          {devices.map((d) => (
+      (notice || error) && (
+        <div>
+          {notice && <p class="notice">{notice}</p>}
+          {error && <p class="error">{error}</p>}
+        </div>
+      )
+    }
+
+    <section>
+      <div class="about">
+        <h2>Projects</h2>
+        <p>Share one by email. Editors can change it, and readers can only follow along.</p>
+        <a class="btn btn-primary" href="/app">Write in your browser</a>
+      </div>
+      <div>
+        {
+          projects.length === 0 && (
+            <p class="empty">
+              Nothing here yet. Start a project in your browser, or open one in the desktop app and
+              choose “Sync this project” under Account.
+            </p>
+          )
+        }
+        {
+          projects.map((p) => (
+            <article>
+              <a class="cover cloth" data-cloth={clothFor(p.project.id)} href={`/app/p/${p.project.id}`} tabindex="-1" aria-hidden="true" />
+              <div>
+                <header>
+                  <div>
+                    <h3>
+                      <a href={`/app/p/${p.project.id}`}>{projectTitle(p.project.name)}</a>
+                    </h3>
+                    <p class="muted">
+                      {p.role === "owner" ? "Yours" : p.role === "editor" ? "Shared with you to edit" : "Shared with you to read"},
+                      last changed {when(p.project.updatedAt)}
+                    </p>
+                  </div>
+                  {p.role !== "owner" && (
+                    <form method="POST">
+                      <input type="hidden" name="action" value="project-leave" />
+                      <input type="hidden" name="project" value={p.project.id} />
+                      <button class="link" type="submit">
+                        Leave
+                      </button>
+                    </form>
+                  )}
+                </header>
+                {p.members.length + p.invitations.length > 1 && (
+                  <ul class="rows">
+                    {p.members.map((m) => (
+                      <li>
+                        <div>
+                          <span>{m.userId === user.id ? "You" : m.email}</span>
+                          <span class="muted small">{ROLES[m.role]}</span>
+                        </div>
+                        {p.role === "owner" && m.role !== "owner" && (
+                          <div class="member-actions">
+                            <form method="POST">
+                              <input type="hidden" name="action" value="project-role" />
+                              <input type="hidden" name="project" value={p.project.id} />
+                              <input type="hidden" name="id" value={m.userId} />
+                              <select name="role" aria-label={`Role of ${m.email}`}>
+                                <option value="editor" selected={m.role === "editor"}>
+                                  Editor
+                                </option>
+                                <option value="reader" selected={m.role === "reader"}>
+                                  Reader
+                                </option>
+                              </select>
+                              <button class="link" type="submit">
+                                Change
+                              </button>
+                            </form>
+                            <form method="POST">
+                              <input type="hidden" name="action" value="project-remove" />
+                              <input type="hidden" name="project" value={p.project.id} />
+                              <input type="hidden" name="id" value={m.userId} />
+                              <button class="link" type="submit">
+                                Remove
+                              </button>
+                            </form>
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                    {p.invitations.map((i) => (
+                      <li>
+                        <div>
+                          <span>{i.email}</span>
+                          <span class="muted small">
+                            Invited as {i.role === "editor" ? "an editor" : "a reader"}, until {when(i.expiresAt)}
+                          </span>
+                        </div>
+                        <form method="POST">
+                          <input type="hidden" name="action" value="project-uninvite" />
+                          <input type="hidden" name="project" value={p.project.id} />
+                          <input type="hidden" name="id" value={i.id} />
+                          <button class="link" type="submit">
+                            Withdraw
+                          </button>
+                        </form>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {p.role === "owner" && (
+                  <form method="POST" class="invite" novalidate>
+                    <input type="hidden" name="action" value="project-invite" />
+                    <input type="hidden" name="project" value={p.project.id} />
+                    <input type="email" name="email" placeholder="Share with an email address" aria-label="Email" required />
+                    <select name="role" aria-label="Role">
+                      <option value="editor">Editor</option>
+                      <option value="reader">Reader</option>
+                    </select>
+                    <button class="btn btn-secondary" type="submit">
+                      Invite
+                    </button>
+                  </form>
+                )}
+              </div>
+            </article>
+          ))
+        }
+      </div>
+    </section>
+
+    <section>
+      <div class="about">
+        <h2>Linked devices</h2>
+        <p>
+          Copies of the desktop app that sync with this account. To link one, open its Settings and
+          choose Account.
+        </p>
+      </div>
+      {
+        devices.length === 0 ? (
+          <p class="empty">No devices linked yet.</p>
+        ) : (
+          <ul class="rows">
+            {devices.map((d) => (
+              <li>
+                <div>
+                  <strong>{d.name}</strong>
+                  <span class="muted small">
+                    {[d.platform, d.appVersion && `Wordy ${d.appVersion}`, `last seen ${when(d.lastSeenAt)}`]
+                      .filter(Boolean)
+                      .join(", ")}
+                  </span>
+                </div>
+                <form method="POST">
+                  <input type="hidden" name="action" value="revoke-device" />
+                  <input type="hidden" name="id" value={d.id} />
+                  <button class="link" type="submit">
+                    Unlink
+                  </button>
+                </form>
+              </li>
+            ))}
+          </ul>
+        )
+      }
+    </section>
+
+    <section>
+      <div class="about">
+        <h2>Passkeys</h2>
+        <p>How you sign in. Keep at least one you can always reach.</p>
+        <a class="btn btn-secondary" href="/account/passkey">Add a passkey</a>
+      </div>
+      <ul class="rows">
+        {
+          passkeys.map((p) => (
             <li>
               <div>
-                <strong>{d.name}</strong>
+                <strong>{p.name || "Unnamed passkey"}</strong>
                 <span class="muted small">
-                  {d.platform}
-                  {d.appVersion ? ` · Wordy ${d.appVersion}` : ""} · last seen {when(d.lastSeenAt)}
+                  {p.deviceType === "multiDevice" ? "Synced between your devices" : "On one device"}
+                  {p.createdAt ? `, added ${when(p.createdAt)}` : ""}
                 </span>
               </div>
               <form method="POST">
-                <input type="hidden" name="action" value="revoke-device" />
-                <input type="hidden" name="id" value={d.id} />
-                <button class="link" type="submit">Unlink</button>
-              </form>
-            </li>
-          ))}
-        </ul>
-      )
-    }
-
-    <h2>Projects</h2>
-    <p class="muted">
-      Projects synced to the cloud from a linked device. Owners can share one by email; editors
-      change it from their own copy of Wordy, readers only follow along.
-    </p>
-    {
-      projects.length === 0 ? (
-        <p class="card">Nothing synced yet. In Wordy, open a project and choose "Sync this project" under Account.</p>
-      ) : (
-        projects.map((p) => (
-          <div class="card project">
-            <div class="project-head">
-              <div>
-                <strong>{projectTitle(p.project.name)}</strong>
-                <span class="muted small">
-                  {" "}
-                  · you are {p.role === "owner" ? "the owner" : p.role === "editor" ? "an editor" : "a reader"} · last
-                  activity {when(p.project.updatedAt)}
-                </span>
-              </div>
-              {p.role !== "owner" && (
-                <form method="POST">
-                  <input type="hidden" name="action" value="project-leave" />
-                  <input type="hidden" name="project" value={p.project.id} />
-                  <button class="link" type="submit">
-                    Leave
-                  </button>
-                </form>
-              )}
-            </div>
-            <ul class="rows">
-              {p.members.map((m) => (
-                <li>
-                  <div>
-                    <strong>{m.email}</strong>
-                    <span class="muted small">
-                      {m.role}
-                      {m.userId === user.id ? " · you" : ""}
-                    </span>
-                  </div>
-                  {p.role === "owner" && m.role !== "owner" && (
-                    <div class="member-actions">
-                      <form method="POST">
-                        <input type="hidden" name="action" value="project-role" />
-                        <input type="hidden" name="project" value={p.project.id} />
-                        <input type="hidden" name="id" value={m.userId} />
-                        <select name="role" aria-label="Role">
-                          <option value="editor" selected={m.role === "editor"}>
-                            editor
-                          </option>
-                          <option value="reader" selected={m.role === "reader"}>
-                            reader
-                          </option>
-                        </select>
-                        <button class="link" type="submit">
-                          Change
-                        </button>
-                      </form>
-                      <form method="POST">
-                        <input type="hidden" name="action" value="project-remove" />
-                        <input type="hidden" name="project" value={p.project.id} />
-                        <input type="hidden" name="id" value={m.userId} />
-                        <button class="link" type="submit">
-                          Remove
-                        </button>
-                      </form>
-                    </div>
-                  )}
-                </li>
-              ))}
-              {p.invitations.map((i) => (
-                <li>
-                  <div>
-                    <strong>{i.email}</strong>
-                    <span class="muted small">
-                      invited as {i.role} · expires {when(i.expiresAt)}
-                    </span>
-                  </div>
-                  <form method="POST">
-                    <input type="hidden" name="action" value="project-uninvite" />
-                    <input type="hidden" name="project" value={p.project.id} />
-                    <input type="hidden" name="id" value={i.id} />
-                    <button class="link" type="submit">
-                      Withdraw
-                    </button>
-                  </form>
-                </li>
-              ))}
-            </ul>
-            {p.role === "owner" && (
-              <form method="POST" class="invite" novalidate>
-                <input type="hidden" name="action" value="project-invite" />
-                <input type="hidden" name="project" value={p.project.id} />
-                <input type="email" name="email" placeholder="name@example.com" aria-label="Email" required />
-                <select name="role" aria-label="Role">
-                  <option value="editor">editor</option>
-                  <option value="reader">reader</option>
-                </select>
-                <button class="btn btn-secondary" type="submit">
-                  Invite
+                <input type="hidden" name="action" value="delete-passkey" />
+                <input type="hidden" name="id" value={p.id} />
+                <button class="link" type="submit" disabled={passkeys.length <= 1}>
+                  Remove
                 </button>
               </form>
-            )}
-          </div>
-        ))
-      )
-    }
-
-    <h2>Session</h2>
-    <form method="POST" action="/logout">
-      <button class="btn btn-secondary" type="submit">Sign out of this browser</button>
-    </form>
-  </section>
+            </li>
+          ))
+        }
+      </ul>
+    </section>
+  </div>
 </Base>
 
 <style>
-  .project {
-    margin-bottom: 1rem;
+  form[action="/logout"] {
+    margin-top: 1.5rem;
   }
-  .project .rows {
-    margin: 0.8rem 0;
+  .sections {
+    display: grid;
+    gap: clamp(3rem, 7vw, 5rem);
+    padding-block: clamp(3rem, 6vw, 4.5rem);
   }
-  .project-head {
+  .sections > section {
+    display: grid;
+    gap: 1.5rem 4rem;
+  }
+  .about h2 {
+    margin-bottom: 0.4rem;
+    font-size: 1.9rem;
+  }
+  .about p {
+    color: var(--ink-2);
+  }
+  .notice,
+  .error {
+    margin: 0;
+  }
+  .empty {
+    margin: 0;
+    font: 1.25rem/1.5 var(--serif);
+  }
+  article {
+    display: grid;
+    grid-template-columns: 4.5rem minmax(0, 1fr);
+    gap: 1.5rem;
+  }
+  article + article {
+    margin-top: 2.5rem;
+  }
+  .cover {
+    --spine: 0.4rem;
+    height: 6rem;
+    border-radius: 2px 5px 5px 2px;
+    box-shadow: 0 4px 10px rgb(0 0 0 / 0.2);
+  }
+  article header {
     display: flex;
     justify-content: space-between;
-    align-items: baseline;
     gap: 1rem;
   }
-  .member-actions {
-    display: flex;
-    gap: 0.8rem;
-    align-items: center;
-    flex-wrap: wrap;
+  article h3 {
+    margin: 0;
+    font-size: 1.6rem;
+    overflow-wrap: anywhere;
   }
-  .member-actions form {
-    display: flex;
-    gap: 0.4rem;
-    align-items: center;
+  article h3 a {
+    color: inherit;
+    text-decoration: none;
   }
+  article h3 a:hover {
+    text-decoration: underline;
+  }
+  article header p {
+    margin: 0.15rem 0 0;
+  }
+  article .rows {
+    margin-top: 0.75rem;
+    border-top: 1px solid var(--rule);
+  }
+  .member-actions,
+  .member-actions form,
   .invite {
     display: flex;
-    gap: 0.5rem;
-    align-items: center;
     flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem 1rem;
+  }
+  .member-actions form {
+    gap: 0.6rem;
+  }
+  .member-actions select {
+    padding: 0.35rem 0.5rem;
+  }
+  .invite {
+    gap: 0.5rem;
+    margin-top: 1rem;
   }
   .invite input[type="email"] {
     flex: 1 1 14rem;
     width: auto;
   }
-  select {
-    font: inherit;
-    color: var(--ink);
-    background: var(--paper);
-    border: 1px solid var(--rule);
-    border-radius: 8px;
-    padding: 0.5rem 0.6rem;
+  @media (min-width: 860px) {
+    .sections > section {
+      grid-template-columns: 17rem minmax(0, 1fr);
+    }
   }
 </style>

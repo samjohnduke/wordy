@@ -2,6 +2,7 @@
 // The link from an invitation email. Signed in as the invited address: join.
 // Not signed in: sign in with a passkey, or for a new address, get a one-time
 // link that creates the account (then its passkey) and comes back here.
+import Plate from "~/components/Plate.astro";
 import Base from "~/layouts/Base.astro";
 import { getAuth } from "~/server/auth";
 import { invitationByToken } from "~/server/projects";
@@ -45,11 +46,12 @@ const mine = !!(view && user && invitationIsFor(view, user.email));
 const hasAccount = view && !session ? await emailHasPasskey(view.invitation.email) : false;
 ---
 
-<Base title="Project invitation" description="Join a Wordy project someone shared with you.">
-  <section class="wrap section narrow">
-    <p class="eyebrow">Sharing</p>
-    <h1>{view ? projectName : "Invitation"}</h1>
-    <div class="card">
+<Base title="Project invitation"
+  description="Join a Wordy project someone shared with you."
+  binding="plate"
+  cloth={2}
+>
+  <Plate title={view ? projectName : "Invitation"} lit={!!view && (!view.problem || !!joined)}>
       {
         !view ? (
           <p>This invitation link is not valid. Ask for a new one.</p>
@@ -57,11 +59,14 @@ const hasAccount = view && !session ? await emailHasPasskey(view.invitation.emai
           <>
             <p>
               You are in. <strong>{joined.name.trim() || "The project"}</strong> is now on your account as{" "}
-              {joined.role === "editor" ? "an editor" : "a reader"}. Open Wordy on a linked machine: it is listed under
-              "On the server" in Settings → Account, and "Get a copy" downloads it.
+              {joined.role === "editor" ? "an editor" : "a reader"}.
             </p>
-            <p>
-              <a href="/account">Your projects</a>
+            <a class="btn btn-primary" href={`/app/p/${view.project.id}`}>
+              Open it in your browser
+            </a>
+            <p class="also">
+              To open it in the desktop app, go to Settings, then Account, find it under “On the server” and choose “Get
+              a copy”.
             </p>
           </>
         ) : view.problem === "expired" ? (
@@ -106,7 +111,7 @@ const hasAccount = view && !session ? await emailHasPasskey(view.invitation.emai
                   <button id="passkey-signin" class="btn btn-primary" type="button">
                     Sign in with a passkey
                   </button>
-                  <p id="passkey-status" class="muted status" aria-live="polite" />
+                  <p id="passkey-status" class="status" aria-live="polite" />
                 </>
               ) : (
                 <>
@@ -126,9 +131,14 @@ const hasAccount = view && !session ? await emailHasPasskey(view.invitation.emai
           </>
         )
       }
-    </div>
-  </section>
+  </Plate>
 </Base>
+
+<style>
+  .also {
+    margin-top: 1.25rem;
+  }
+</style>
 
 <script>
   import { bindPasskeySignIn } from "~/scripts/auth-client";

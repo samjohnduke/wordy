@@ -6,9 +6,23 @@ import Footer from "../components/Footer.astro";
 interface Props {
   title: string;
   description: string;
+  /** Which cloth the page is bound in. The front page has its own. */
+  cloth?: keyof typeof CLOTHS;
+  /** `cover` lies behind the page's opening, `band` holds the `band` slot, `plate` is the whole page. */
+  binding?: "cover" | "band" | "plate";
 }
 
-const { title, description } = Astro.props;
+const CLOTHS = {
+  front: "#6b1f21",
+  0: "#7e2424",
+  1: "#2f4858",
+  2: "#3d5a45",
+  3: "#6b4a2b",
+  4: "#533350",
+  5: "#3a3d5c",
+};
+
+const { title, description, cloth = "front", binding = "band" } = Astro.props;
 const canonical = new URL(Astro.url.pathname, Astro.site);
 const fullTitle = title === "Wordy" ? "Wordy" : `${title} · Wordy`;
 ---
@@ -50,22 +64,60 @@ const fullTitle = title === "Wordy" ? "Wordy" : `${title} · Wordy`;
     <meta property="og:url" content={canonical} />
     <meta property="og:image" content={new URL("/icon-512.png", Astro.site)} />
     <meta name="twitter:card" content="summary" />
-    <meta
-      name="theme-color"
-      content="#f6f1e6"
-      media="(prefers-color-scheme: light)"
-    />
-    <meta
-      name="theme-color"
-      content="#1e1d24"
-      media="(prefers-color-scheme: dark)"
-    />
+    <meta name="theme-color" content={CLOTHS[cloth]} />
   </head>
-  <body>
-    <Header />
-    <main>
+  <body data-cloth={cloth} class:list={{ cloth: binding === "plate" }}>
+    {binding === "band" ? (
+      <div class="cloth">
+        <Header />
+        <div class="wrap band">
+          <slot name="band" />
+        </div>
+      </div>
+    ) : (
+      <Fragment>
+        {binding === "cover" && (
+          <div class="cover-cloth cloth" aria-hidden="true" />
+        )}
+        <Header />
+      </Fragment>
+    )}
+    <main class:list={{ plated: binding === "plate" }}>
       <slot />
     </main>
     <Footer />
   </body>
 </html>
+
+<style>
+  .cover-cloth {
+    position: absolute;
+    inset: 0 0 auto;
+    height: clamp(44rem, 78vw, 54rem);
+    z-index: -1;
+  }
+  .band {
+    padding-block: clamp(2.5rem, 7vw, 5.5rem) clamp(2.5rem, 6vw, 4.5rem);
+  }
+  .band :global(h1) {
+    margin: 0;
+    font-size: clamp(3rem, 8.4vw, 6.4rem);
+    line-height: 0.98;
+    letter-spacing: -0.03em;
+    overflow-wrap: anywhere;
+  }
+  .band :global(p) {
+    max-width: 33em;
+    margin: 1.5rem 0 0;
+    font: 1.35rem/1.5 var(--serif);
+    text-wrap: pretty;
+  }
+  .band :global(a:not(.btn)) {
+    color: inherit;
+  }
+  .plated {
+    display: grid;
+    place-items: center;
+    padding: 2rem var(--gutter) 4rem;
+  }
+</style>

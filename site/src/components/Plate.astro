@@ -1,0 +1,85 @@
+---
+import Lighthouse from "./Lighthouse.astro";
+
+interface Props {
+  title: string;
+  lit?: boolean;
+}
+const { title, lit } = Astro.props;
+---
+
+<section class="plate">
+  <Lighthouse lit={lit} />
+  <h1>{title}</h1>
+  <slot />
+</section>
+
+<style>
+  .plate {
+    position: relative;
+    width: min(100%, 29rem);
+    padding: 2.75rem clamp(1.75rem, 7vw, 3.25rem) 2.75rem;
+    background: var(--sheet);
+    color: var(--ink);
+    box-shadow:
+      0 1px 2px rgb(0 0 0 / 0.35),
+      0 20px 50px -18px rgb(0 0 0 / 0.6);
+  }
+  .plate::before {
+    content: "";
+    position: absolute;
+    inset: 0.6rem;
+    border: 1px solid var(--accent);
+    outline: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+    outline-offset: -4px;
+    pointer-events: none;
+  }
+  h1 {
+    margin: 1rem 0 1rem;
+    font-size: clamp(2.1rem, 7vw, 2.7rem);
+    line-height: 1.05;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+  .plate :global(p) {
+    text-wrap: pretty;
+    overflow-wrap: anywhere;
+  }
+  .plate :global(p:last-child) {
+    margin-bottom: 0;
+  }
+  .plate :global(.btn) {
+    justify-content: center;
+    width: 100%;
+  }
+  .plate :global(.btn-primary) {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .plate :global(.btn-primary:hover) {
+    background: var(--accent-hover);
+  }
+  .plate :global(.btn-secondary) {
+    border-color: var(--rule);
+    color: var(--ink);
+  }
+  .plate :global(.btn-secondary:hover) {
+    border-color: var(--ink-2);
+  }
+  .plate :global(a:focus-visible) {
+    outline-color: var(--accent);
+  }
+  .plate :global(.status) {
+    margin: 0.9rem 0 0;
+    color: var(--muted);
+  }
+  .plate :global(hr) {
+    margin: 2rem 0 1.5rem;
+    border: 0;
+    border-top: 1px solid var(--rule);
+  }
+  .plate :global(h2) {
+    margin-bottom: 0.4rem;
+    font-size: 1.4rem;
+  }
+</style>

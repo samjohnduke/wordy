@@ -1,4 +1,5 @@
 ---
+import Plate from "~/components/Plate.astro";
 import Base from "~/layouts/Base.astro";
 import { getAuth } from "~/server/auth";
 
@@ -51,55 +52,74 @@ if (Astro.request.method === "POST") {
 }
 ---
 
-<Base title="Link a device" description="Approve a copy of Wordy that wants to sync with your account.">
-  <section class="wrap section narrow">
-    <p class="eyebrow">Account</p>
-    <h1>Link a device</h1>
-    <div class="card">
-      {
-        result === "approved" ? (
-          <>
-            <p>Approved. Wordy will pick this up within a few seconds; you can close this tab.</p>
-            <p>
-              <a href="/account">Manage linked devices</a>
-            </p>
-          </>
-        ) : result === "denied" ? (
-          <p>Denied. The request from the app was rejected.</p>
-        ) : (
-          <>
-            <p>
-              A copy of Wordy wants to sync as <strong>{user?.email}</strong>. Check that the code
-              below matches the one the app is showing.
-            </p>
-            {error && <p class="error">{error}</p>}
-            <form method="POST">
-              <label>
-                <span>Code</span>
-                <input
-                  class="code"
-                  type="text"
-                  name="user_code"
-                  value={code}
-                  placeholder="ABCD-EFGH"
-                  autocomplete="off"
-                  autocapitalize="characters"
-                  spellcheck="false"
-                  required
-                />
-              </label>
-              <div class="actions">
-                <button class="btn btn-primary" type="submit" name="action" value="approve">
-                  Approve
-                </button>
-                <button class="btn btn-secondary" type="submit" name="action" value="deny">
-                  Deny
-                </button>
-              </div>
-            </form>
-          </>
-        )
-      }
-    </div>
-  </section>
+<Base
+  title="Link a device"
+  description="Approve a copy of Wordy that wants to sync with your account."
+  binding="plate"
+  cloth={5}
+>
+  {
+    result === "approved" ? (
+      <Plate title="Approved">
+        <p>Wordy will notice in a few seconds. You can close this tab and go back to the app.</p>
+        <a class="btn btn-secondary" href="/account">
+          See your linked devices
+        </a>
+      </Plate>
+    ) : result === "denied" ? (
+      <Plate title="Denied" lit={false}>
+        <p>That copy of Wordy wasn’t linked and can’t see your projects.</p>
+        <a class="btn btn-secondary" href="/account">
+          Go to your account
+        </a>
+      </Plate>
+    ) : (
+      <Plate title="Link a device">
+        <p>
+          A copy of Wordy wants to sync as <strong>{user?.email}</strong>. Approve it only if this is
+          the code the app is showing.
+        </p>
+        {error && <p class="error">{error}</p>}
+        <form method="POST">
+          <label>
+            <span>Code</span>
+            <input
+              class="code"
+              type="text"
+              name="user_code"
+              value={code}
+              placeholder="ABCD-EFGH"
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              required
+            />
+          </label>
+          <div class="actions">
+            <button class="btn btn-primary" type="submit" name="action" value="approve">
+              Approve
+            </button>
+            <button class="btn btn-secondary" type="submit" name="action" value="deny">
+              Deny
+            </button>
+          </div>
+        </form>
+      </Plate>
+    )
+  }
 </Base>
+
+<style>
+  input.code {
+    padding-block: 0.8rem;
+    font: 700 1.9rem var(--serif);
+    font-variant-numeric: lining-nums;
+    letter-spacing: 0.12em;
+    text-align: center;
+    text-transform: uppercase;
+  }
+  .actions {
+    display: grid;
+    grid-template-columns: 2fr 1fr;
+  }
+</style>
