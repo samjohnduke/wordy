@@ -1959,7 +1959,7 @@ impl Workspace {
                 Button::new("rail-home")
                     .ghost()
                     .icon(IconName::LayoutDashboard)
-                    .tooltip("Home: today, goals, tasks, reports (Ctrl-0)")
+                    .tooltip("Home: today, goals, reports (Ctrl-0)")
                     .toggled(home_active)
                     .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx))),
                 cx,

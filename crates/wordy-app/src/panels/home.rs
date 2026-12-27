@@ -1,11 +1,10 @@
 //! Home tab: one page with today's count, goals, the manuscript's shape,
-//! tasks, the placeholder scan and the writing reports. Export, the account
+//! the placeholder scan and the writing reports. Export, the account
 //! and the rest live in the Settings tab.
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::chart::BarChart;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dock::Panel;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::progress::Progress;
@@ -24,7 +23,7 @@ pub enum HomeEvent {
     Open(TreeID),
     /// Open a node and select `len` code points at `offset`.
     Reveal { id: TreeID, offset: usize, len: usize },
-    /// Goals or tasks changed; persist.
+    /// Goals changed; persist.
     Changed,
     /// The tab became the displayed one.
     Activated,
@@ -45,7 +44,6 @@ pub struct HomePanel {
     daily: Entity<InputState>,
     manuscript: Entity<InputState>,
     deadline: Entity<InputState>,
-    task: Entity<InputState>,
     /// The only tab in the centre, so the tab bar needs its own close button.
     sole_tab: bool,
     pub focus: FocusHandle,
@@ -71,7 +69,6 @@ impl HomePanel {
                 .default_value(goals.deadline.map(date_str).unwrap_or_default())
                 .placeholder("YYYY-MM-DD")
         });
-        let task = cx.new(|cx| InputState::new(window, cx).placeholder("Add a task and press Enter"));
 
         let mut subs = Vec::new();
         for input in [&daily, &manuscript, &deadline] {
@@ -81,27 +78,11 @@ impl HomePanel {
                 }
             }));
         }
-        subs.push(
-            cx.subscribe_in(&task, window, |this, input, ev: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = ev {
-                    let text = input.read(cx).value().trim().to_string();
-                    if !text.is_empty() {
-                        if let Err(e) = this.project.project.add_task(&text, None) {
-                            tracing::error!("add task: {e:#}");
-                        }
-                        input.update(cx, |s, cx| s.set_value("", window, cx));
-                        this.changed(cx);
-                    }
-                }
-            }),
-        );
-
         Self {
             project,
             daily,
             manuscript,
             deadline,
-            task,
             sole_tab: false,
             focus: cx.focus_handle(),
             _subs: subs,
@@ -628,83 +609,6 @@ impl HomePanel {
             .into_any_element()
     }
 
-    fn render_tasks(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = &self.project.project;
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let tasks = p.task_list();
-        let open = tasks.iter().filter(|t| !t.done).count();
-        let mut list = v_flex().gap_0p5().w_full();
-        for t in &tasks {
-            let id = t.id.clone();
-            let id2 = t.id.clone();
-            let done = t.done;
-            let node_title = t.node.and_then(|n| p.node(n).ok()).map(|n| n.title());
-            let node_id = t.node;
-            let weak = cx.weak_entity();
-            list = list.child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap_2()
-                    .px_1()
-                    .py_0p5()
-                    .rounded_sm()
-                    .hover(|s| s.bg(theme.secondary))
-                    .child(
-                        Checkbox::new(ElementId::Name(format!("task-{}", t.id).into()))
-                            .checked(done)
-                            .label(t.text.clone())
-                            .on_click(move |checked: &bool, _, cx| {
-                                let id = id.clone();
-                                let checked = *checked;
-                                weak.update(cx, move |this, cx| {
-                                    if let Err(e) = this.project.project.set_task_done(&id, checked) {
-                                        tracing::error!("task: {e:#}");
-                                    }
-                                    this.changed(cx);
-                                })
-                                .ok();
-                            }),
-                    )
-                    .children(node_title.map(|title| {
-                        div()
-                            .id(ElementId::Name(format!("task-node-{}", t.id).into()))
-                            .text_xs()
-                            .text_color(theme.primary)
-                            .cursor_pointer()
-                            .child(title)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                if let Some(n) = node_id {
-                                    cx.emit(HomeEvent::Open(n));
-                                }
-                            }))
-                    }))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new(ElementId::Name(format!("task-rm-{}", t.id).into()))
-                            .ghost()
-                            .xsmall()
-                            .label("×")
-                            .tooltip("Remove task")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Err(e) = this.project.project.remove_task(&id2) {
-                                    tracing::error!("remove task: {e:#}");
-                                }
-                                this.changed(cx);
-                            })),
-                    ),
-            );
-        }
-        if tasks.is_empty() {
-            list = list.child(div().text_sm().text_color(muted).child("No tasks yet."));
-        }
-        section(&format!("Tasks · {open} open"), cx)
-            .child(div().w(px(360.)).child(Input::new(&self.task).small()))
-            .child(list)
-            .into_any_element()
-    }
-
     fn render_placeholders(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.project.project;
         let theme = cx.theme();
@@ -829,7 +733,6 @@ impl Render for HomePanel {
             .gap_3()
             .w_full()
             .child(self.render_dashboard(cx))
-            .child(self.render_tasks(cx))
             .child(self.render_placeholders(cx))
             .child(self.render_reports(cx));
         v_flex()

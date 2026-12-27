@@ -7,7 +7,7 @@ pub const SCHEMA_VERSION: i64 = 1;
 // Root containers
 pub const PROJECT: &str = "project";
 pub const NODES: &str = "nodes";
-pub const TASKS: &str = "tasks";
+// "tasks" is taken: projects from before the task list was removed may still hold one.
 pub const COMMENTS: &str = "comments";
 pub const VERSIONS: &str = "versions";
 pub const SESSIONS: &str = "sessions";

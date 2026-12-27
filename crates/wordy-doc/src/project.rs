@@ -412,9 +412,6 @@ impl Project {
     pub fn tree(&self) -> LoroTree {
         self.doc.get_tree(schema::NODES)
     }
-    pub fn tasks(&self) -> LoroMap {
-        self.doc.get_map(schema::TASKS)
-    }
     pub fn comments(&self) -> Comments {
         Comments::new(self.doc.get_map(schema::COMMENTS))
     }

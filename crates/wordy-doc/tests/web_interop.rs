@@ -48,7 +48,6 @@ fn write_the_file_the_web_app_reads() {
     p.save_version(scene, "First").unwrap();
     body.insert(0, "New ").unwrap();
     p.commit_meta();
-    p.add_task("Check tides", Some(scene)).unwrap();
     p.set_goals(&Goals {
         daily: Some(300),
         ..Goals::default()
@@ -88,7 +87,6 @@ fn reads_what_the_web_app_wrote() {
     assert_eq!(versions.len(), 1);
     assert_eq!(p.version_text(&versions[0]).unwrap(), BODY);
 
-    assert_eq!(p.task_list()[0].text, "Check tides");
     assert_eq!(p.goals().daily, Some(300));
     let session = p.session(day()).unwrap();
     assert_eq!((session.words_start, session.words_end, session.seconds), (10, 42, 90));

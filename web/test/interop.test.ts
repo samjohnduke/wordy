@@ -30,7 +30,6 @@ test.runIf(process.env.UPDATE_FIXTURES)("write the file the desktop app reads", 
   });
   project.saveVersion(scene, "First");
   project.edit(scene, (node) => node.ensureBody().insert(0, "New "));
-  project.addTask("Check tides", scene);
   project.setGoals({ daily: 300 });
   project.updateSession("2026-12-01", 10, 42, 90);
   writeFileSync(fixture("web.loro"), project.doc.export({ mode: "snapshot" }));
@@ -64,7 +63,6 @@ test.skipIf(!existsSync(fixture("desktop.loro")))("reads what the desktop app wr
 
   const [version] = project.versions(scene!);
   expect(project.versionBody(version!).text).toBe(BODY);
-  expect(project.tasks()[0]).toMatchObject({ text: "Check tides", node: scene, done: false });
   expect(project.goals.daily).toBe(300);
   expect(project.sessions()).toEqual([{ date: "2026-12-01", start: 10, end: 42, seconds: 90 }]);
 });

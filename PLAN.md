@@ -4,7 +4,7 @@ A private, native, offline writing desk for fiction. Rust + gpui + gpui-componen
 document model. Mac and Linux only. Single user. No website, no Windows, no Scrivener import.
 
 Reference feature set: EmberWrite (spaces, act/chapter/scene tree, wiki with templates, entity
-linking, scene versioning, tags, split panes, goals and stats, tasks, attachments, snippets,
+linking, scene versioning, tags, split panes, goals and stats, attachments, snippets,
 docx/pdf/epub export, sync).
 
 ---
@@ -112,7 +112,7 @@ tree "nodes"                      # LoroTree — all hierarchy for all spaces
     attachments: LoroList<Map { name, path (relative to assets/), mime }>
     include_in_compile: bool                          (scenes)
 
-map "tasks"                       # project-wide todo list
+map "tasks"                       # retired: no longer read or written, kept in old projects
   <ulid>: Map { text, done: bool, created, node: TreeID? }
 
 map "comments"                    # inline comments, referenced by comment marks
@@ -230,7 +230,7 @@ gpui-component dock layout, persisted per project.
   previous version, read-only; double-click opens the node in an editor tab. *Sheet*: the
   editable sheet of the entity in the active editor (Phase 19).
 - **Home space**: Dashboard (today's words, streak, goal progress, deadline pace),
-  Reports (words per day chart, per-chapter table), Tasks (checklist), Placeholders
+  Reports (words per day chart, per-chapter table), Placeholders
   (list of `[TODO ...]` / `[[?]]` markers found in text), Export.
 - **Entity sheet**: template-driven fields (character: role, physical, personality, backstory,
   pronunciation; location: demographics, description; etc.), image attachment shown at top,
@@ -319,7 +319,7 @@ Each phase ends with something usable. Don't start the next until the acceptance
 ### Phase 4 — Momentum tools (2 weeks)
 - Goals (daily, manuscript, deadline → required pace), sessions, streak.
 - Dashboard + Reports (simple bar chart via gpui-component charts).
-- Tasks list; Placeholders scan; scene status colors in tree; tags + filter.
+- Placeholders scan; scene status colors in tree; tags + filter.
 - Scene versions (bookmark / compare / restore).
 - Spellcheck with spellbook + custom dictionary.
 - **Accept:** dashboard matches a manual count; a saved version can be viewed and restored.
@@ -685,7 +685,7 @@ shortcut list moved there from Home unchanged. It opens from the gear at the bot
 the rail, `Ctrl-,` (`ShowSettings`) or "Go → Settings" in the palette, and the layout
 file remembers whether it was open, on which section, and whether it or Home was in
 front. Home (`panels/home.rs`) is now one scrolling page: today, goals, manuscript,
-tasks, placeholders, charts, chapter goals and the last 30 sessions. The workspace's
+placeholders, charts, chapter goals and the last 30 sessions. The workspace's
 tab identity is a three-way `Tab` enum (Home, Settings, Node) instead of `Option<TreeID>`.
 Appearance is new: `prefs.rs` keeps `prefs.json` beside `sync.json` with the theme
 (match the system, light, dark) and scrollbar mode, applied at startup and whenever the
@@ -821,7 +821,7 @@ site's hostname so both share the session cookie. Not deployed yet.
 - Edits are kept in IndexedDB before they are sent, so a dropped connection or a closed tab
   loses nothing. Several tabs work on one project; each is its own Loro peer.
 - In: manuscript, world and notes with drag and drop, sheets and relations, links and
-  recognised mentions, comments, versions with comparison, search and replace, tasks,
+  recognised mentions, comments, versions with comparison, search and replace,
   placeholders, goals and progress, attachments, read-only sharing, light and dark.
 - The room now tells each socket which of its own updates were stored, and refuses
   WebSockets from other origins.

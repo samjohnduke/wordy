@@ -57,13 +57,6 @@ export interface Session {
   end: number;
   seconds: number;
 }
-export interface Task {
-  id: string;
-  text: string;
-  done: boolean;
-  created: number;
-  node?: NodeId;
-}
 export interface Version {
   id: string;
   node: NodeId;
@@ -532,35 +525,6 @@ export class Project {
   }
   removeComment(id: string) {
     this.removeRecord("comments", id);
-  }
-
-  tasks(): Task[] {
-    return this.records("tasks")
-      .map(([id, record]) => ({
-        id,
-        text: asString(record.get("text")) ?? "",
-        done: record.get("done") === true,
-        created: asNumber(record.get("created")) ?? 0,
-        node: asString(record.get("node")) as NodeId | undefined,
-      }))
-      .sort(
-        byKey(
-          (task) => task.created,
-          (task) => task.id,
-        ),
-      );
-  }
-  addTask(text: string, node?: NodeId): string {
-    return this.addRecord("tasks", { text, done: false, created: Date.now(), node });
-  }
-  setTaskDone(id: string, done: boolean) {
-    this.setRecord("tasks", id, "done", done);
-  }
-  setTaskText(id: string, text: string) {
-    this.setRecord("tasks", id, "text", text);
-  }
-  removeTask(id: string) {
-    this.removeRecord("tasks", id);
   }
 
   sessions(): Session[] {

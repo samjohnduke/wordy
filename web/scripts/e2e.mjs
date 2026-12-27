@@ -336,7 +336,7 @@ async function organising(run) {
   await a.click(".modal button >> Delete permanently");
   await a.gone(".trash");
 
-  step("home shows progress, placeholders and tasks");
+  step("home shows progress and placeholders");
   await a.press("Meta+0");
   await a.see(".home");
   await a.click(".goals summary");
@@ -345,9 +345,6 @@ async function organising(run) {
   await a.see(".stats small >> of 100 words");
   await a.see(".home .links button >> Harbour");
   await a.see(".home .lead button >> Continue writing");
-  await a.fill('[aria-label="Add a task"]', "Draw the map");
-  await a.press("Enter");
-  await a.see('.tasks input[aria-label="Draw the map"]');
   const today = Number(await a.text(".stats dd"));
   if (!(today > 10)) throw new Error(`words written today: ${today}`);
   await shot(a, "home");

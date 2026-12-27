@@ -1427,8 +1427,7 @@ dialog::backdrop {
   gap: 4px;
   margin: 10px 14px 0 0;
 }
-.charts,
-.columns {
+.charts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   gap: 32px;
@@ -1491,22 +1490,6 @@ td {
 }
 tr[data-out] {
   opacity: 0.55;
-}
-.tasks li {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.tasks li input:not([type="checkbox"]) {
-  flex: 1;
-  border-color: transparent;
-}
-.tasks li[data-done] input {
-  color: var(--muted);
-  text-decoration: line-through;
-}
-.tasks + form input {
-  width: 100%;
 }
 .settings > header {
   display: flex;

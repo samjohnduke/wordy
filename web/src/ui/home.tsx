@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { descend, liveNodes } from "../app/outline";
 import {
   addDays,
@@ -14,7 +14,7 @@ import { scanPlaceholders } from "../doc/placeholders";
 import type { Goals } from "../doc/project";
 import { hasBody, type NodeId, STATUS_LABELS } from "../doc/schema";
 import { useCanWrite, useProjectStore, useSnapshot, useWorkspace } from "./hooks";
-import { clothFor, IconButton, number, plural, Ring, SavedInput } from "./kit";
+import { clothFor, number, plural, Ring, SavedInput } from "./kit";
 import { createItem, totalWords } from "./sidebar";
 
 const dayFormat = new Intl.DateTimeFormat(undefined, {
@@ -111,10 +111,7 @@ export function Home() {
             />
           </div>
         )}
-        <div className="columns">
-          <Tasks canWrite={canWrite} />
-          {started && <Placeholders />}
-        </div>
+        {started && <Placeholders />}
         <Chapters />
         {live.length > 0 && (
           <section>
@@ -341,65 +338,6 @@ function Bars({
         </table>
       </details>
     </figure>
-  );
-}
-
-function Tasks({ canWrite }: { canWrite: boolean }) {
-  const { project } = useProjectStore();
-  const workspace = useWorkspace();
-  const tasks = useSnapshot((snapshot) => snapshot.tasks);
-  const outline = useSnapshot((snapshot) => snapshot.outline);
-  const input = useRef<HTMLInputElement>(null);
-  const add = (event: FormEvent) => {
-    event.preventDefault();
-    const text = input.current!.value.trim();
-    if (text) project.addTask(text);
-    input.current!.value = "";
-  };
-  return (
-    <section>
-      <h2>Tasks</h2>
-      <ul className="tasks">
-        {tasks.map((task) => {
-          const node = task.node && outline.nodes.get(task.node);
-          return (
-            <li key={task.id} data-done={task.done || undefined}>
-              <input
-                type="checkbox"
-                checked={task.done}
-                disabled={!canWrite}
-                aria-label={task.text}
-                onChange={(event) => project.setTaskDone(task.id, event.target.checked)}
-              />
-              <SavedInput
-                value={task.text}
-                required
-                readOnly={!canWrite}
-                aria-label="Task"
-                onSave={(text) => project.setTaskText(task.id, text)}
-              />
-              {node && (
-                <button type="button" className="link" onClick={() => workspace.open(node.id)}>
-                  {node.title}
-                </button>
-              )}
-              {canWrite && (
-                <IconButton
-                  icon="close"
-                  label={`Remove ${task.text}`}
-                  onClick={() => project.removeTask(task.id)}
-                />
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      {canWrite && (
-        <form onSubmit={add}>
-          <input ref={input} placeholder="Add a task" aria-label="Add a task" />
-        </form>
-      )}
-    </section>
   );
 }
 

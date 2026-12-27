@@ -2,14 +2,7 @@ import { store as remember } from "./prefs";
 import type { LoroDoc, LoroEventBatch } from "loro-crdt";
 import { localDate } from "../doc/dates";
 import { Matcher } from "../doc/mentions";
-import {
-  type Comment,
-  type Goals,
-  Project,
-  type Session,
-  type Task,
-  type Version,
-} from "../doc/project";
+import { type Comment, type Goals, Project, type Session, type Version } from "../doc/project";
 import type { NodeId } from "../doc/schema";
 import { countWords } from "../doc/words";
 import { Histories } from "../editor/history";
@@ -33,7 +26,6 @@ export interface Snapshot {
   /** Undefined until every scene has been counted once. */
   manuscriptWords: number | undefined;
   comments: Comment[];
-  tasks: Task[];
   sessions: Session[];
   goals: Goals;
   spellcheck: boolean;
@@ -84,7 +76,6 @@ export class ProjectStore {
       words: new Map(),
       manuscriptWords: undefined,
       comments: [],
-      tasks: [],
       sessions: [],
       goals: {},
       spellcheck: true,
@@ -183,7 +174,6 @@ export class ProjectStore {
       matcher: renamed ? new Matcher(project.entityNames()) : snapshot.matcher,
       manuscriptWords: this.total(outline, snapshot.words),
       comments: project.comments(),
-      tasks: project.tasks(),
       sessions: project.sessions(),
       goals: project.goals,
       spellcheck: project.spellcheck,

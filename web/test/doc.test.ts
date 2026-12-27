@@ -118,11 +118,8 @@ describe("records", () => {
     expect(project.sessions()).toEqual([{ date: "2026-12-27", start: 100, end: 180, seconds: 50 }]);
   });
 
-  test("tasks, comments and goals", () => {
+  test("comments and goals", () => {
     const { project, scene } = book();
-    const task = project.addTask("Map");
-    project.setTaskDone(task, true);
-    expect(project.tasks()).toMatchObject([{ text: "Map", done: true }]);
     const comment = project.addComment(scene, "Why?");
     project.resolveComment(comment, true);
     expect(project.comments()).toMatchObject([{ text: "Why?", node: scene, resolved: true }]);

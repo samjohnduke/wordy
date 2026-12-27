@@ -1,4 +1,4 @@
-//! Momentum tools: writing goals, daily sessions and streaks, the task list,
+//! Momentum tools: writing goals, daily sessions and streaks,
 //! scene versions, and the placeholder scan. All of it lives in the project
 //! doc so it syncs with the manuscript.
 
@@ -99,8 +99,6 @@ mod keys {
     pub const WORDS_END: &str = "words_end";
     pub const SECONDS: &str = "seconds";
 
-    pub const TEXT: &str = "text";
-    pub const DONE: &str = "done";
     pub const NODE: &str = "node";
     pub const CREATED: &str = "created";
 
@@ -124,17 +122,6 @@ impl Session {
     pub fn words(&self) -> i64 {
         self.words_end - self.words_start
     }
-}
-
-/// A to-do item.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Task {
-    pub id: String,
-    pub text: String,
-    pub done: bool,
-    pub created: i64,
-    /// Node the task is about, if any.
-    pub node: Option<TreeID>,
 }
 
 /// A bookmarked state of one node's body.
@@ -354,61 +341,6 @@ impl Project {
         n
     }
 
-    // ---- tasks ------------------------------------------------------------
-
-    fn read_task(id: String, m: &LoroMap) -> Task {
-        Task {
-            id,
-            text: get_str(m, keys::TEXT).unwrap_or_default(),
-            done: get_bool(m, keys::DONE).unwrap_or(false),
-            created: get_i64(m, keys::CREATED).unwrap_or(0),
-            node: get_str(m, keys::NODE).and_then(|s| TreeID::try_from(s.as_str()).ok()),
-        }
-    }
-
-    /// Every task, oldest first.
-    pub fn task_list(&self) -> Vec<Task> {
-        let mut out: Vec<Task> = child_maps(&self.tasks())
-            .into_iter()
-            .map(|(k, m)| Self::read_task(k, &m))
-            .collect();
-        out.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.id.cmp(&b.id)));
-        out
-    }
-
-    pub fn add_task(&self, text: &str, node: Option<TreeID>) -> Result<Task> {
-        let id = ulid::Ulid::new().to_string();
-        let m = self.tasks().insert_container(&id, LoroMap::new())?;
-        m.insert(keys::TEXT, text)?;
-        m.insert(keys::DONE, false)?;
-        m.insert(keys::CREATED, now_ms())?;
-        if let Some(n) = node {
-            m.insert(keys::NODE, n.to_string())?;
-        }
-        self.commit_meta();
-        Ok(Self::read_task(id, &m))
-    }
-
-    pub fn set_task_done(&self, id: &str, done: bool) -> Result<()> {
-        let m = child_map(&self.tasks(), id).ok_or_else(|| anyhow!("no task {id}"))?;
-        m.insert(keys::DONE, done)?;
-        self.commit_meta();
-        Ok(())
-    }
-
-    pub fn set_task_text(&self, id: &str, text: &str) -> Result<()> {
-        let m = child_map(&self.tasks(), id).ok_or_else(|| anyhow!("no task {id}"))?;
-        m.insert(keys::TEXT, text)?;
-        self.commit_meta();
-        Ok(())
-    }
-
-    pub fn remove_task(&self, id: &str) -> Result<()> {
-        self.tasks().delete(id)?;
-        self.commit_meta();
-        Ok(())
-    }
-
     // ---- versions ---------------------------------------------------------
 
     fn read_version(id: String, m: &LoroMap) -> Option<Version> {
@@ -596,26 +528,6 @@ mod tests {
         assert_eq!(p.streak(d("2026-03-04")), 0);
         // begin_session is idempotent within a day.
         assert_eq!(p.begin_session(d("2026-03-01"), 999).unwrap().words_start, 100);
-    }
-
-    #[test]
-    fn tasks_crud() {
-        let p = Project::new_in_memory("T").unwrap();
-        let sc = p.create_node(p.root(Space::Manuscript), NodeKind::Scene, "S").unwrap();
-        let a = p.add_task("Fix the ending", Some(sc)).unwrap();
-        let b = p.add_task("Name the dog", None).unwrap();
-        let list = p.task_list();
-        assert_eq!(list.len(), 2);
-        let find = |l: &[Task], id: &str| l.iter().find(|t| t.id == id).cloned().unwrap();
-        assert_eq!(find(&list, &a.id).node, Some(sc));
-        assert_eq!(find(&list, &b.id).node, None);
-        p.set_task_done(&a.id, true).unwrap();
-        p.set_task_text(&b.id, "Name the cat").unwrap();
-        let list = p.task_list();
-        assert!(find(&list, &a.id).done);
-        assert_eq!(find(&list, &b.id).text, "Name the cat");
-        p.remove_task(&a.id).unwrap();
-        assert_eq!(p.task_list().len(), 1);
     }
 
     #[test]
