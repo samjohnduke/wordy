@@ -43,7 +43,10 @@ async function whoami(): Promise<Account> {
     store(ACCOUNT_KEY, account);
     return account;
   } catch (error) {
-    if (gate(error)) throw error;
+    if (gate(error)) {
+      store(ACCOUNT_KEY, null);
+      throw error;
+    }
     // The server can't be reached; what this person stored here is still theirs to open.
     const known = readStored<Account | null>(ACCOUNT_KEY, null);
     if (!known) throw error;

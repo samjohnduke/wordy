@@ -89,6 +89,15 @@ const fullTitle = title === "Wordy" ? "Wordy" : `${title} · Wordy`;
   </body>
 </html>
 
+<script>
+  // The web app opens stored projects offline for the account remembered here (web/src/app/session.ts).
+  document.addEventListener("submit", ({ target }) => {
+    if ((target as HTMLFormElement).matches('[action="/logout"]')) {
+      localStorage.removeItem("wordy-account");
+    }
+  });
+</script>
+
 <style>
   .cover-cloth {
     position: absolute;

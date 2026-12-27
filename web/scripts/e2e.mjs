@@ -454,6 +454,19 @@ async function organising(run) {
   step("an address nobody has used creates nothing");
   await a.goto(`${APP}/p/01ARZ3NDEKTSV4RRFFQ69G5FAV`);
   await a.see(".notice >> no project at this address");
+
+  step("signing out stops this browser opening stored projects without the server");
+  equal(await reader.eval(`!!localStorage.getItem("wordy-account")`), true, "account remembered");
+  await reader.goto(`${new URL(APP).origin}/account`);
+  await reader.click('form[action="/logout"] button');
+  await poll("the front page", () => reader.eval(`location.pathname === "/"`));
+  equal(await reader.eval(`localStorage.getItem("wordy-account")`), null, "account after sign-out");
+  await reader.send("Network.enable");
+  await reader.send("Network.setBlockedURLs", { urls: ["*/api/*"] });
+  await reader.goto(APP);
+  await reader.see("body");
+  await sleep(1500);
+  equal(await reader.eval(`!!document.querySelector(".book")`), false, "projects after sign-out");
 }
 
 const scenarios = { writing, world, organising };
@@ -473,7 +486,10 @@ async function run([name, scenario]) {
     for (const page of pages) {
       // Going offline and being signed out are part of the test.
       const errors = page.errors.filter(
-        (error) => !/ERR_INTERNET_DISCONNECTED|WebSocket|401|403|passkey/.test(error),
+        (error) =>
+          !/ERR_INTERNET_DISCONNECTED|ERR_BLOCKED_BY_CLIENT|Failed to fetch|WebSocket|401|403|passkey/.test(
+            error,
+          ),
       );
       if (errors.length) throw new Error(`errors in the page:\n${errors.join("\n")}`);
     }
