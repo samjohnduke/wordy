@@ -1,0 +1,607 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { appearances, entitiesIn } from "../app/mentions";
+import { liveNodes } from "../app/outline";
+import type { Panel } from "../app/workspace";
+import { isPage } from "../app/workspace";
+import { snippet } from "../doc/placeholders";
+import type { Attachment, Comment, Version } from "../doc/project";
+import { hasBody, type NodeId, templateById, TEMPLATES } from "../doc/schema";
+import { wordDiff } from "../doc/words";
+import { removeCommentMarks } from "../editor/commands";
+import { Chips } from "./editor-pane";
+import {
+  useCanWrite,
+  useProjectStore,
+  useSnapshot,
+  useWorkspace,
+  useWorkspaceState,
+} from "./hooks";
+import { dateTime, IconButton, Modal, plural, SavedInput } from "./kit";
+
+const PANELS: Record<Panel, string> = {
+  sheet: "Sheet",
+  comments: "Comments",
+  versions: "Versions",
+  reference: "Reference",
+};
+
+export function SidePanel() {
+  const workspace = useWorkspace();
+  const { view, panel } = useWorkspaceState((state) => state);
+  const node = useSnapshot((snapshot) => snapshot.outline.nodes.get(view as NodeId));
+  const open = node && !isPage(view) ? node : undefined;
+  return (
+    <aside className="panel" aria-label="Side panel">
+      <div className="panel-tabs" role="tablist">
+        {(Object.keys(PANELS) as Panel[]).map((one) => (
+          <button
+            key={one}
+            type="button"
+            role="tab"
+            aria-selected={panel === one}
+            onClick={() => workspace.set({ panel: one })}
+          >
+            {PANELS[one]}
+          </button>
+        ))}
+      </div>
+      <div className="panel-body" role="tabpanel" aria-label={PANELS[panel]}>
+        {panel === "reference" ? (
+          <Reference />
+        ) : !open ? (
+          <p className="quiet">Open something to see its {PANELS[panel].toLowerCase()}.</p>
+        ) : panel === "sheet" ? (
+          <Sheet key={open.id} id={open.id} />
+        ) : panel === "comments" ? (
+          <Comments key={open.id} id={open.id} />
+        ) : (
+          <Versions key={open.id} id={open.id} />
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function useNode(id: NodeId) {
+  const store = useProjectStore();
+  useSnapshot((snapshot) => snapshot.revision);
+  return store.project.node(id);
+}
+
+function Sheet({ id, readOnly = false }: { id: NodeId; readOnly?: boolean }) {
+  const { project } = useProjectStore();
+  const canWrite = useCanWrite() && !readOnly;
+  const node = useNode(id);
+  if (!node) return null;
+  if (node.kind !== "entity")
+    return (
+      <>
+        {hasBody(node.kind) && <Cast id={id} />}
+        <Attachments id={id} canWrite={canWrite} />
+      </>
+    );
+  const template = templateById(node.template);
+  const { fields } = node;
+  const known = new Set(template.fields.map((field) => field.key));
+  const extra = Object.keys(fields)
+    .filter((key) => !known.has(key) && fields[key])
+    .map((key) => ({ key, label: key.replaceAll("_", " "), multiline: true }));
+  return (
+    <>
+      <label className="field">
+        <span>Type</span>
+        <select
+          value={template.id}
+          disabled={!canWrite}
+          onChange={(event) => project.edit(id, (one) => one.set("template", event.target.value))}
+        >
+          {TEMPLATES.map((one) => (
+            <option key={one.id} value={one.id}>
+              {one.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="field">
+        <span>Also known as</span>
+        <Chips
+          values={node.aliases}
+          label="name"
+          canWrite={canWrite}
+          onAdd={(alias) => project.edit(id, (one) => one.addTo("aliases", alias))}
+          onRemove={(alias) => project.edit(id, (one) => one.removeFrom("aliases", alias))}
+        />
+      </div>
+      {[...template.fields, ...extra].map(({ key, label, multiline }) => (
+        <label key={key} className="field">
+          <span>{label}</span>
+          <SavedInput
+            multiline={multiline}
+            value={fields[key] ?? ""}
+            readOnly={!canWrite}
+            onSave={(value) => project.edit(id, (one) => one.setField(key, value))}
+          />
+        </label>
+      ))}
+      <Relations id={id} canWrite={canWrite} />
+      <Appearances id={id} />
+      <Attachments id={id} canWrite={canWrite} />
+    </>
+  );
+}
+
+function Cast({ id }: { id: NodeId }) {
+  const store = useProjectStore();
+  const workspace = useWorkspace();
+  const outline = useSnapshot((snapshot) => snapshot.outline);
+  const matcher = useSnapshot((snapshot) => snapshot.matcher);
+  const words = useSnapshot((snapshot) => snapshot.words);
+  const found = useMemo(() => {
+    const node = store.project.node(id);
+    return node ? entitiesIn(node, matcher) : [];
+    // `words` changes whenever text does.
+  }, [store, id, matcher, words]);
+  return (
+    <section>
+      <h3>In this text</h3>
+      {found.length === 0 && (
+        <p className="quiet">Names from your world appear here when you mention them.</p>
+      )}
+      <ul className="links">
+        {found.map(([entity, mentions]) => (
+          <li key={entity}>
+            <button
+              type="button"
+              onClick={() => workspace.set({ panel: "reference", reference: entity })}
+            >
+              {outline.nodes.get(entity)?.title ?? "Deleted"}
+              <small>{mentions.length}</small>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Appearances({ id }: { id: NodeId }) {
+  const store = useProjectStore();
+  const workspace = useWorkspace();
+  const outline = useSnapshot((snapshot) => snapshot.outline);
+  const words = useSnapshot((snapshot) => snapshot.words);
+  const found = useMemo(() => appearances(store, outline, id), [store, outline, words, id]);
+  return (
+    <section>
+      <h3>Appears in</h3>
+      {found.length === 0 && <p className="quiet">Not mentioned yet.</p>}
+      <ul className="links">
+        {found.map(({ node, text, mentions }) => {
+          const { from, to } = mentions[0]!;
+          return (
+            <li key={node.id}>
+              <button type="button" onClick={() => workspace.open(node.id, { from, to })}>
+                {node.title}
+                <small>{mentions.length}</small>
+                <q>{snippet(text, from, to)}</q>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function Relations({ id, canWrite }: { id: NodeId; canWrite: boolean }) {
+  const { project } = useProjectStore();
+  const workspace = useWorkspace();
+  const outline = useSnapshot((snapshot) => snapshot.outline);
+  const node = useNode(id);
+  const [kind, setKind] = useState("");
+  const others = [...liveNodes(outline)].filter((one) => one.kind === "entity" && one.id !== id);
+  return (
+    <section>
+      <h3>Relations</h3>
+      <ul className="links">
+        {node?.relations.map((relation, index) => (
+          <li key={index}>
+            <button type="button" onClick={() => workspace.open(relation.to)}>
+              <em>{relation.kind || "related to"}</em>{" "}
+              {outline.nodes.get(relation.to)?.title ?? "Deleted"}
+              {relation.note && <q>{relation.note}</q>}
+            </button>
+            {canWrite && (
+              <IconButton
+                icon="close"
+                label="Remove relation"
+                onClick={() => project.edit(id, (one) => one.removeAt("relations", index))}
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+      {canWrite && others.length > 0 && (
+        <div className="inline">
+          <input
+            value={kind}
+            placeholder="sister of, rival of…"
+            aria-label="How they are related"
+            onChange={(event) => setKind(event.target.value)}
+          />
+          <select
+            aria-label="Related to"
+            value=""
+            onChange={(event) => {
+              const to = event.target.value as NodeId;
+              project.edit(id, (one) =>
+                one.addRecord("relations", { to, kind: kind.trim(), note: "" }),
+              );
+              setKind("");
+            }}
+          >
+            <option value="" disabled>
+              Choose…
+            </option>
+            {others.map((one) => (
+              <option key={one.id} value={one.id}>
+                {one.title}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Attachments({ id, canWrite }: { id: NodeId; canWrite: boolean }) {
+  const store = useProjectStore();
+  const workspace = useWorkspace();
+  const node = useNode(id);
+  const [busy, setBusy] = useState(false);
+  const attachments = node?.attachments ?? [];
+  if (!attachments.length && !canWrite) return null;
+  return (
+    <section>
+      <h3>Attachments</h3>
+      <ul className="attachments">
+        {attachments.map((attachment, index) => (
+          <li key={attachment.path + index}>
+            <AttachmentView attachment={attachment} />
+            {canWrite && (
+              <IconButton
+                icon="close"
+                label={`Remove ${attachment.name}`}
+                onClick={() => store.project.edit(id, (one) => one.removeAt("attachments", index))}
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+      {canWrite && (
+        <label className="button file">
+          {busy ? "Uploading…" : "Attach a file"}
+          <input
+            type="file"
+            disabled={busy}
+            onChange={async ({ target }) => {
+              const file = target.files?.[0];
+              if (!file) return;
+              setBusy(true);
+              await workspace.attempt(() => store.attach(id, file));
+              setBusy(false);
+              target.value = "";
+            }}
+          />
+        </label>
+      )}
+    </section>
+  );
+}
+
+const PICTURES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"];
+
+function AttachmentView({ attachment: { name, path, mime } }: { attachment: Attachment }) {
+  const store = useProjectStore();
+  const workspace = useWorkspace();
+  const available = useSnapshot((snapshot) => snapshot.room.assets.has(path));
+  const [url, setUrl] = useState<string>();
+  const picture = PICTURES.includes(mime);
+
+  useEffect(() => {
+    if (!picture || !available) return;
+    let made: string | undefined;
+    let gone = false;
+    store.download(path, mime).then(
+      (blob) => {
+        if (!gone) setUrl((made = URL.createObjectURL(blob)));
+      },
+      (error: unknown) => console.warn("Couldn't load attachment", error),
+    );
+    return () => {
+      gone = true;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [store, path, mime, picture, available]);
+
+  const save = () =>
+    workspace.attempt(async () => {
+      // Never the stored type: a page served from this origin could act as the signed-in person.
+      const href = URL.createObjectURL(await store.download(path, "application/octet-stream"));
+      const link = document.createElement("a");
+      link.href = href;
+      link.download = name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(href), 10_000);
+    });
+  return (
+    <button type="button" disabled={!available} onClick={save} title={`Download ${name}`}>
+      {url && <img src={url} alt="" />}
+      {name}
+      {!available && <small>Not available yet</small>}
+    </button>
+  );
+}
+
+interface Quote {
+  from: number;
+  to: number;
+  text: string;
+}
+
+function commentedText(store: ReturnType<typeof useProjectStore>, id: NodeId): Map<string, Quote> {
+  const quotes = new Map<string, Quote>();
+  let at = 0;
+  for (const part of store.project.node(id)?.body?.toDelta() ?? []) {
+    const text = part.insert ?? "";
+    const comment = part.attributes?.comment as string | undefined;
+    const quote = comment && quotes.get(comment);
+    if (quote) {
+      quote.to = at + text.length;
+      quote.text += text;
+    } else if (comment) quotes.set(comment, { from: at, to: at + text.length, text });
+    at += text.length;
+  }
+  return quotes;
+}
+
+function Comments({ id }: { id: NodeId }) {
+  const store = useProjectStore();
+  const all = useSnapshot((snapshot) => snapshot.comments);
+  const words = useSnapshot((snapshot) => snapshot.words);
+  const [showResolved, setShowResolved] = useState(false);
+  const comments = all.filter((comment) => comment.node === id);
+  const resolved = comments.filter((comment) => comment.resolved).length;
+  const quotes = useMemo(() => commentedText(store, id), [store, id, words, all]);
+  const shown = comments
+    .filter((comment) => showResolved || !comment.resolved)
+    .sort((a, b) => (quotes.get(a.id)?.from ?? Infinity) - (quotes.get(b.id)?.from ?? Infinity));
+  return (
+    <>
+      {shown.length === 0 && (
+        <p className="quiet">Select some words and press ⇧⌘M to comment on them.</p>
+      )}
+      <ul className="comments">
+        {shown.map((comment) => (
+          <CommentCard
+            key={comment.id}
+            comment={comment}
+            node={id}
+            quote={quotes.get(comment.id)}
+          />
+        ))}
+      </ul>
+      {resolved > 0 && (
+        <button type="button" className="button" onClick={() => setShowResolved(!showResolved)}>
+          {showResolved ? "Hide" : "Show"} {resolved} resolved
+        </button>
+      )}
+    </>
+  );
+}
+
+function CommentCard({
+  comment,
+  node,
+  quote,
+}: {
+  comment: Comment;
+  node: NodeId;
+  quote: Quote | undefined;
+}) {
+  const workspace = useWorkspace();
+  const { project } = useProjectStore();
+  const canWrite = useCanWrite();
+  const active = useWorkspaceState((state) =>
+    state.comment?.id === comment.id ? state.comment : undefined,
+  );
+  const card = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (!active) return;
+    card.current?.scrollIntoView({ block: "nearest" });
+    if (active.editing) card.current?.querySelector("textarea")?.focus();
+  }, [active]);
+  const remove = () => {
+    const view = workspace.editor?.view;
+    if (view) view.dispatch(removeCommentMarks(view.state, comment.id));
+    project.removeComment(comment.id);
+  };
+  return (
+    <li
+      ref={card}
+      data-current={active ? true : undefined}
+      data-resolved={comment.resolved || undefined}
+    >
+      <button
+        type="button"
+        className="quote"
+        disabled={!quote}
+        onClick={() => quote && workspace.open(node, quote)}
+      >
+        {quote ? quote.text : "The words this was about are gone."}
+      </button>
+      <SavedInput
+        multiline
+        value={comment.text}
+        placeholder="Write a comment"
+        aria-label="Comment"
+        readOnly={!canWrite}
+        onSave={(text) => project.setCommentText(comment.id, text)}
+      />
+      <footer>
+        <time>{dateTime(comment.created)}</time>
+        {canWrite && (
+          <>
+            <button
+              type="button"
+              onClick={() => project.resolveComment(comment.id, !comment.resolved)}
+            >
+              {comment.resolved ? "Reopen" : "Resolve"}
+            </button>
+            <button type="button" onClick={remove}>
+              Delete
+            </button>
+          </>
+        )}
+      </footer>
+    </li>
+  );
+}
+
+function Versions({ id }: { id: NodeId }) {
+  const store = useProjectStore();
+  const workspace = useWorkspace();
+  const canWrite = useCanWrite();
+  const node = useNode(id);
+  const [label, setLabel] = useState("");
+  const [comparing, setComparing] = useState<Version>();
+  if (!node || !hasBody(node.kind)) return <p className="quiet">Only texts have versions.</p>;
+  const versions = store.project.versions(id);
+  return (
+    <>
+      {canWrite && (
+        <form
+          className="inline"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!node.body) return workspace.notify("There is nothing to save yet.");
+            store.project.saveVersion(id, label.trim() || "Saved version");
+            setLabel("");
+          }}
+        >
+          <input
+            value={label}
+            placeholder="Before the rewrite"
+            aria-label="Version name"
+            onChange={(event) => setLabel(event.target.value)}
+          />
+          <button type="submit" className="button">
+            Save version
+          </button>
+        </form>
+      )}
+      {versions.length === 0 && (
+        <p className="quiet">Save a version before a big change so you can go back to it.</p>
+      )}
+      <ul className="versions">
+        {versions.map((version) => (
+          <li key={version.id}>
+            <strong>{version.label}</strong>
+            <time>{dateTime(version.created)}</time>
+            <footer>
+              <button type="button" onClick={() => setComparing(version)}>
+                Compare
+              </button>
+              {canWrite && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      workspace.attempt(() => {
+                        store.restoreVersion(version);
+                        workspace.notify("Restored. The text it replaced is saved as a version.");
+                      })
+                    }
+                  >
+                    Restore
+                  </button>
+                  <button type="button" onClick={() => store.project.removeVersion(version.id)}>
+                    Delete
+                  </button>
+                </>
+              )}
+            </footer>
+          </li>
+        ))}
+      </ul>
+      {comparing && (
+        <Modal title={`Since “${comparing.label}”`} onClose={() => setComparing(undefined)}>
+          <Difference version={comparing} />
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function Difference({ version }: { version: Version }) {
+  const { project } = useProjectStore();
+  const spans = useMemo(
+    () => wordDiff(project.versionBody(version).text, project.node(version.node)?.text ?? ""),
+    [project, version],
+  );
+  const changed = spans.some((span) => span.kind);
+  return (
+    <div className="diff">
+      {!changed && <p className="quiet">Nothing has changed.</p>}
+      {spans.map((span, index) => {
+        const Tag = span.kind ?? "span";
+        return <Tag key={index}>{span.text}</Tag>;
+      })}
+    </div>
+  );
+}
+
+function Reference() {
+  const workspace = useWorkspace();
+  const id = useWorkspaceState((state) => state.reference);
+  const node = useNode(id ?? ("" as NodeId));
+  const words = useSnapshot((snapshot) => (id ? snapshot.words.get(id) : undefined));
+  const choose = (
+    <button
+      type="button"
+      className="button"
+      onClick={() => workspace.set({ dialog: { type: "reference" } })}
+    >
+      {node ? "Change" : "Choose something to keep in view"}
+    </button>
+  );
+  if (!node || !id) return choose;
+  return (
+    <>
+      <h2>{node.title}</h2>
+      <div className="inline">
+        <button type="button" className="button" onClick={() => workspace.open(id)}>
+          Open
+        </button>
+        {choose}
+      </div>
+      {node.kind === "entity" && <Sheet id={id} readOnly />}
+      {words ? <ReferenceText id={id} /> : null}
+      {hasBody(node.kind) && node.kind !== "entity" && (
+        <p className="quiet">{plural(words ?? 0, "word")}</p>
+      )}
+    </>
+  );
+}
+
+function ReferenceText({ id }: { id: NodeId }) {
+  const store = useProjectStore();
+  useSnapshot((snapshot) => snapshot.words);
+  return (
+    <div className="reference-text">
+      {(store.project.node(id)?.text ?? "").split("\n").map((line, index) => (
+        <p key={index}>{line}</p>
+      ))}
+    </div>
+  );
+}

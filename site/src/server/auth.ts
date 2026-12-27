@@ -50,7 +50,8 @@ function build() {
       passkey({
         rpID: site.hostname,
         rpName: "Wordy",
-        origin: site.origin,
+        // Locally the web app has its own port, which browsers sign into the passkey response.
+        origin: site.hostname === "localhost" ? [site.origin, "http://localhost:5180"] : site.origin,
         authenticatorSelection: {
           residentKey: "required",
           userVerification: "preferred",

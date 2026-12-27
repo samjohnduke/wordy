@@ -1,0 +1,505 @@
+// The web app in a real browser against the real site, both running locally:
+//
+//   pnpm wrangler dev --port 8787   (in site/)
+//   pnpm dev                        (here)
+//   pnpm test:e2e [writing] [world] [organising]
+import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { launch, poll, sleep } from "./browser.mjs";
+
+const SITE = process.env.WORDY_SITE_URL ?? "http://localhost:8787";
+const APP = process.env.E2E_APP ?? "http://localhost:5180/app";
+const MAIL_DIR = join(import.meta.dirname, "../../site/.wrangler/tmp/email");
+const SHOTS = process.env.E2E_SHOTS;
+const STAMP = Date.now();
+
+const equal = (actual, expected, what) => {
+  if (actual !== expected)
+    throw new Error(`${what}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+};
+
+function mailWith(pattern, since) {
+  return poll(`mail with ${pattern}`, () => {
+    for (const name of readdirSync(MAIL_DIR, { recursive: true })) {
+      const path = join(MAIL_DIR, name);
+      const stat = statSync(path);
+      if (!name.includes("email-text") || !stat.isFile() || stat.mtimeMs < since) continue;
+      const found = readFileSync(path, "utf8").match(pattern);
+      if (found) return found[0];
+    }
+  });
+}
+
+async function signIn(page, email) {
+  const since = Date.now();
+  const response = await fetch(`${SITE}/api/auth/sign-in/magic-link`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: SITE },
+    body: JSON.stringify({ email, callbackURL: "/account" }),
+  });
+  equal(response.status, 200, "magic link request");
+  await page.goto(await mailWith(/https?:\/\/\S+magic-link\/verify\S+/, since));
+}
+
+async function addPasskey(page) {
+  await page.send("WebAuthn.enable");
+  await page.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  await page.click("#add-passkey button");
+  await poll("passkey saved", () => page.eval(`location.pathname !== "/account/passkey"`));
+}
+
+async function shot(page, name) {
+  if (!SHOTS) return;
+  mkdirSync(SHOTS, { recursive: true });
+  await page.screenshot(join(SHOTS, `${name}.png`));
+}
+
+const prose = (page) => page.eval(`document.querySelector(".prose")?.innerText`);
+const synced = (page) =>
+  poll("sync", () => page.eval(`document.querySelector("[data-sync]")?.textContent === "Synced"`));
+const reads = (page, text) =>
+  poll(`text ${JSON.stringify(text)}`, async () => (await prose(page))?.includes(text));
+const menu = async (page, row, item) => {
+  await page.eval(
+    `[...document.querySelectorAll(".row")].find((row) => row.querySelector(".name")?.textContent === ${JSON.stringify(row)})?.querySelector("[aria-haspopup]").click()`,
+  );
+  await page.click(`.menu button >> ${item}`);
+};
+const add = async (page, item, title) => {
+  await page.click(".sidebar-head button");
+  await page.click(`.menu button >> ${item}`);
+  await poll("title focus", () =>
+    page.eval(
+      `document.activeElement?.matches("input.title") && document.activeElement.selectionEnd > 0`,
+    ),
+  );
+  await page.type(title);
+  await page.press("Enter");
+  await page.see(`.row .name >> ${title}`);
+};
+
+const showPanel = async (page) => {
+  if (!(await page.eval(`!!document.querySelector(".panel")`)))
+    await page.click('[aria-label="Show or hide the side panel"]');
+};
+
+// Mail is matched by time, so only one person may be waiting for a link at once.
+let queue = Promise.resolve();
+const alone = (work) => {
+  const done = queue.then(work);
+  queue = done.catch(() => {});
+  return done;
+};
+
+const TEXT = 'Mara said "wait" -- and the tide went out.\n***The TK bell rang.';
+
+/** A new account with one scene, open in one tab. */
+async function start({ context, open }, name) {
+  const a = await open(context);
+  await alone(() => signIn(a, `e2e-web-${name}-${STAMP}@example.test`));
+  await addPasskey(a);
+  await createScene(a);
+  await a.click(".prose");
+  await a.type(TEXT);
+  await synced(a);
+  return { a, url: await a.eval("location.href") };
+}
+
+async function createScene(page) {
+  await page.goto(APP);
+  await page.see(".welcome form input");
+  await shot(page, "welcome");
+  await page.fill(".projects form input", "The Salt Road");
+  await page.press("Enter");
+  await page.see(".home .lead button >> Start writing");
+  await synced(page);
+  await shot(page, "home-new");
+  await add(page, "Chapter", "One");
+  await add(page, "Scene", "Harbour");
+  await page.see(".prose");
+  await shot(page, "scene-new");
+}
+
+async function writing({ context, open, step }) {
+  step("a signed-out visitor is sent to sign in");
+  const a = await open(context, APP);
+  await poll("sign-in page", () => a.eval(`location.pathname === "/login"`));
+  await alone(() => signIn(a, `e2e-web-writing-${STAMP}@example.test`));
+
+  step("without a passkey the site asks for one first");
+  await a.goto(APP);
+  await poll("passkey page", () => a.eval(`location.pathname === "/account/passkey"`));
+  await a.goto(`${SITE}/account/passkey`);
+  await addPasskey(a);
+
+  step("create a project, a chapter and a scene");
+  await createScene(a);
+
+  step("sign in again with the passkey, from the web app's own address");
+  await synced(a);
+  const scene = await a.eval("location.href");
+  await a.send("Network.clearBrowserCookies");
+  await a.goto(APP);
+  await poll("sign-in page", () =>
+    a.eval(`location.pathname === "/login" && document.readyState === "complete"`),
+  );
+  await a.click("#passkey-signin");
+  await a.see(".book >> The Salt Road");
+  await shot(a, "projects");
+  await a.goto(scene);
+  await a.see(".prose");
+
+  step("site pages open from the web app's own address");
+  equal((await fetch(new URL("/changelog", APP))).status, 200, "changelog");
+
+  step("write, with typography, a scene break and formatting");
+  await a.click(".prose");
+  await a.type(TEXT);
+  await reads(a, "Mara said “wait” — and the tide went out.");
+  await a.see(".prose .break");
+  await a.press("Shift+Home");
+  await a.press("Meta+b");
+  await a.see(".prose strong >> The TK bell rang.");
+  await a.press("Meta+z");
+  await a.gone(".prose strong");
+  await a.press("Meta+Shift+z");
+  await a.see(".prose strong");
+  await synced(a);
+
+  step("focus mode leaves only the page, and fades every paragraph but the current one");
+  await a.click(".tabs button >> Focus");
+  await a.gone(".rail");
+  const strengths = () =>
+    a.eval(
+      `new Set([...document.querySelectorAll(".prose > *")].map((one) => getComputedStyle(one).color)).size`,
+    );
+  await poll("faded paragraphs", async () => (await strengths()) === 2);
+  equal(
+    await a.eval(`document.querySelectorAll(".prose > .active").length`),
+    1,
+    "current paragraphs",
+  );
+  equal(await a.eval(`document.querySelector(".toolbar").checkVisibility()`), false, "toolbar");
+  await shot(a, "focus");
+  await a.press("Escape");
+  await a.see(".rail");
+  await poll("full strength again", async () => (await strengths()) === 1);
+
+  step("a second tab shows the same text and edits travel both ways");
+  const url = await a.eval("location.href");
+  const b = await open(context, url);
+  await reads(b, "the tide went out");
+  await b.click(".prose p");
+  // ProseMirror undoes a jump to the start of the text within 200 ms of gaining focus.
+  await sleep(250);
+  await b.press("Meta+ArrowUp");
+  await b.type("Dawn. ");
+  await reads(a, "Dawn. Mara");
+
+  step("edits made offline merge with edits made meanwhile");
+  await b.offline(true);
+  await b.eval(`window.dispatchEvent(new Event("offline"))`);
+  await b.type("Cold. ");
+  await a.press("Meta+ArrowDown");
+  await a.type(" Twice.");
+  await sleep(300);
+  await b.offline(false);
+  await b.eval(`window.dispatchEvent(new Event("online"))`);
+  for (const page of [a, b]) {
+    await reads(page, "Cold. ");
+    await reads(page, "Twice.");
+  }
+  equal(await prose(a), await prose(b), "both tabs");
+
+  step("a reload keeps everything");
+  await synced(b);
+  const before = await prose(b);
+  await b.goto(url);
+  await reads(b, "Twice.");
+  equal(await prose(b), before, "text after a reload");
+  await shot(b, "scene");
+}
+
+async function world(run) {
+  const { context, open, step } = run;
+  const { a, url } = await start(run, "world");
+  const b = await open(context, url);
+
+  step("world: a character is recognised in the text and has a sheet");
+  await a.click('.rail [aria-label="World"]');
+  await add(a, "Character", "Mara");
+  await a.fill(".panel .field input[aria-label='Add name']", "Captain");
+  await a.press("Enter");
+  await a.see(".panel .chip >> Captain");
+  await a.see(".panel .links button >> Harbour");
+  await a.click(".panel .links button >> Harbour");
+  await a.see(".prose .mention >> Mara");
+
+  step("link with [[, then rename the character and the text follows");
+  await a.press("Meta+ArrowDown");
+  await a.type(" [[");
+  await a.see(".palette");
+  await a.type("Mar");
+  await a.press("Enter");
+  await a.see(".prose .link >> Mara");
+  equal((await prose(a)).includes("[["), false, "brackets left behind");
+  await a.click(".tab button >> Mara");
+  await poll("Mara's page", () =>
+    a.eval(`document.querySelector("input.title")?.value === "Mara"`),
+  );
+  await a.fill("input.title", "Marta");
+  await a.press("Enter");
+  await a.click(".modal button >> Change to");
+  await a.see(".panel .links button >> bell rang. Marta");
+  await a.click(".tab button >> Harbour");
+  await a.see(".prose .link >> Marta");
+
+  step("comment on a word");
+  await a.click(".prose .link");
+  await a.press("Meta+Shift+m");
+  await a.see(".comments textarea");
+  await a.type("Check the tide tables");
+  await a.eval("document.activeElement.blur()");
+  await b.see(".prose .comment");
+  await b.click(".prose .comment");
+  await poll("comment text", () =>
+    b.eval(`document.querySelector(".comments textarea")?.value === "Check the tide tables"`),
+  );
+  await shot(b, "comments");
+  await b.click(".comments button >> Resolve");
+  await poll("the resolved comment to lose its highlight", () =>
+    a.eval(
+      `getComputedStyle(document.querySelector(".prose .comment")).backgroundColor === "rgba(0, 0, 0, 0)"`,
+    ),
+  );
+
+  step("save a version, change the text, compare and restore");
+  await a.click(".panel-tabs button >> Versions");
+  await a.click(".panel button >> Save version");
+  await a.see(".versions li");
+  await a.click(".prose p");
+  await a.press("Meta+ArrowDown");
+  await a.type(" Regrettable.");
+  await a.click(".versions button >> Compare");
+  await a.see(".diff ins >> Regrettable");
+  await a.press("Escape");
+  await a.gone(".modal");
+  await a.click(".versions button >> Restore");
+  await poll("restored text", async () => !(await prose(a)).includes("Regrettable"));
+  await poll("restored text elsewhere", async () => !(await prose(b)).includes("Regrettable"));
+}
+
+async function organising(run) {
+  const { browser, context, open, step } = run;
+  const { a, url } = await start(run, "organising");
+  const b = await open(context, url);
+  step("find and replace");
+  await a.click(".prose p");
+  await a.press("Meta+Alt+f");
+  await a.type("tide");
+  await a.see(".found.current");
+  await a.fill('[aria-label="Replace with"]', "water");
+  await a.click(".find button >> All");
+  await reads(a, "the water went out");
+  await a.press("Escape");
+
+  step("search the project, organise, trash and restore");
+  await a.press("Meta+Shift+f");
+  await a.see('[aria-label="Search the whole project"]');
+  await a.fill('[aria-label="Search the whole project"]', "water");
+  await a.click(".result >> water");
+  await a.click('.rail [aria-label="Manuscript"]');
+  await menu(a, "Harbour", "Final");
+  await a.see('.dot[data-status="final"]');
+  await menu(a, "Harbour", "Duplicate");
+  await a.see(".row .name >> Harbour copy");
+  await menu(a, "Harbour copy", "Move up");
+  await poll("new order", () =>
+    a.eval(
+      `[...document.querySelectorAll(".row .name")].map((name) => name.textContent).join() === "One,Harbour copy,Harbour"`,
+    ),
+  );
+  await menu(a, "Harbour copy", "Move to trash");
+  await a.see(".trash summary >> Trash (1)");
+  await a.see(".banner >> in the trash");
+  await a.click(".trash summary");
+  await menu(a, "Harbour copy", "Delete permanently");
+  await a.click(".modal button >> Delete permanently");
+  await a.gone(".trash");
+
+  step("home shows progress, placeholders and tasks");
+  await a.press("Meta+0");
+  await a.see(".home");
+  await a.click(".goals summary");
+  await a.fill(".goals label input", "100");
+  await a.press("Enter");
+  await a.see(".stats small >> of 100 words");
+  await a.see(".home .links button >> Harbour");
+  await a.see(".home .lead button >> Continue writing");
+  await a.fill('[aria-label="Add a task"]', "Draw the map");
+  await a.press("Enter");
+  await a.see('.tasks input[aria-label="Draw the map"]');
+  const today = Number(await a.text(".stats dd"));
+  if (!(today > 10)) throw new Error(`words written today: ${today}`);
+  await shot(a, "home");
+  await a.look("light", 1440);
+  await a.click(".row .name >> One");
+  await a.see(".contents q >> Mara said");
+  await shot(a, "chapter-light");
+  await a.click(".row .name >> Harbour");
+  await a.see(".prose");
+  await a.see(".today >> of 100 today");
+  await shot(a, "scene-light");
+  await a.press("Meta+0");
+  await a.see(".home");
+  await shot(a, "home-light");
+  await a.click('[aria-label^="Settings"]');
+  await a.see("h2 >> Shortcuts");
+  await shot(a, "settings-light");
+  await a.click('.rail [aria-label^="Home"]');
+  await a.see(".home");
+  await a.look("light", 820);
+  await a.click(".scrim");
+  await poll("the drawer to close", () => a.eval(`!document.querySelector(".sidebar")`));
+  await shot(a, "home-narrow");
+  await a.click('.rail [aria-label^="Manuscript"]');
+  await a.click(".row .name >> Harbour");
+  await poll("opening a scene to close the drawer", () =>
+    a.eval(`!!document.querySelector(".prose") && !document.querySelector(".sidebar")`),
+  );
+  await shot(a, "scene-narrow");
+  await a.goto(APP);
+  await a.see(".book .count >> 12 words");
+  await shot(a, "projects-narrow");
+  await a.look("light", 390);
+  const fits = () =>
+    a.eval(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`);
+  await poll("projects to fit a phone", fits);
+  await shot(a, "projects-phone");
+  await a.click(".book");
+  await a.see(".home");
+  await poll("the project to fit a phone", fits);
+  await shot(a, "home-phone");
+  await a.click(".home .lead button >> Continue writing");
+  await a.see(".prose");
+  await poll("a scene to fit a phone", fits);
+  await shot(a, "scene-phone");
+  await a.look("dark", 1440);
+  await a.eval(`localStorage.removeItem("wordy-prefs")`);
+
+  step("attach a picture to a scene and see it in the other tab");
+  await a.goto(url);
+  await a.see(".prose");
+  await synced(a);
+  await showPanel(a);
+  await a.click(".panel-tabs button >> Sheet");
+  await a.eval(`(async () => {
+    const canvas = new OffscreenCanvas(40, 30);
+    canvas.getContext("2d").fillRect(0, 0, 40, 30);
+    const file = new File([await canvas.convertToBlob()], "map.png", { type: "image/png" });
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    const input = document.querySelector(".button.file input");
+    input.files = transfer.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  await a.see(".attachments img");
+  await showPanel(b);
+  await b.click(".panel-tabs button >> Sheet");
+  await b.see(".attachments img");
+
+  step("a reader can open the project but not change it");
+  const projectId = new URL(url).pathname.split("/")[3];
+  const reader = await open(await browser.context());
+  await alone(async () => {
+    const since = Date.now();
+    const invited = await a.eval(`fetch("/api/projects/${projectId}/invitations", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: "e2e-web-reader-${STAMP}@example.test", role: "reader" }),
+  }).then((response) => response.status)`);
+    equal(invited, 200, "invitation");
+    await reader.goto(await mailWith(/https?:\/\/\S+\/invite\/\S+/, since));
+    const asked = Date.now();
+    await reader.click("form button[type=submit]");
+    await reader.goto(await mailWith(/https?:\/\/\S+magic-link\/verify\S+/, asked));
+  });
+  await poll("passkey page", () => reader.eval(`location.pathname === "/account/passkey"`));
+  await addPasskey(reader);
+  await reader.click("form button[type=submit]");
+  await poll("joined", () => reader.eval(`document.body.innerText.includes("You are in")`));
+  await reader.goto(url);
+  await reads(reader, "the water went out");
+  await reader.see(".status >> Read only");
+  equal(await reader.eval(`!!document.querySelector(".toolbar")`), false, "reader's toolbar");
+  equal(
+    await reader.eval(`document.querySelector(".prose").contentEditable`),
+    "false",
+    "reader's text is editable",
+  );
+  await a.click(".prose p");
+  await a.press("Meta+ArrowDown");
+  await a.type(" Still here.");
+  await reads(reader, "Still here.");
+
+  step("an address nobody has used creates nothing");
+  await a.goto(`${APP}/p/01ARZ3NDEKTSV4RRFFQ69G5FAV`);
+  await a.see(".notice >> no project at this address");
+}
+
+const scenarios = { writing, world, organising };
+const only = process.argv.slice(2);
+const browser = await launch();
+
+async function run([name, scenario]) {
+  const pages = [];
+  const step = (message) => console.log(`• ${name}: ${message}`);
+  const open = async (context, url) => {
+    const page = await context.page(url);
+    pages.push(page);
+    return page;
+  };
+  try {
+    await scenario({ browser, context: await browser.context(), open, step });
+    for (const page of pages) {
+      // Going offline and being signed out are part of the test.
+      const errors = page.errors.filter(
+        (error) => !/ERR_INTERNET_DISCONNECTED|WebSocket|401|403|passkey/.test(error),
+      );
+      if (errors.length) throw new Error(`errors in the page:\n${errors.join("\n")}`);
+    }
+  } catch (error) {
+    process.exitCode = 1;
+    console.error(`✗ ${name}: ${error.message}`);
+    for (const [index, page] of pages.entries()) {
+      await shot(page, `failed-${name}-${index}`).catch(() => {});
+      const focused = await page
+        .eval(`document.activeElement?.outerHTML.slice(0, 200)`)
+        .catch(() => undefined);
+      console.error(`  page ${index}, focus on: ${focused}`);
+      const text = await page.eval(`document.body.innerText.slice(0, 600)`).catch(() => undefined);
+      console.error(`  page ${index}, showing: ${JSON.stringify(text)}`);
+      for (const error of page.errors.slice(-3)) console.error(`  page ${index}: ${error}`);
+    }
+  }
+}
+
+try {
+  await Promise.all(
+    Object.entries(scenarios)
+      .filter(([name]) => !only.length || only.includes(name))
+      .map(run),
+  );
+  if (!process.exitCode) console.log("all good");
+} finally {
+  await browser.close();
+}

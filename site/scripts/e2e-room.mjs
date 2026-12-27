@@ -85,8 +85,9 @@ class Socket {
       this.push({ t: "closed", code: ev.code, reason: ev.reason });
     });
   }
-  static async open(projectId, token) {
-    const ws = new WebSocket(`${WS_BASE}/parties/project-room/${projectId}`, {
+  static async open(projectId, token, connection) {
+    const query = connection ? `?_pk=${connection}` : "";
+    const ws = new WebSocket(`${WS_BASE}/parties/project-room/${projectId}${query}`, {
       headers: { authorization: `Bearer ${token}` },
     });
     const sock = new Socket(ws);
@@ -135,7 +136,7 @@ class Socket {
  * The HTTP status a websocket upgrade gets. Node's WebSocket hides it, so send
  * the upgrade by hand and read the response line.
  */
-function upgradeStatus(projectId, token) {
+function upgradeStatus(projectId, token, origin) {
   return new Promise((resolve, reject) => {
     const url = new URL(`${BASE}/parties/project-room/${projectId}`);
     const req = httpRequest(
@@ -149,6 +150,7 @@ function upgradeStatus(projectId, token) {
           "sec-websocket-version": "13",
           "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
           ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(origin ? { origin } : {}),
         },
       },
       (res) => {
@@ -178,11 +180,15 @@ const a = await linkDevice("Room box A");
 let r;
 const stranger = await linkDevice("Stranger");
 const project = ulid();
+const tabs = ulid();
 
 step("no token, bad project id and a stranger are refused");
 assert((await upgradeStatus(project, null)) === 401, "no token");
 assert((await upgradeStatus(project, "nope")) === 401, "bad token");
 assert((await upgradeStatus("not-a-ulid", a.token)) === 404, "bad project id");
+
+step("a page on another site cannot open a socket");
+assert((await upgradeStatus(project, a.token, "https://evil.example")) === 403, "foreign origin");
 
 step("first connect claims the project and gets an empty welcome");
 const sa = await Socket.open(project, a.token);
@@ -268,6 +274,30 @@ r = await api(`/api/projects/${project}/updates/3`, { method: "GET", token: b.to
 assert(r.status === 200 && r.bytes.equals(big), `blob get: ${r.status} ${r.bytes.length}`);
 r = await api(`/api/projects/${project}/updates/1`, { method: "GET", token: b.token });
 assert(r.status === 200 && r.bytes.equals(u1), "inline update over http");
+
+step("an upload that names its socket is acked only there, though both share a device");
+const [tab1, tab2] = [crypto.randomUUID(), crypto.randomUUID()];
+const st1 = await Socket.open(tabs, a.token, tab1);
+const st2 = await Socket.open(tabs, a.token, tab2);
+for (const tab of [st1, st2]) {
+  tab.hello(0);
+  await tab.until("synced");
+}
+r = await api(`/api/projects/${tabs}/updates`, {
+  method: "PUT",
+  token: a.token,
+  raw: big,
+  headers: { "x-wordy-connection": tab1 },
+});
+assert(r.status === 200, `put from a tab: ${r.status} ${r.text}`);
+m = await st1.until("ack");
+assert(m.seq === 1, "the uploading tab is acked");
+do {
+  m = await st2.next();
+  assert(m.t !== "ack", "the other tab must not be acked");
+} while (m.t !== "blob");
+st1.close();
+st2.close();
 
 step("a snapshot taken at the head becomes the base; older rows vanish");
 const snap = Buffer.from("snapshot after 3");

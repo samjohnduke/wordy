@@ -27,8 +27,8 @@ docx/pdf/epub export, sync).
   inline images, tables, nested lists, footnotes, Scrivener import, public roadmap.
   (A public website with downloads and a changelog was added in Phase 14. Phases 15–17
   add accounts and cloud sync, so "collaboration with other people" stops being a
-  non-goal there; the web still gets no editor, only account pages, and the app keeps
-  working fully offline.)
+  non-goal there. Phase 27 adds a web app for desktop and tablet browsers. The desktop app
+  keeps working fully offline.)
 
 ---
 
@@ -559,7 +559,7 @@ open and edits flow both ways as you type.
   room's new base. The Account card has a "Sync this project" switch and shows live,
   offline, stopped and who else is in the room; the status bar shows "cloud live" and
   friends.
-- Not done: the web never shows project content, there is no end-to-end encryption, and
+- Not done: the web never shows project content (it does since Phase 27), there is no end-to-end encryption, and
   a device that was told to reset re-sends its whole copy rather than restoring anything
   from the server.
 - *(manual)* Create the R2 bucket `wordy-projects` and apply migration `0002` remotely
@@ -805,3 +805,27 @@ clipboard elsewhere.
   README say plainly that the build is CI-checked only.
 - Not done: code signing (no certificate), an installer (MSI or MSIX), ARM64 Windows, and any
   verification of the folder picker, file-manager reveal, or image clipboard on Windows.
+
+### Phase 27 — Web app (2026-12-27)
+
+Done: `web/`, a React Router app on its own Worker (`wordy-web`), routed at `/app*` on the
+site's hostname so both share the session cookie. Not deployed yet.
+
+- The browser holds a full Loro replica of the project and speaks the same room protocol as
+  the desktop app (`src/sync`, protocol types imported from `site/src/server/rooms`). The
+  Worker only renders the page shell; no project text passes through it.
+- Text stays the flat Loro text of §4, so desktop projects open unchanged. `loro-prosemirror`
+  stores a tree of maps instead, so `src/editor/binding.ts` is our own binding between that
+  flat text and ProseMirror. `crates/wordy-doc/tests/web_interop.rs` and
+  `web/test/interop.test.ts` read each other's fixtures.
+- Edits are kept in IndexedDB before they are sent, so a dropped connection or a closed tab
+  loses nothing. Several tabs work on one project; each is its own Loro peer.
+- In: manuscript, world and notes with drag and drop, sheets and relations, links and
+  recognised mentions, comments, versions with comparison, search and replace, tasks,
+  placeholders, goals and progress, attachments, read-only sharing, light and dark.
+- The room now tells each socket which of its own updates were stored, and refuses
+  WebSockets from other origins.
+- Not done: export (use the desktop app), phones, spellcheck beyond the
+  browser's own, and a service worker: an open tab keeps working offline, but the page
+  cannot be loaded without a connection.
+- *(manual)* Deploy the site first, then `pnpm run deploy` in `web/`.

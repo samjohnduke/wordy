@@ -92,6 +92,21 @@ window reach the other after a short pause in typing.
    invitee's open window follows at once (read-only, or "Stopped: you no
    longer have access").
 
+## 7. The web app
+
+With the server from step 1 running:
+
+```sh
+cd web
+pnpm install
+pnpm dev                              # http://localhost:5180/app
+```
+
+It passes sign-in and sync through to the site on port 8787, so accounts and projects are
+the same ones. Sign in at <http://localhost:5180/login>, not on port 8787, so that it
+returns to the web app. A synced project open here and in an app instance shows edits on
+both sides.
+
 ## Starting over
 
 Stop wrangler and delete `site/.wrangler/state` (accounts, rooms, bucket)

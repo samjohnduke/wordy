@@ -130,6 +130,25 @@ project to their account; a linked machine then opens it like any of its own. Re
 see every change live but their own edits stay on their machine; the owner can change a
 role or remove someone at any time, and open connections follow suit immediately.
 
+## Web app
+
+`web/` is Wordy in the browser: a React Router app on its own Cloudflare Worker, served at
+`/app` on the site's hostname. It opens the projects synced to an account, edits them with
+the same live merging as the desktop app, and can start new ones. Edits made while the
+connection is down are kept in the browser and sent later. Export is only in the desktop app.
+
+```sh
+cd web
+pnpm install
+pnpm dev             # http://localhost:5180/app, needs the site running on :8787
+pnpm test            # binding, commands, sync and document tests
+pnpm test:e2e        # headless Chrome walk-through; needs both servers
+pnpm run deploy      # react-router build && cf deploy, after the site is deployed
+```
+
+`src/doc` mirrors `wordy-doc`. After changing how either one stores a project, run
+`cargo test -p wordy-doc` and `pnpm test`: each reads files written by the other.
+
 ## Data on disk
 
 Each project is a folder (default under `~/Wordy/`):

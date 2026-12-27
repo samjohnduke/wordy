@@ -1,0 +1,194 @@
+import { type Command, EditorState, TextSelection } from "prosemirror-state";
+import type { EditorView } from "prosemirror-view";
+import { describe, expect, test } from "vitest";
+import type { Block } from "../src/doc/schema";
+import {
+  clearFormatting,
+  editingPlugins,
+  insertSceneBreak,
+  setBlock,
+  setLink,
+  smartReplacement,
+  toggleFormat,
+} from "../src/editor/commands";
+import { fromFlat, paragraph, schema } from "../src/editor/schema";
+
+const plugins = editingPlugins({
+  undo: () => false,
+  redo: () => false,
+  pickLink: () => {},
+  comment: () => {},
+  editComment: () => {},
+});
+
+/** `|` marks the caret; each line is `block:text`. */
+function given(...lines: string[]) {
+  let caret = 0;
+  let offset = 0;
+  const paragraphs = lines.map((line) => {
+    const [block, raw] = [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 1)];
+    if (raw.includes("|")) caret = offset + raw.indexOf("|");
+    const text = raw.replace("|", "");
+    offset += text.length + 1;
+    return paragraph(block as Block, text ? schema.text(text) : undefined);
+  });
+  const doc = schema.node("doc", null, paragraphs);
+  return EditorState.create({
+    doc,
+    plugins,
+    selection: TextSelection.create(doc, fromFlat(doc, caret)),
+  });
+}
+
+function show(state: EditorState) {
+  const { $head } = state.selection;
+  const lines: string[] = [];
+  state.doc.forEach((node, _, index) => {
+    const text = node.textContent;
+    const at = $head.parentOffset;
+    lines.push(
+      `${node.attrs.block}:${index === $head.index(0) ? `${text.slice(0, at)}|${text.slice(at)}` : text}`,
+    );
+  });
+  return lines;
+}
+
+function run(state: EditorState, command: Command) {
+  let next = state;
+  command(state, (tr) => {
+    next = state.apply(tr);
+  });
+  return next;
+}
+
+function host(state: EditorState) {
+  const view = {
+    state,
+    dispatch(tr: Parameters<EditorView["dispatch"]>[0]) {
+      view.state = view.state.apply(tr);
+    },
+    endOfTextblock: () => true,
+  };
+  return view;
+}
+
+function press(state: EditorState, key: string) {
+  const view = host(state);
+  const event = { key, keyCode: 0, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false };
+  for (const plugin of plugins)
+    if (
+      plugin.props.handleKeyDown?.call(
+        plugin,
+        view as unknown as EditorView,
+        event as KeyboardEvent,
+      )
+    )
+      break;
+  return show(view.state);
+}
+
+function type(state: EditorState, text: string) {
+  const view = host(state);
+  for (const letter of text) {
+    const { from, to } = view.state.selection;
+    const plain = () => view.state.tr.insertText(letter, from, to);
+    const handled = plugins.some((plugin) =>
+      plugin.props.handleTextInput?.call(
+        plugin,
+        view as unknown as EditorView,
+        from,
+        to,
+        letter,
+        plain,
+      ),
+    );
+    if (!handled) view.dispatch(plain());
+  }
+  return show(view.state);
+}
+
+describe("Enter", () => {
+  test.each([
+    [["h1:Title|"], ["h1:Title", "p:|"]],
+    [["h1:Ti|tle"], ["h1:Ti", "h1:|tle"]],
+    [["quote:Said|"], ["quote:Said", "quote:|"]],
+    [
+      ["break:|", "p:next"],
+      ["break:", "p:|", "p:next"],
+    ],
+  ])("%j", (before, after) => expect(press(given(...before), "Enter")).toEqual(after));
+});
+
+describe("Backspace", () => {
+  test.each([
+    [
+      ["p:one", "h2:|two"],
+      ["p:one", "p:|two"],
+    ],
+    [["h1:one", "p:|two"], ["h1:one|two"]],
+    [
+      ["p:one", "break:", "p:|two"],
+      ["p:one", "p:|two"],
+    ],
+    [
+      ["p:one", "break:|", "p:two"],
+      ["p:one|", "p:two"],
+    ],
+    [["p:one", "quote:|"], ["p:one|"]],
+  ])("%j", (before, after) => expect(press(given(...before), "Backspace")).toEqual(after));
+});
+
+describe("Delete", () => {
+  test.each([
+    [["h1:one|", "p:two"], ["h1:one|two"]],
+    [
+      ["p:one|", "break:", "p:two"],
+      ["p:one|", "p:two"],
+    ],
+  ])("%j", (before, after) => expect(press(given(...before), "Delete")).toEqual(after));
+});
+
+describe("scene break", () => {
+  test.each([
+    [["p:|"], ["break:", "p:|"]],
+    [["p:one |two"], ["p:one ", "break:", "p:|two"]],
+    [["quote:one|two"], ["quote:one", "break:", "quote:|two"]],
+    [["h1:one|two"], ["h1:one", "break:", "p:|two"]],
+  ])("%j", (before, after) => expect(show(run(given(...before), insertSceneBreak))).toEqual(after));
+});
+
+describe("typing", () => {
+  test.each([
+    [["p:|"], "***", ["break:", "p:|"]],
+    [["p:|"], '"Go," she said--"now..."', ["p:“Go,” she said—“now…”|"]],
+    [["p:|"], "'Tis Mara's", ["p:‘Tis Mara’s|"]],
+    [["break:|", "p:x"], "Hi", ["break:", "p:Hi|", "p:x"]],
+  ])("%j + %s", (before, text, after) => expect(type(given(...before), text)).toEqual(after));
+});
+
+test("quotes open after a dash or bracket and close after a word", () => {
+  expect(smartReplacement("so (", '"')?.insert).toBe("“");
+  expect(smartReplacement("word", '"')?.insert).toBe("”");
+});
+
+test("choosing the block a paragraph already has turns it back into body text", () => {
+  const heading = run(given("p:Ti|tle"), setBlock("h1"));
+  expect(show(heading)).toEqual(["h1:Ti|tle"]);
+  expect(show(run(heading, setBlock("h1")))).toEqual(["p:Ti|tle"]);
+});
+
+test("linking at the caret inserts the entity's title", () => {
+  const linked = run(given("p:I met |."), setLink("1@2", "Mara"));
+  expect(show(linked)).toEqual(["p:I met Mara|."]);
+  expect(linked.doc.rangeHasMark(7, 11, schema.marks.link!)).toBe(true);
+});
+
+test("clearing formatting leaves comments in place", () => {
+  let state = given("p:some words");
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 1, 5)));
+  state = run(state, toggleFormat("bold"));
+  state = state.apply(state.tr.addMark(1, 5, schema.marks.comment!.create({ value: "c" })));
+  state = run(state, clearFormatting);
+  expect(state.doc.rangeHasMark(1, 5, schema.marks.bold!)).toBe(false);
+  expect(state.doc.rangeHasMark(1, 5, schema.marks.comment!)).toBe(true);
+});

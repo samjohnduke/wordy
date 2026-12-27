@@ -76,3 +76,28 @@ jobs:
           Write-Host '--- stdout ---'; Get-Content $out -ErrorAction SilentlyContinue
           if (-not $alive) { Write-Host "exit code $($p.ExitCode)" }
           if (-not ($alive -and $saved)) { exit 1 }
+
+  web:
+    name: web app
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.0
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build

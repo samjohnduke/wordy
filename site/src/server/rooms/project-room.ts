@@ -212,8 +212,15 @@ export class ProjectRoom extends Server<Env> {
    * RPC from the Worker: a blob that arrived over HTTP and now sits in R2.
    * `snapshotAt` marks it as a full snapshot taken after applying `head`
    * number `snapshotAt`; it becomes the base when nothing landed meanwhile.
+   * `connection` is the socket to answer, as browser tabs share one device.
    */
-  async appendRef(opts: { device: string; key: string; size: number; snapshotAt?: number }): Promise<{ seq: number; base: number }> {
+  async appendRef(opts: {
+    device: string;
+    key: string;
+    size: number;
+    snapshotAt?: number;
+    connection?: string;
+  }): Promise<{ seq: number; base: number }> {
     const headBefore = this.head;
     const seq = this.store({ device: opts.device, size: opts.size, r2Key: opts.key });
     let base = this.base;
@@ -222,7 +229,8 @@ export class ProjectRoom extends Server<Env> {
     }
     // The uploader hears the ack first so it can skip the blob notice that follows.
     for (const c of this.getConnections<State>()) {
-      if (c.state?.deviceId === opts.device) this.send(c, { t: "ack", seq });
+      if (c.state?.deviceId !== opts.device) continue;
+      if (opts.connection === undefined || c.id === opts.connection) this.send(c, { t: "ack", seq });
     }
     this.broadcastMsg({ t: "blob", seq, size: opts.size });
     this.sql`UPDATE devices SET last_seq = MAX(last_seq, ${seq}), last_seen = ${Date.now()} WHERE device = ${opts.device}`;

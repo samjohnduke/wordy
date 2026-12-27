@@ -1,0 +1,314 @@
+import {
+  type ComponentProps,
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+
+const ICONS = {
+  home: "M3 11.5 12 4l9 7.5M5.5 9.5V20h13V9.5M10 20v-6h4v6",
+  manuscript: "M5 4h11l3 3v13H5zM8.5 9h7M8.5 12.5h7M8.5 16h4.5",
+  world: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18",
+  notes: "M5 4h14v11l-5 5H5zM14 20v-5h5M8.5 8.5h7M8.5 12h4",
+  search: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13M15.5 15.5 20 20",
+  settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5",
+  plus: "M12 5v14M5 12h14",
+  close: "M6 6l12 12M18 6 6 18",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  chevron: "M9 6l6 6-6 6",
+  link: "M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 6 6l1-1",
+  comment: "M4 5h16v11H11l-4 4v-4H4z",
+  panel: "M4 5h16v14H4zM15 5v14",
+  sidebar: "M4 5h16v14H4zM9 5v14",
+  break: "M4 12h3M10.5 12h3M17 12h3",
+  highlight: "M5 20h14M8 16l-1-3 8-9 4 4-9 8z",
+  up: "M6 15l6-6 6 6",
+  down: "M6 9l6 6 6-6",
+  back: "M15 6l-6 6 6 6",
+  focus: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5M9 12h6",
+  clear: "M7 5h12M13 5l-1.5 6M10 15l-1 4M4 4l16 16",
+} as const;
+export type IconName = keyof typeof ICONS;
+
+export const Icon = ({ name }: { name: IconName }) => (
+  <svg viewBox="0 0 24 24" className="icon" aria-hidden="true">
+    <path d={ICONS[name]} />
+  </svg>
+);
+
+export function IconButton({
+  icon,
+  label,
+  pressed,
+  ...rest
+}: { icon: IconName; label: string; pressed?: boolean } & ComponentProps<"button">) {
+  return (
+    <button
+      type="button"
+      className="icon-button"
+      aria-label={label}
+      title={label}
+      aria-pressed={pressed}
+      {...rest}
+    >
+      <Icon name={icon} />
+    </button>
+  );
+}
+
+export interface MenuItem {
+  label: string;
+  run: () => void;
+  checked?: boolean;
+  danger?: boolean;
+  disabled?: boolean;
+  swatch?: string;
+}
+
+const MARGIN = 8;
+
+export function Menu({
+  label,
+  items,
+  children,
+  className = "icon-button",
+}: {
+  label: string;
+  items: (MenuItem | "divider")[] | (() => (MenuItem | "divider")[]);
+  children: ReactNode;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const id = useId();
+
+  useLayoutEffect(() => {
+    if (!open || !button.current || !menu.current) return;
+    const at = button.current.getBoundingClientRect();
+    const { offsetWidth: width, offsetHeight: height, style } = menu.current;
+    style.left = `${Math.max(MARGIN, Math.min(at.left, innerWidth - width - MARGIN))}px`;
+    const below = at.bottom + 4;
+    style.top = `${below + height > innerHeight - MARGIN ? Math.max(MARGIN, at.top - height - 4) : below}px`;
+    menu.current.querySelector<HTMLElement>("button:enabled")?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: Event) => {
+      const target = event.target as globalThis.Node;
+      if (!menu.current?.contains(target) && !button.current?.contains(target)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("scroll", outside, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("scroll", outside, true);
+    };
+  }, [open]);
+
+  const close = () => {
+    setOpen(false);
+    button.current?.focus();
+  };
+  const move = (event: KeyboardEvent) => {
+    if (event.key === "Escape" || event.key === "Tab") {
+      event.preventDefault();
+      event.stopPropagation();
+      return close();
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const buttons = [...menu.current!.querySelectorAll<HTMLElement>("button:enabled")];
+    const at = buttons.indexOf(document.activeElement as HTMLElement);
+    const next = at + (event.key === "ArrowDown" ? 1 : -1);
+    buttons[(next + buttons.length) % buttons.length]?.focus();
+  };
+
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        className={className}
+        aria-label={label}
+        title={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={(event) => {
+          event.stopPropagation();
+          setOpen(!open);
+        }}
+      >
+        {children}
+      </button>
+      {open && (
+        <div ref={menu} id={id} role="menu" aria-label={label} className="menu" onKeyDown={move}>
+          {(typeof items === "function" ? items() : items).map((item, index) =>
+            item === "divider" ? (
+              <hr key={index} />
+            ) : (
+              <button
+                key={index}
+                type="button"
+                role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+                aria-checked={item.checked}
+                className={item.danger ? "danger" : undefined}
+                disabled={item.disabled}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  close();
+                  item.run();
+                }}
+              >
+                {item.swatch !== undefined && <i className="swatch" data-color={item.swatch} />}
+                {item.label}
+              </button>
+            ),
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+export function Modal({
+  title,
+  onClose,
+  children,
+  bare = false,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  bare?: boolean;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    dialog.current?.showModal();
+    return () => before?.focus();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className={bare ? "palette" : "modal"}
+      aria-label={title}
+      onClose={onClose}
+      onClick={(event) => {
+        if (event.target === dialog.current) onClose();
+      }}
+    >
+      <div>
+        {!bare && <h2>{title}</h2>}
+        {children}
+      </div>
+    </dialog>
+  );
+}
+
+type Field = HTMLInputElement | HTMLTextAreaElement;
+const SAVE_AFTER_MS = 600;
+
+/** An input that saves shortly after typing stops, and doesn't fight the typist over remote changes. */
+export function SavedInput({
+  value,
+  onSave,
+  onDone,
+  multiline = false,
+  required = false,
+  ...rest
+}: {
+  value: string;
+  onSave: (value: string) => void;
+  /** After leaving the field: the text it had on entering and the text it has now. */
+  onDone?: (before: string, after: string) => void;
+  multiline?: boolean;
+} & Omit<ComponentProps<"input">, "value" | "onChange">) {
+  const [draft, setDraft] = useState<string | undefined>();
+  const entered = useRef(value);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const save = (text: string) => {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    if ((text.trim() || !required) && text !== value) onSave(text);
+  };
+  const latest = useRef(() => {});
+  latest.current = () => {
+    if (timer.current !== undefined && draft !== undefined) save(draft);
+  };
+  useEffect(() => () => latest.current(), []);
+
+  const shared = {
+    ...rest,
+    value: draft ?? value,
+    onFocus: () => {
+      entered.current = value;
+    },
+    onChange: ({ target }: { target: Field }) => {
+      setDraft(target.value);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => save(target.value), SAVE_AFTER_MS);
+    },
+    onBlur: () => {
+      if (draft === undefined) return;
+      const text = draft.trim() || !required ? draft : value;
+      save(text);
+      setDraft(undefined);
+      if (text !== entered.current) onDone?.(entered.current, text);
+    },
+    onKeyDown: (event: KeyboardEvent<Field>) => {
+      if (event.key !== "Enter" || multiline) return;
+      // `onDone` may open a dialog, and this keypress would go on to press its button.
+      event.preventDefault();
+      event.currentTarget.blur();
+    },
+  };
+  return multiline ? (
+    <textarea {...(shared as unknown as ComponentProps<"textarea">)} />
+  ) : (
+    <input {...(shared as unknown as ComponentProps<"input">)} />
+  );
+}
+
+const RING = { size: 36, stroke: 4 };
+
+/** How far `value` has got towards `goal`. The numbers themselves belong in text beside it. */
+export function Ring({ value, goal }: { value: number; goal: number }) {
+  const { size, stroke } = RING;
+  const centre = size / 2;
+  const shape = { cx: centre, cy: centre, r: centre - stroke / 2, pathLength: 100 };
+  const done = Math.min((value / goal) * 100, 100);
+  return (
+    <svg viewBox={`0 0 ${size} ${size}`} className="ring" strokeWidth={stroke} aria-hidden="true">
+      <circle {...shape} />
+      {done > 0 && <circle {...shape} className="done" strokeDasharray={`${done} 100`} />}
+    </svg>
+  );
+}
+
+const CLOTHS = 6;
+/** The colour a project is bound in. The account page on the site picks the same one. */
+export const clothFor = (id: string) =>
+  [...id].reduce((sum, character) => sum + character.charCodeAt(0), 0) % CLOTHS;
+
+export const number = new Intl.NumberFormat();
+export const plural = (count: number, one: string, many = `${one}s`) =>
+  `${number.format(count)} ${count === 1 ? one : many}`;
+const moment = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+export const dateTime = (at: number) => moment.format(at);
+
+const DAY_MS = 86_400_000;
+const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+export function ago(at: number) {
+  const days = Math.round(
+    (new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / DAY_MS,
+  );
+  return days < 7 ? relative.format(-days, "day") : longDate.format(at);
+}

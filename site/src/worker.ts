@@ -14,6 +14,11 @@ export default {
   async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url);
     if (pathname.startsWith("/parties/")) {
+      // Browsers send cookies with cross-site websockets and never check with the server first.
+      const origin = request.headers.get("origin");
+      if (origin && origin !== new URL(env.SITE_URL).origin) {
+        return new Response("Wrong origin", { status: 403 });
+      }
       const res = await routePartykitRequest(request, env, {
         onBeforeConnect: async (req, lobby) => {
           if (lobby.className !== "ProjectRoom" || !validProjectId(lobby.name)) {

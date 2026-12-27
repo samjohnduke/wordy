@@ -1,0 +1,95 @@
+//! The web app (`web/`) writes the same documents through Loro's JavaScript
+//! build. Each side keeps a file the other must read. To rewrite them:
+//! `UPDATE_FIXTURES=1 cargo test -p wordy-doc --test web_interop` and
+//! `UPDATE_FIXTURES=1 pnpm test interop` in `web/`.
+use std::path::PathBuf;
+
+use chrono::NaiveDate;
+use wordy_doc::{momentum::Goals, storage::snapshot_path, NodeKind, Project, Space, Status};
+
+const BODY: &str = "Title\nHi 🎉 Mara’s naïve walk.\n\nEnd\n";
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web/test/fixtures")
+        .join(name)
+}
+
+fn day() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 12, 1).unwrap()
+}
+
+#[test]
+fn write_the_file_the_web_app_reads() {
+    if std::env::var_os("UPDATE_FIXTURES").is_none() {
+        return;
+    }
+    let p = Project::new_in_memory("Desktop novel").unwrap();
+    let chapter = p
+        .create_node(p.root(Space::Manuscript), NodeKind::Chapter, "One")
+        .unwrap();
+    let scene = p.create_node(chapter, NodeKind::Scene, "Harbour").unwrap();
+    let mara = p.create_node(p.root(Space::World), NodeKind::Entity, "Mara").unwrap();
+    let entity = p.node(mara).unwrap();
+    entity.add_alias("Captain").unwrap();
+    entity.set_field("role", "Lead").unwrap();
+    entity.add_relation(scene, "seen in", "once").unwrap();
+
+    let node = p.node(scene).unwrap();
+    node.set_status(Status::Revised).unwrap();
+    node.set_word_goal(Some(500)).unwrap();
+    let body = node.body().unwrap();
+    body.delete(0, body.len_unicode()).unwrap();
+    body.insert(0, BODY).unwrap();
+    body.mark(5..6, "block", "h1").unwrap();
+    body.mark(11..15, "bold", true).unwrap();
+    body.mark(11..15, "link", mara.to_string()).unwrap();
+    p.commit_meta();
+    p.save_version(scene, "First").unwrap();
+    body.insert(0, "New ").unwrap();
+    p.commit_meta();
+    p.add_task("Check tides", Some(scene)).unwrap();
+    p.set_goals(&Goals {
+        daily: Some(300),
+        ..Goals::default()
+    })
+    .unwrap();
+    p.begin_session(day(), 10).unwrap();
+    p.update_session(day(), 42, 90).unwrap();
+    std::fs::write(fixture("desktop.loro"), p.export_snapshot().unwrap()).unwrap();
+}
+
+#[test]
+fn reads_what_the_web_app_wrote() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(fixture("web.loro"), snapshot_path(dir.path())).unwrap();
+    let p = Project::open(dir.path()).unwrap();
+
+    let chapter = p.children(p.root(Space::Manuscript))[0];
+    let scene = p.children(chapter)[0];
+    let node = p.node(scene).unwrap();
+    assert_eq!(node.title(), "Harbour");
+    assert_eq!(node.status(), Status::Revised);
+    assert_eq!(node.word_goal(), Some(500));
+    assert_eq!(node.body().unwrap().to_string(), format!("New {BODY}"));
+    assert_eq!(node.word_count(), 7);
+
+    let paragraphs = wordy_doc::Paragraphs::from_text(&node.body().unwrap());
+    let blocks: Vec<_> = paragraphs.iter().map(|q| q.block.as_str()).collect();
+    assert_eq!(blocks, ["h1", "p", "p", "p"]);
+
+    let mara = p.children(p.root(Space::World))[0];
+    let entity = p.node(mara).unwrap();
+    assert_eq!(entity.aliases(), ["Captain"]);
+    assert_eq!(entity.field("role"), "Lead");
+    assert_eq!(entity.relations()[0].to, scene);
+
+    let versions = p.versions_for(scene);
+    assert_eq!(versions.len(), 1);
+    assert_eq!(p.version_text(&versions[0]).unwrap(), BODY);
+
+    assert_eq!(p.task_list()[0].text, "Check tides");
+    assert_eq!(p.goals().daily, Some(300));
+    let session = p.session(day()).unwrap();
+    assert_eq!((session.words_start, session.words_end, session.seconds), (10, 42, 90));
+}

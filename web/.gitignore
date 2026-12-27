@@ -1,0 +1,8 @@
+node_modules/
+.cloudflare/
+.react-router/
+.dev.vars*
+!.dev.vars.example
+.env*
+!.env.example
+*.log
