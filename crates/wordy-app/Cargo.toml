@@ -3,6 +3,7 @@ name = "wordy-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+default-run = "wordy"
 
 [[bin]]
 name = "wordy"

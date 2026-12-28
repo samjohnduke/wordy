@@ -16,11 +16,7 @@ const APP: &str = if cfg!(target_os = "macos") {
     "wordy"
 };
 
-fn stand_in() -> PathBuf {
-    let test = std::env::current_exe().unwrap();
-    let name = format!("stand_in{}", std::env::consts::EXE_SUFFIX);
-    test.ancestors().nth(2).unwrap().join("examples").join(name)
-}
+const STAND_IN: &str = env!("CARGO_BIN_EXE_stand_in");
 
 fn build(folder: &Path, version: &str, behaviour: &str) {
     std::fs::create_dir_all(folder).unwrap();
@@ -28,10 +24,10 @@ fn build(folder: &Path, version: &str, behaviour: &str) {
     if cfg!(target_os = "macos") {
         let bin = folder.join(APP).join("Contents/MacOS");
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::copy(stand_in(), bin.join("wordy")).unwrap();
+        std::fs::copy(STAND_IN, bin.join("wordy")).unwrap();
         std::fs::write(bin.join("settings"), settings).unwrap();
     } else {
-        let mut bytes = std::fs::read(stand_in()).unwrap();
+        let mut bytes = std::fs::read(STAND_IN).unwrap();
         bytes.extend(format!("{:>64}", format!("|{settings}")).bytes());
         std::fs::write(folder.join(APP), bytes).unwrap();
         #[cfg(unix)]

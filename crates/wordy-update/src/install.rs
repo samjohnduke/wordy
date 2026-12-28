@@ -57,7 +57,7 @@ impl Install {
     pub fn locate() -> Result<Self, Blocked> {
         let exe = std::env::current_exe().map_err(|_| Blocked::Development)?;
         let exe = exe.canonicalize().unwrap_or(exe);
-        if cfg!(debug_assertions) || exe.with_file_name("deps").is_dir() {
+        if cfg!(debug_assertions) || in_target_dir(&exe) {
             return Err(Blocked::Development);
         }
         Self::from_exe(&exe)
@@ -270,6 +270,15 @@ pub fn finish(app: &Path) {
     }
 }
 
+/// Cargo marks its target directory with this file. The program is in
+/// `release/` or `<platform>/release/` below it.
+fn in_target_dir(exe: &Path) -> bool {
+    exe.ancestors()
+        .skip(2)
+        .take(2)
+        .any(|dir| dir.join("CACHEDIR.TAG").is_file())
+}
+
 fn executable(app: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {
         app.join("Contents/MacOS/wordy")
@@ -408,4 +417,20 @@ fn extract(archive: &Path, _: &Path, to: &Path) -> Result<()> {
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn extract(_: &Path, _: &Path, _: &Path) -> Result<()> {
     bail!("no releases for this system")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::in_target_dir;
+
+    #[test]
+    fn knows_a_build_from_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("CACHEDIR.TAG"), "").unwrap();
+        assert!(in_target_dir(&target.join("release/wordy")));
+        assert!(in_target_dir(&target.join("x86_64-unknown-linux-gnu/release/wordy")));
+        assert!(!in_target_dir(&dir.path().join("bin/wordy")));
+    }
 }
