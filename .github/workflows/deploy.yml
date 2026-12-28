@@ -4,32 +4,42 @@ name: Deploy
 # downloads exist; it can also be started by hand from the Actions tab.
 on:
   workflow_call:
-    secrets:
-      CLOUDFLARE_API_TOKEN:
-        required: true
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   ready:
     name: Ready to deploy
     runs-on: ubuntu-latest
     outputs:
-      current: ${{ steps.current.outputs.current }}
+      sha: ${{ steps.pick.outputs.sha }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: main
-      # A slow run for an older push must not replace a newer deploy. Tags deploy main as it is.
-      - id: current
+      # A slow run for an older push must not replace a newer deploy, and a release or a run
+      # started by hand has not been through CI itself.
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ] || [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]; then
-            echo "current=true" >> "$GITHUB_OUTPUT"
+          sha=$(git rev-parse HEAD)
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            if [ "$sha" != "$GITHUB_SHA" ]; then
+              echo "::notice::main has moved on; the newer push deploys instead"
+              exit 0
+            fi
           else
-            echo "::notice::main has moved on; the newer push deploys instead"
+            passed=$(gh run list --workflow ci.yml --branch main --event push --commit "$sha" --status success --json databaseId --jq length)
+            if [ "$passed" = 0 ]; then
+              echo "::error::CI has not passed for $sha. Re-run this job once it has."
+              exit 1
+            fi
           fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       # Migrations are applied by hand, and code that needs one must not go out before it.
       - name: Database migrations are applied
         env:
@@ -44,20 +54,20 @@ jobs:
   deploy:
     name: Site, then web app
     needs: ready
-    if: needs.ready.outputs.current == 'true'
+    if: needs.ready.outputs.sha != ''
     runs-on: ubuntu-latest
     concurrency: deploy
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+    # Holds the API token, and only accepts main and v* tags.
+    environment: production
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          ref: main
-      - uses: pnpm/action-setup@v4
+          ref: ${{ needs.ready.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 10.15.0
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: pnpm
@@ -68,12 +78,20 @@ jobs:
         working-directory: site
       - run: pnpm install --frozen-lockfile
         working-directory: web
-      - run: pnpm run deploy
+      - run: pnpm build
         working-directory: site
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - run: pnpm run deploy
+      - run: pnpm build
         working-directory: web
+      - run: pnpm wrangler deploy --domain wordy.samduke.dev
+        working-directory: site
+        env: &cloudflare
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      - run: pnpm cf deploy --prebuilt
+        working-directory: web
+        env: *cloudflare
       - name: Live pages answer
         run: |
           for page in / /login /download /app; do

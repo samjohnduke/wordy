@@ -103,7 +103,8 @@ Every push to `main` deploys the site and the web app once all of CI passes, and
 deploys them again so the download page lists it. Database migrations stay manual: apply a new
 one with `pnpm wrangler d1 migrations apply DB --remote`, then record it with
 `gh variable set APPLIED_MIGRATION --body <file name>`; until then the deploy refuses to run.
-CI needs the `CLOUDFLARE_API_TOKEN` secret and the `CLOUDFLARE_ACCOUNT_ID` variable.
+CI needs `CLOUDFLARE_API_TOKEN` as a secret of the `production` environment and the
+`CLOUDFLARE_ACCOUNT_ID` variable.
 
 First deployment, once: `pnpm wrangler login`, `pnpm wrangler d1 create wordy` (put the id
 in `wrangler.jsonc`), `pnpm wrangler d1 migrations apply DB --remote`,
