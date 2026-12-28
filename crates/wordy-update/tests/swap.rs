@@ -150,8 +150,22 @@ fn updates_and_restarts() {
     assert_eq!(app.version(), "wordy 0.2.0");
 
     app.clean();
-    assert_eq!(app.files(), [APP, "log"]);
+    let mut left = [APP, "log"];
+    left.sort();
+    assert_eq!(app.files(), left);
     assert_eq!(app.open(3)[2], "0.2.0 Normal");
+}
+
+#[test]
+fn keeps_a_new_version_that_tidied_up_before_the_updater_looked() {
+    let app = Installed::new();
+    app.install.prepare(&NEXT, |to| pack("0.2.0", "tidies", to)).unwrap();
+    app.open(2);
+
+    // Longer than the updater goes between looks.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(app.open(3), ["0.1.0 quit", "0.2.0 Updated", "0.2.0 Normal"]);
+    assert_eq!(app.version(), "wordy 0.2.0");
 }
 
 #[test]

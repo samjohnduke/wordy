@@ -5,8 +5,8 @@
 //!
 //! - `new/`: the unpacked, checked build, and `version` naming it
 //! - `previous/`: the build that was replaced
-//! - `starting`: the swap is done and the new build has not reported in yet
-//! - `started`: it has
+//! - `starting`: the swap is done and the new build has not reported in yet.
+//!   Reporting in removes it, so tidying up early cannot look like a crash.
 //! - `failed`: it did not, so `previous` was put back; says why
 
 use std::ffi::OsString;
@@ -189,7 +189,7 @@ impl Install {
     pub fn report_started(&self) {
         let starting = self.in_staging("starting");
         if starting.exists() {
-            if let Err(e) = std::fs::rename(&starting, self.in_staging("started")) {
+            if let Err(e) = std::fs::remove_file(&starting) {
                 tracing::warn!("reporting the update as started: {e}");
             }
         }
@@ -224,16 +224,17 @@ impl Install {
     /// Start the swapped-in app and wait until it reports in. An error means
     /// it is not running.
     fn try_start(&self) -> Result<()> {
-        std::fs::write(self.in_staging("starting"), "")?;
+        let starting = self.in_staging("starting");
+        std::fs::write(&starting, "")?;
         let mut child = spawn(&self.app).context("it could not be started")?;
         let begun = Instant::now();
         loop {
-            if self.in_staging("started").exists() {
+            if !starting.exists() {
                 return Ok(());
             }
             if let Some(status) = child.try_wait()? {
                 // It may have reported in and quit between the two looks.
-                if self.in_staging("started").exists() {
+                if !starting.exists() {
                     return Ok(());
                 }
                 bail!("it stopped while starting ({status})");
