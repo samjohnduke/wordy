@@ -295,7 +295,7 @@ pub fn open_or_create_default_project(recent: &[PathBuf]) -> Result<Project> {
     Project::create(&dir, "My Novel")
 }
 
-pub fn open_main_window(cx: &mut App) {
+pub fn open_main_window(notice: Option<String>, cx: &mut App) {
     let recent = Prefs::global(cx).recent_projects.clone();
     let project = match open_or_create_default_project(&recent) {
         Ok(p) => p,
@@ -307,7 +307,7 @@ pub fn open_main_window(cx: &mut App) {
     };
     // Startup housekeeping: a project with more than a year of edit history
     // gets backed up and compacted so it never needs manual attention.
-    let notice = match project.prune_if_old() {
+    let compacted = match project.prune_if_old() {
         Ok(Some(r)) => Some(format!(
             "compacted edit history older than {} days: project.loro {} → {}; the full file was backed up to snapshots/",
             r.age_days,
@@ -320,7 +320,7 @@ pub fn open_main_window(cx: &mut App) {
             None
         }
     };
-    open_project_window(project, notice, cx);
+    open_project_window(project, notice.or(compacted), cx);
 }
 
 /// Open `project` in its own window. The first call is the main window;

@@ -37,6 +37,7 @@ use crate::panels::sidebar::{SidebarEvent, SidebarPanel};
 use crate::prefs::Prefs;
 use crate::projects::{self, KnownProject};
 use crate::sync::{SyncEvent, SyncManager};
+use crate::updates;
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(1500);
 /// Layout changes (tabs, docks, collapse state) are written after this pause.
@@ -378,6 +379,7 @@ impl Workspace {
         }
 
         let dock_sub = cx.observe(&dock, |this, _, cx| this.layout_changed(cx));
+        let updates_sub = updates::register(cx);
 
         let mut this = Self {
             project,
@@ -412,7 +414,16 @@ impl Workspace {
             layout_task: None,
             restoring: true,
             focus,
-            _subs: vec![sub, ref_sub, sheet_sub, empty_sub, sync_sub, dock_sub, quit_sub],
+            _subs: vec![
+                sub,
+                ref_sub,
+                sheet_sub,
+                empty_sub,
+                sync_sub,
+                dock_sub,
+                quit_sub,
+                updates_sub,
+            ],
         };
         this.restore_layout(window, cx);
         this.restoring = false;
@@ -1647,11 +1658,21 @@ impl Workspace {
         self.save_with(false, cx);
     }
 
-    fn save_with(&mut self, mirror: bool, cx: &mut Context<Self>) {
+    /// Save before the app restarts itself; `false` when that did not work.
+    pub fn save_for_restart(&mut self, cx: &mut Context<Self>) -> bool {
+        let saved = self.save_with(true, cx);
+        if !saved {
+            self.notice = Some("Could not save, so Wordy did not restart".into());
+        }
+        saved
+    }
+
+    fn save_with(&mut self, mirror: bool, cx: &mut Context<Self>) -> bool {
         self.save_task = None;
         self.record_session();
         let p = &self.project.project;
         let result = if mirror { p.save_and_mirror() } else { p.save() };
+        let saved = result.is_ok();
         match result {
             Ok(()) => {
                 self.dirty = false;
@@ -1682,6 +1703,7 @@ impl Workspace {
         self.refresh_fixed_tabs(cx);
         self.save_layout(cx);
         cx.notify();
+        saved
     }
 
     /// Fold the pending writing time and the current manuscript count into
@@ -2080,6 +2102,7 @@ impl Render for Workspace {
                 )
             });
         let notice = self.notice.clone();
+        let update = updates::ready(cx);
         let focus_mode = self.focus_mode;
 
         v_flex()
@@ -2166,6 +2189,16 @@ impl Render for Workspace {
                             )
                             .children(recovered.map(|r| div().flex_shrink_0().text_color(cx.theme().danger).child(r)))
                             .children(notice.map(|n| div().flex_shrink_0().text_color(cx.theme().primary).child(n)))
+                            .children(update.map(|version| {
+                                div()
+                                    .id("status-update")
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .text_color(cx.theme().primary)
+                                    .hover(|s| s.underline())
+                                    .child(format!("Restart to update to {version}"))
+                                    .on_click(|_, _, cx| updates::restart(cx))
+                            }))
                             .child(
                                 div()
                                     .id("status-spell")

@@ -25,6 +25,7 @@ serde_json.workspace = true
 notify = "7"
 schemars = "1"
 wordy-sync = { version = "0.1.0", path = "../wordy-sync" }
+wordy-update = { path = "../wordy-update" }
 
 # Icon and version info for the .exe; see build.rs.
 [target.'cfg(windows)'.build-dependencies]

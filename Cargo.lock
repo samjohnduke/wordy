@@ -8302,6 +8302,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
+]
+
+[[package]]
 name = "tauri-winrt-notification"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10856,6 +10866,7 @@ dependencies = [
  "wordy-export",
  "wordy-index",
  "wordy-sync",
+ "wordy-update",
 ]
 
 [[package]]
@@ -10936,6 +10947,24 @@ dependencies = [
  "ulid",
  "ureq",
  "wordy-doc",
+]
+
+[[package]]
+name = "wordy-update"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "ring",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tar",
+ "tempfile",
+ "tracing",
+ "ureq",
+ "zip 6.0.0",
 ]
 
 [[package]]

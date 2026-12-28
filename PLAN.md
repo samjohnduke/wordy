@@ -829,3 +829,19 @@ site's hostname so both share the session cookie. Deployed 2026-12-28.
   cannot be loaded without a connection.
 - Deploy the site first, then `pnpm run deploy` in `web/`. The two use separate logins
   (`wrangler auth` and `cf auth`).
+
+### Phase 28 — The app updates itself (2026-12-28)
+
+Done: `crates/wordy-update`, the Updates page in Settings and "Restart to update" in the
+status bar. README, "How installed copies update", describes the parts.
+
+- A second process does the swap after the app has exited, so two copies never have one
+  project open. It is the old build itself, waiting on a pipe the system closes for it.
+- The new build must answer `--version` before it is offered and open a window after the
+  swap. If it does not, the old one goes back.
+- Every open project is saved before the restart; a save that fails cancels it.
+- Being offline is silent. Only a check asked for in Settings reports a problem.
+- `crates/wordy-update/tests/swap.rs` runs the swap with real processes and each system's
+  release archive in CI.
+- Not done: refreshing the launcher entry and icons on Linux (only the program is
+  replaced), and code signing, which first installs still need.

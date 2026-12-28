@@ -601,6 +601,8 @@ pub struct Prefs {
     /// Project folders opened on this machine, most recent first. The first
     /// one is what the app opens at launch.
     pub recent_projects: Vec<PathBuf>,
+    /// Only look for a new version of Wordy when asked to.
+    pub manual_updates: bool,
 }
 
 /// How many project folders [`Prefs::recent_projects`] keeps.

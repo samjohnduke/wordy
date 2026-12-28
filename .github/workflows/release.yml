@@ -110,6 +110,8 @@ jobs:
     name: GitHub Release
     needs: [linux, macos, windows]
     runs-on: ubuntu-latest
+    # Holds UPDATE_SIGNING_KEY and only accepts v* tags.
+    environment: release
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -126,6 +128,10 @@ jobs:
           else
             echo "Wordy $v" > notes.md
           fi
+      - name: Sign the description that installed copies update from
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: node packaging/update-manifest.mjs "${GITHUB_REF_NAME#v}" dist
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

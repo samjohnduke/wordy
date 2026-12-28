@@ -22,6 +22,7 @@ use crate::app::{CloseTab, SharedProject};
 use crate::prefs::{self, Appearance, ParagraphStyle, Prefs, Scrollbars, TextPrefs, ThemeFamily, UserThemes};
 use crate::projects;
 use crate::sync::{CloudStatus, CloudSyncStatus, SyncManager};
+use crate::updates::{self, Status};
 
 /// What an Appearance choice does when picked.
 type Pick = Box<dyn Fn(&mut Window, &mut App)>;
@@ -61,16 +62,18 @@ pub enum Section {
     Text,
     Project,
     Shortcuts,
+    Updates,
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 7] = [
         Section::Account,
         Section::Export,
         Section::Appearance,
         Section::Text,
         Section::Project,
         Section::Shortcuts,
+        Section::Updates,
     ];
 
     pub fn label(self) -> &'static str {
@@ -81,6 +84,7 @@ impl Section {
             Section::Text => "Text",
             Section::Project => "Project",
             Section::Shortcuts => "Shortcuts",
+            Section::Updates => "Updates",
         }
     }
 
@@ -99,6 +103,7 @@ impl Section {
             Section::Text => "settings-text",
             Section::Project => "settings-project",
             Section::Shortcuts => "settings-shortcuts",
+            Section::Updates => "settings-updates",
         }
     }
 
@@ -111,6 +116,7 @@ impl Section {
             Section::Text => "The type on the page you write on. Per machine, like Appearance.",
             Section::Project => "This project's name and file, and the other projects on this machine.",
             Section::Shortcuts => "Every keyboard shortcut.",
+            Section::Updates => "New versions of Wordy.",
         }
     }
 }
@@ -242,6 +248,7 @@ impl SettingsPanel {
             }),
         );
         subs.push(cx.observe(&sync, |_, _, cx| cx.notify()));
+        subs.push(cx.observe(&updates::updater(cx), |_, _, cx| cx.notify()));
 
         let current: SharedString = Prefs::global(cx).text.font.clone().into();
         let font_select = cx.new(|cx| {
@@ -1335,6 +1342,81 @@ impl SettingsPanel {
         cx.notify();
     }
 
+    fn render_updates(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let updater = updates::updater(cx);
+        let updater = updater.read(cx);
+        let status = updater.status().clone();
+        let automatic = !Prefs::global(cx).manual_updates;
+        let busy = matches!(status, Status::Checking | Status::Downloading(_));
+        let by_hand = matches!(status, Status::Blocked(_) | Status::Failed(_));
+
+        let version_box = section("This version", cx)
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!("Wordy {}", wordy_update::current_version())),
+            )
+            .child(div().text_xs().text_color(muted).child(status.describe()))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .when(matches!(status, Status::Ready(_)), |d| {
+                        d.child(
+                            Button::new("update-restart")
+                                .primary()
+                                .small()
+                                .label("Restart to update")
+                                .on_click(|_, _, cx| updates::restart(cx)),
+                        )
+                    })
+                    .when(updater.can_update(), |d| {
+                        d.child(
+                            Button::new("update-check")
+                                .small()
+                                .label("Check now")
+                                .disabled(busy)
+                                .on_click(|_, _, cx| updates::check_now(cx)),
+                        )
+                    })
+                    .when(by_hand, |d| {
+                        d.child(
+                            Button::new("update-download")
+                                .small()
+                                .label("Open the download page")
+                                .on_click(|_, _, cx| cx.open_url(updates::DOWNLOAD_PAGE)),
+                        )
+                    })
+                    .child(
+                        Button::new("update-changelog")
+                            .ghost()
+                            .small()
+                            .label("What’s new")
+                            .on_click(|_, _, cx| cx.open_url(updates::CHANGELOG_PAGE)),
+                    ),
+            );
+        let automatic_box = section("Automatic updates", cx)
+            .child(
+                Checkbox::new("update-automatic")
+                    .label("Download new versions as they come out")
+                    .checked(automatic)
+                    .on_click(|on: &bool, window, cx| {
+                        let manual = !*on;
+                        Prefs::update(Some(window), cx, |p| p.manual_updates = manual);
+                    }),
+            )
+            .child(div().text_xs().text_color(muted).child(
+                "Wordy asks GitHub once a day whether there is a new version. Nothing about you or your writing is sent. A new version is only installed when you choose to restart, and your work is saved first.",
+            ));
+        v_flex()
+            .gap_3()
+            .w_full()
+            .child(version_box)
+            .when(updater.can_update(), |d| d.child(automatic_box))
+            .into_any_element()
+    }
+
     fn render_shortcuts(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let (m, alt, shift) = if cfg!(target_os = "macos") {
@@ -1486,6 +1568,7 @@ impl Render for SettingsPanel {
             Section::Text => self.render_text(cx),
             Section::Project => self.render_project(cx),
             Section::Shortcuts => self.render_shortcuts(cx),
+            Section::Updates => self.render_updates(cx),
         };
         let page = v_flex()
             .gap_1()

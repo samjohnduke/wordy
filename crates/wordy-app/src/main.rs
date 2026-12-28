@@ -9,6 +9,7 @@ mod panels;
 mod prefs;
 mod projects;
 mod sync;
+mod updates;
 mod workspace;
 
 use std::borrow::Cow;
@@ -21,13 +22,18 @@ fn main() {
         )
         .init();
 
+    if updates::handle_args() {
+        return;
+    }
+
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
         load_fonts(cx);
         prefs::load_user_fonts(cx);
         gpui_kit::init(cx);
         wordy_editor::init(cx);
         app::init(cx);
-        app::open_main_window(cx);
+        let notice = updates::init(cx);
+        app::open_main_window(notice, cx);
     });
 }
 

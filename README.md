@@ -54,7 +54,22 @@ cargo test --all-targets
    then push a `v<version>` tag. `.github/workflows/release.yml` builds the Linux
    tarball, the macOS app zip and the Windows zip and publishes a GitHub Release with the changelog
    entry as its notes. The website then redeploys itself so the
-   download page lists it.
+   download page lists it, and installed copies update to it within a day.
+
+### How installed copies update
+
+`crates/wordy-update` reads `wordy-update.json` from the latest release once a day,
+downloads the build in the background and offers "Restart to update". The new app is
+swapped in beside the old one after Wordy has quit; if it stops before opening a window,
+the old one is put back and that version is not offered again. Copies built from source,
+and ones in a folder the user cannot write to, do not update themselves.
+
+The file is signed by the release workflow with `UPDATE_SIGNING_KEY`, a secret of the
+`release` environment, and checked against `crates/wordy-update/update-key.pub`. **Losing
+the private key means no installed copy can be updated again**, so keep a backup outside
+GitHub. To replace the key, ship a release with the new public key signed by the old one
+first. A release published by hand without `wordy-update.json` stops updates until the
+next one that has it.
 
 ## Install
 
