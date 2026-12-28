@@ -21,8 +21,9 @@
     {
       "binding": "DB",
       "database_name": "wordy",
-      // Replace with the id from `wrangler d1 create wordy` before the first deploy.
-      "database_id": "local-dev-placeholder",
+      "database_id": "de464e3d-24a4-4665-a529-4e07134a201b",
+      // Names the local database under `wrangler dev`.
+      "preview_database_id": "local-dev-placeholder",
       "migrations_dir": "migrations",
     },
   ],
@@ -33,7 +34,6 @@
   // One ProjectRoom per project (see src/server/rooms/project-room.ts).
   "durable_objects": { "bindings": [{ "name": "ProjectRoom", "class_name": "ProjectRoom" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ProjectRoom"] }],
-  // Uncomment to serve from a custom domain on the Cloudflare zone (DNS is created on deploy),
-  // then set `site` in astro.config.mjs and SITE_URL to match.
-  // "routes": [{ "pattern": "wordy.samduke.dev", "custom_domain": true }]
+  // The custom domain is set by `pnpm run deploy`: as a route here, `wrangler dev` would take
+  // its hostname and sign-in on localhost would fail the origin check.
 }

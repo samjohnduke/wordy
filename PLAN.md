@@ -478,9 +478,8 @@ roughly half the effort.
   on ubuntu-latest and `Wordy-macos-arm64.zip` (via `bundle.sh` and `ditto`) on
   macos-latest, with `.sha256` files, and publishes a GitHub Release whose body is the
   changelog entry. `install.sh` now also works from inside the tarball.
-- *(manual)* Deploy: `cd site && pnpm wrangler login && pnpm deploy`. Then optionally
-  uncomment `routes` in `site/wrangler.jsonc` for a custom domain and set `site` in
-  `astro.config.mjs` to match. The first tag (`v0.1.0`) has not been pushed.
+- Deployed to https://wordy.samduke.dev on 2026-12-28 with `cd site && pnpm run deploy`. The
+  domain is in that script; `SITE_URL` and `site` in `astro.config.mjs` have to match it. The first tag (`v0.1.0`) has not been pushed.
 - *(manual)* Replace the HTML window illustration with a real screenshot
   (`site/public/screenshot.png`) from a demo project once one exists.
 
@@ -809,7 +808,7 @@ clipboard elsewhere.
 ### Phase 27 — Web app (2026-12-27)
 
 Done: `web/`, a React Router app on its own Worker (`wordy-web`), routed at `/app*` on the
-site's hostname so both share the session cookie. Not deployed yet.
+site's hostname so both share the session cookie. Deployed 2026-12-28.
 
 - The browser holds a full Loro replica of the project and speaks the same room protocol as
   the desktop app (`src/sync`, protocol types imported from `site/src/server/rooms`). The
@@ -828,4 +827,5 @@ site's hostname so both share the session cookie. Not deployed yet.
 - Not done: export (use the desktop app), phones, spellcheck beyond the
   browser's own, and a service worker: an open tab keeps working offline, but the page
   cannot be loaded without a connection.
-- *(manual)* Deploy the site first, then `pnpm run deploy` in `web/`.
+- Deploy the site first, then `pnpm run deploy` in `web/`. The two use separate logins
+  (`wrangler auth` and `cf auth`).

@@ -10,7 +10,7 @@
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro build && wrangler dev",
-    "deploy": "astro build && wrangler deploy",
+    "deploy": "astro build && wrangler deploy --domain wordy.samduke.dev",
     "check": "astro check",
     "format": "prettier --write .",
     "cf-typegen": "wrangler types",

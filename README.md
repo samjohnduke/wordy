@@ -96,7 +96,7 @@ pnpm preview                            # production build served by wrangler de
 pnpm test:e2e                           # headless Chromium walk-through against :8787
 pnpm test:e2e:room                      # project rooms over websockets against :8787
 pnpm test:e2e:share                     # invitations, roles and removal against :8787
-pnpm deploy                             # astro build && wrangler deploy
+pnpm run deploy                         # build, then deploy to wordy.samduke.dev
 ```
 
 First deployment, once: `pnpm wrangler login`, `pnpm wrangler d1 create wordy` (put the id
