@@ -101,3 +101,55 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+
+  site:
+    name: site
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    env:
+      CHROME: google-chrome
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.0
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: cp .dev.vars.example .dev.vars
+      - run: pnpm build
+      - run: pnpm wrangler d1 migrations apply DB --local
+
+      - name: Start the site
+        run: |
+          nohup pnpm wrangler dev --port 8787 > wrangler.log 2>&1 &
+          curl -sSf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://localhost:8787/login
+
+      # One after another: they read the same local mailbox.
+      - run: pnpm test:e2e
+      - run: pnpm test:e2e:share
+      - run: pnpm test:e2e:room
+
+      - name: Site log
+        if: failure()
+        run: cat wrangler.log
+
+  deploy:
+    needs: [check, web, site]
+    # The account id is only set once the API token is, so nothing deploys before then.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CLOUDFLARE_ACCOUNT_ID != ''
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

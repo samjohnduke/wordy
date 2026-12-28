@@ -53,8 +53,8 @@ cargo test --all-targets
 4. Bump `version` in the root `Cargo.toml`, add `site/src/content/changelog/<version>.md`,
    then push a `v<version>` tag. `.github/workflows/release.yml` builds the Linux
    tarball, the macOS app zip and the Windows zip and publishes a GitHub Release with the changelog
-   entry as its notes. Redeploy the website afterwards so the download page picks
-   the release up.
+   entry as its notes. The website then redeploys itself so the
+   download page lists it.
 
 ## Install
 
@@ -98,6 +98,12 @@ pnpm test:e2e:room                      # project rooms over websockets against 
 pnpm test:e2e:share                     # invitations, roles and removal against :8787
 pnpm run deploy                         # build, then deploy to wordy.samduke.dev
 ```
+
+Every push to `main` deploys the site and the web app once all of CI passes, and every release
+deploys them again so the download page lists it. Database migrations stay manual: apply a new
+one with `pnpm wrangler d1 migrations apply DB --remote`, then record it with
+`gh variable set APPLIED_MIGRATION --body <file name>`; until then the deploy refuses to run.
+CI needs the `CLOUDFLARE_API_TOKEN` secret and the `CLOUDFLARE_ACCOUNT_ID` variable.
 
 First deployment, once: `pnpm wrangler login`, `pnpm wrangler d1 create wordy` (put the id
 in `wrangler.jsonc`), `pnpm wrangler d1 migrations apply DB --remote`,

@@ -132,3 +132,13 @@ jobs:
         run: |
           v=${GITHUB_REF_NAME#v}
           gh release create "$GITHUB_REF_NAME" --title "Wordy $v" --notes-file notes.md --verify-tag dist/*
+
+  # The download page reads the latest release when it is built.
+  site:
+    needs: release
+    if: vars.CLOUDFLARE_ACCOUNT_ID != ''
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
