@@ -23,7 +23,7 @@ use crate::element::{FrameLayout, ProseElement};
 use crate::ime::{self, Composition};
 use crate::spell::{self, SpellState};
 use crate::style::EditorStyle;
-use crate::typography::smart_replace;
+use crate::typography::{smart_replace, wrong_opening_quote};
 use crate::*;
 
 /// A selection in Unicode code points. `anchor == head` is a caret.
@@ -1050,14 +1050,17 @@ impl ProseEditor {
         let mut chars = s.chars();
         if let (Some(ch), None, true) = (chars.next(), chars.next(), self.smart_typography) {
             let pos = self.paras.locate(r.start);
-            let before: String = self
+            let before = self
                 .paras
                 .get(pos.para)
-                .map(|p| p.text[..pos.byte].chars().rev().take(2).collect::<Vec<_>>())
-                .unwrap_or_default()
-                .into_iter()
-                .rev()
-                .collect();
+                .map(|p| p.text[..pos.byte].to_string())
+                .unwrap_or_default();
+            if let Some(back) = wrong_opening_quote(&before, ch) {
+                // Inserted after the old quote so that it takes the same marks.
+                let quote = r.start - back;
+                self.insert_at(quote + 1, "’");
+                self.delete_cp_range(quote..quote + 1);
+            }
             if let Some((back, repl)) = smart_replace(&before, ch) {
                 let back = back.min(pos.cp);
                 start = r.start - back;
