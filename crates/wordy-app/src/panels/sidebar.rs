@@ -1481,11 +1481,11 @@ impl Render for SidebarPanel {
                                     .child("No scene mentions this entity yet."),
                             );
                         }
-                        // An empty space offers the one thing you would do next.
-                        let (hint, action, kind) = match self.space {
-                            Space::Manuscript => ("Your manuscript is empty.", "Create your first chapter", container),
-                            Space::World => ("No people, places or things yet.", "Add a character", leaf),
-                            Space::Notes => ("No notes yet.", "New note", leaf),
+                        // The welcome page already offers the first chapter.
+                        let (hint, action) = match self.space {
+                            Space::Manuscript => ("Your chapters and scenes will be listed here.", None),
+                            Space::World => ("No people, places or things yet.", Some("Add a character")),
+                            Space::Notes => ("No notes yet.", Some("New note")),
                         };
                         d.child(
                             v_flex()
@@ -1493,9 +1493,9 @@ impl Render for SidebarPanel {
                                 .gap_2()
                                 .items_start()
                                 .child(div().text_sm().text_color(muted).child(hint))
-                                .when(!read_only, |d| {
+                                .when_some(action.filter(|_| !read_only), |d, action| {
                                     d.child(Button::new("empty-create").outline().small().label(action).on_click(
-                                        cx.listener(move |this, _, window, cx| this.create(root, kind, window, cx)),
+                                        cx.listener(move |this, _, window, cx| this.create(root, leaf, window, cx)),
                                     ))
                                 }),
                         )
