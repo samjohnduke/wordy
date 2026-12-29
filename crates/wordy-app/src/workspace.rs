@@ -461,6 +461,8 @@ impl Workspace {
 
         let dock_sub = cx.observe(&dock, |this, _, cx| this.layout_changed(cx));
         let updates_sub = updates::register(cx);
+        // With the focus nowhere, no shortcut or menu command reaches the workspace.
+        let focus_lost_sub = cx.on_focus_lost(window, Self::focus_active);
 
         let mut this = Self {
             project,
@@ -511,6 +513,7 @@ impl Workspace {
                 dock_sub,
                 quit_sub,
                 updates_sub,
+                focus_lost_sub,
             ],
         };
         this.restore_layout(window, cx);
@@ -884,6 +887,7 @@ impl Workspace {
                 this.bring_to_front(None);
                 this.front = Fixed::Home;
                 this.layout_changed(cx);
+                this.focus_active(window, cx);
                 cx.notify();
             }
             HomeEvent::Closed => {
@@ -932,6 +936,7 @@ impl Workspace {
                 this.bring_to_front(None);
                 this.front = Fixed::Settings;
                 this.layout_changed(cx);
+                this.focus_active(window, cx);
                 cx.notify();
             }
             SettingsEvent::Closed => {
