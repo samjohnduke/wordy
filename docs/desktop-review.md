@@ -13,15 +13,15 @@ when its fix is committed. If an item turns out to be wrong, say so here instead
 
 ## Stage 1: protect the work
 
-- [ ] **1.1** With a manuscript item selected, + in World files the new character inside the
+- [x] **1.1** With a manuscript item selected, + in World files the new character inside the
   manuscript, where World does not show it (`sidebar.rs:1112`, `project.rs:485`). Use the selection
   only if it is live and in the space on screen. *Live*
-- [ ] **1.2** A failed save shows only the usual "unsaved", nothing in focus mode, and closing,
+- [x] **1.2** A failed save shows only the usual "unsaved", nothing in focus mode, and closing,
   quitting or switching project goes ahead anyway (`workspace.rs:317, 1701, 1785`). Show a banner in
   every mode, retry automatically, and stop before closing. *Code*
-- [ ] **1.3** The toolbar's Comment and Link buttons open a box, then give the keyboard back to the
+- [x] **1.3** The toolbar's Comment and Link buttons open a box, then give the keyboard back to the
   page, so typing should land in the scene (`panels/editor.rs:1109`). *Code, not tried*
-- [ ] **1.4** Reopened scenes start at the first character (`editor.rs:286`, `layout.rs:13`).
+- [x] **1.4** Reopened scenes start at the first character (`editor.rs:286`, `layout.rs:13`).
   Remember the cursor and scroll position per scene. *Code*
 - [ ] **1.5** A project that will not open makes Wordy quit (`app.rs:298`). Show a window with Try
   again, Open another project and Show in Finder. *Code*
@@ -29,9 +29,9 @@ when its fix is committed. If an item turns out to be wrong, say so here instead
   (`sync.rs:88, 753`). A failed save after a sync is reported as saved. *Code*
 - [ ] **1.7** Nothing stops one project being open in two copies of Wordy, where the last save
   probably wins. *Guard missing: code. Loss: not tested*
-- [ ] **1.8** Delete permanently, delete version, unlink and remove machine act on one click.
+- [x] **1.8** Delete permanently, delete version, unlink and remove machine act on one click.
   Confirm each. Move to Trash stays as it is. *Code*
-- [ ] **1.9** Restoring a version does not save the current text first. View can leave the version
+- [x] **1.9** Restoring a version does not save the current text first. View can leave the version
   hidden behind the Sheet tab. *Reviewer; View: code*
 - [ ] **1.10** Trashing a chapter leaves its open scenes editable (*reviewer*). Restore puts items at
   the end of the space, not where they were (*code*).
