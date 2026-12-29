@@ -8,7 +8,7 @@ use std::time::Instant;
 use anyhow::{anyhow, bail, Context, Result};
 use loro::{
     CommitOptions, ExportMode, Frontiers, LoroDoc, LoroMap, LoroTree, LoroValue, TreeID, TreeParentId,
-    ValueOrContainer, ID,
+    ValueOrContainer, VersionVector, ID,
 };
 
 use crate::comments::Comments;
@@ -36,6 +36,8 @@ pub struct Project {
     shallow_root: RefCell<Option<Frontiers>>,
     /// When `project.json` was last written; see [`MIRROR_INTERVAL`].
     last_mirror: Cell<Option<Instant>>,
+    /// What `project.loro` holds.
+    saved_vv: RefCell<VersionVector>,
 }
 
 /// `project.json` is rewritten at most this often by [`Project::save`].
@@ -81,6 +83,7 @@ impl Project {
             recovered_from: None,
             shallow_root: RefCell::new(None),
             last_mirror: Cell::new(None),
+            saved_vv: RefCell::default(),
         };
         project.init_schema(name)?;
         project.ensure_id()?;
@@ -89,7 +92,7 @@ impl Project {
 
     /// Create a new project folder at `dir` and write the first snapshot.
     pub fn create(dir: &Path, name: &str) -> Result<Self> {
-        if dir.exists() && dir.read_dir()?.next().is_some() {
+        if !storage::is_vacant(dir)? {
             bail!("{} already exists and is not empty", dir.display());
         }
         std::fs::create_dir_all(dir.join("assets"))?;
@@ -135,21 +138,20 @@ impl Project {
                 doc
             }
         };
+        let saved_vv = RefCell::new(doc.oplog_vv());
         let p = Self {
             doc,
             dir: Some(dir.to_path_buf()),
             recovered_from,
             shallow_root: RefCell::new(None),
             last_mirror: Cell::new(None),
+            saved_vv,
         };
         p.ensure_roots()?;
-        if p.recovered_from.is_some() {
-            // Put a good main file back right away.
-            p.save()?;
-        }
-        if p.ensure_id()? {
-            // A project from before ids: write it down now so a copy made
-            // before the next edit carries the same id.
+        p.ensure_id()?;
+        // Put a good main file back right away, and write down a repair or a
+        // new id so a copy made before the next edit has it too.
+        if p.recovered_from.is_some() || !p.is_saved() {
             p.save()?;
         }
         Ok(p)
@@ -199,6 +201,11 @@ impl Project {
         self.save_inner(true)
     }
 
+    /// Whether every edit so far is in `project.loro`.
+    pub fn is_saved(&self) -> bool {
+        self.doc.get_pending_txn_len() == 0 && self.doc.oplog_vv() == *self.saved_vv.borrow()
+    }
+
     fn save_inner(&self, mirror: bool) -> Result<()> {
         let Some(dir) = &self.dir else { return Ok(()) };
         self.commit_meta();
@@ -213,8 +220,11 @@ impl Project {
                 .map_err(|e| anyhow!("export: {e}"))?,
         };
         storage::write_snapshot(dir, &bytes)?;
+        *self.saved_vv.borrow_mut() = self.doc.oplog_vv();
         if mirror {
-            storage::write_json_mirror(&self.doc, dir)?;
+            if let Err(e) = storage::write_json_mirror(&self.doc, dir) {
+                tracing::warn!("project.json not updated: {e:#}");
+            }
             self.last_mirror.set(Some(Instant::now()));
         }
         Ok(())
@@ -264,6 +274,15 @@ impl Project {
         if age_days <= PRUNE_AFTER_DAYS || self.doc.len_changes() < 2 {
             return Ok(None);
         }
+        // The oldest version can be what keeps the history long.
+        let trimmed = self
+            .doc
+            .export(ExportMode::shallow_snapshot(&self.trim_point()?))
+            .map_err(|e| anyhow!("export: {e}"))?;
+        let kept_from = LoroDoc::decode_import_blob_meta(&trimmed, false)?.partial_start_vv;
+        if kept_from == self.doc.shallow_since_vv().to_vv() {
+            return Ok(None);
+        }
         let before = self.history_stats();
         let after = self.compact_history()?;
         tracing::info!(
@@ -293,9 +312,8 @@ impl Project {
         }
     }
 
-    /// Discard edit history before the current version. The full file is
-    /// backed up to `snapshots/` first. Saved versions and comments are
-    /// ordinary data and are kept; only the CRDT op log shrinks.
+    /// Discard edit history from before the oldest saved version, or before
+    /// now if there is none. The full file is backed up to `snapshots/` first.
     ///
     /// Sync note: another machine can still exchange changes after this as
     /// long as it already has everything this copy has now. Compact right
@@ -305,9 +323,25 @@ impl Project {
             storage::backup(dir)?;
         }
         self.commit_meta();
-        *self.shallow_root.borrow_mut() = Some(self.doc.oplog_frontiers());
+        *self.shallow_root.borrow_mut() = Some(self.trim_point()?);
         self.save()?;
         Ok(self.history_stats())
+    }
+
+    /// The newest point that every readable version comes after: a version is
+    /// only a place in the history, so it goes when that does.
+    fn trim_point(&self) -> Result<Frontiers> {
+        let mut keep = self.doc.oplog_vv();
+        for version in self.versions() {
+            let Some(vv) = version.frontiers().ok().and_then(|f| self.doc.frontiers_to_vv(&f)) else {
+                continue;
+            };
+            keep = keep
+                .iter()
+                .filter_map(|(peer, end)| Some((*peer, *end.min(vv.get(peer)?))))
+                .collect();
+        }
+        Ok(self.doc.vv_to_frontiers(&keep))
     }
 
     /// Import another copy of this project (e.g. from the other machine). Loro merges.
@@ -840,6 +874,69 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_left_by_an_unfinished_start_can_be_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Novel");
+        for sub in ["assets", "snapshots"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        std::fs::write(dir.join("assets/map.png"), "a map").unwrap();
+        assert!(Project::create(&dir, "Novel").is_err());
+        assert_eq!(std::fs::read(dir.join("assets/map.png")).unwrap(), b"a map");
+        std::fs::remove_file(dir.join("assets/map.png")).unwrap();
+        std::fs::create_dir(dir.join("Research")).unwrap();
+        assert!(Project::create(&dir, "Novel").is_err());
+        std::fs::remove_dir(dir.join("Research")).unwrap();
+
+        Project::create(&dir, "Novel").unwrap();
+        assert_eq!(Project::open(&dir).unwrap().name(), "Novel");
+    }
+
+    #[test]
+    fn a_failed_write_leaves_nothing_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("project.loro");
+        std::fs::create_dir(&path).unwrap();
+        assert!(storage::write_atomic(&path, b"text").is_err());
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn knows_whether_the_file_has_every_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Novel");
+        let p = Project::create(&dir, "Novel").unwrap();
+        assert!(p.is_saved());
+        let scene = p
+            .create_node(p.root(Space::Manuscript), NodeKind::Scene, "One")
+            .unwrap();
+        assert!(!p.is_saved());
+        p.save().unwrap();
+        assert!(p.is_saved());
+
+        let p = Project::open(&dir).unwrap();
+        assert!(p.is_saved());
+        p.node(scene).unwrap().body().unwrap().insert(0, "typed").unwrap();
+        assert!(!p.is_saved(), "not committed yet");
+        std::fs::remove_file(storage::snapshot_path(&dir)).unwrap();
+        std::fs::create_dir(storage::snapshot_path(&dir)).unwrap();
+        assert!(p.save().is_err());
+        assert!(!p.is_saved());
+    }
+
+    #[test]
+    fn the_readable_copy_cannot_fail_a_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Project::create(tmp.path(), "Book").unwrap();
+        std::fs::remove_file(storage::json_path(tmp.path())).unwrap();
+        std::fs::create_dir(storage::json_path(tmp.path())).unwrap();
+        p.create_node(p.root(Space::Manuscript), NodeKind::Scene, "One")
+            .unwrap();
+        p.save_and_mirror().unwrap();
+        assert!(p.is_saved());
+    }
+
+    #[test]
     fn restore_goes_back_to_the_old_place() {
         let p = Project::new_in_memory("Trash").unwrap();
         let root = p.root(Space::Manuscript);
@@ -1047,6 +1144,7 @@ mod tests {
             recovered_from: None,
             shallow_root: RefCell::new(None),
             last_mirror: Cell::new(None),
+            saved_vv: RefCell::default(),
         };
         q.ensure_roots().unwrap();
         assert_eq!(q.name(), "Round");
@@ -1131,12 +1229,16 @@ mod tests {
         doc.set_next_commit_timestamp(long_ago);
         doc.get_text("scratch").insert(0, "first draft").unwrap();
         doc.commit();
+        // Without a clock, what follows is as old as the last change.
+        doc.set_record_timestamp(false);
+        doc.set_next_commit_timestamp(long_ago + 3600);
         let p = Project {
             doc,
             dir: Some(dir.clone()),
             recovered_from: None,
             shallow_root: RefCell::new(None),
             last_mirror: Cell::new(None),
+            saved_vv: RefCell::default(),
         };
         p.init_schema("Old").unwrap();
         p.ensure_id().unwrap();
@@ -1148,7 +1250,9 @@ mod tests {
             body.insert(body.len_unicode(), &format!("w{i} ")).unwrap();
             p.doc.commit();
         }
+        let version = p.save_version(sc, "Draft 1").unwrap();
         body.insert(body.len_unicode(), "end").unwrap();
+        p.doc.set_next_commit_timestamp(long_ago + 7200);
         p.doc.commit();
         p.save().unwrap();
         assert!(p.history_age_days().unwrap() >= 399, "{:?}", p.history_age_days());
@@ -1168,6 +1272,8 @@ mod tests {
         assert!(
             p2.node(sc).unwrap().plain_text().contains("w0 w1") && p2.node(sc).unwrap().plain_text().contains("end")
         );
+        assert!(p2.version_text(&version).unwrap().contains("w0 w1"));
+        assert!(p2.history_age_days().unwrap() >= 399, "kept for the version");
         assert_eq!(p2.prune_if_old().unwrap(), None);
         assert_eq!(storage::backups(&dir).len(), 1);
 

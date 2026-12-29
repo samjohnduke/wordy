@@ -440,6 +440,10 @@ impl Workspace {
                 ReferenceEvent::Open(id) => this.open_node(*id, window, cx),
                 ReferenceEvent::Pin(id) => this.pin_reference(*id, window, cx),
                 ReferenceEvent::RestoreVersion(v) => this.restore_version(v.clone(), window, cx),
+                ReferenceEvent::Notice(text) => {
+                    this.set_notice(Some(text.clone()));
+                    cx.notify();
+                }
             },
         );
         let empty_sub = cx.subscribe_in(&empty, window, |this, _, ev: &EmptyCenterEvent, window, cx| match ev {
@@ -2108,7 +2112,7 @@ impl Workspace {
         if self.show_if_open(&dir, cx) {
             return;
         }
-        if !storage::snapshot_path(&dir).exists() {
+        if !storage::holds_project(&dir) {
             Prefs::forget_project(&dir, cx);
             self.notice = Some(format!(
                 "{} is no longer a project folder; removed from the list",
@@ -2484,7 +2488,7 @@ impl Render for Workspace {
             });
         let notice = self.notice.clone();
         let update = updates::ready(cx);
-        let sync_off = self.sync.read(cx).sync_off_reason();
+        let sync_problem = self.sync.read(cx).sync_problem();
         let focus_mode = self.focus_mode;
 
         v_flex()
@@ -2603,9 +2607,9 @@ impl Render for Workspace {
                                     .child(format!("Restart to update to {version}"))
                                     .on_click(|_, _, cx| updates::restart(cx))
                             }))
-                            .children(sync_off.map(|reason| {
+                            .children(sync_problem.map(|reason| {
                                 div()
-                                    .id("status-sync-off")
+                                    .id("status-sync-problem")
                                     .flex_shrink_0()
                                     .cursor_pointer()
                                     .text_color(cx.theme().danger)

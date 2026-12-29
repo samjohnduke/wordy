@@ -4,7 +4,9 @@
 
 use anyhow::{anyhow, Result};
 use chrono::{Days, NaiveDate};
-use loro::{ContainerTrait as _, Frontiers, LoroDoc, LoroMap, LoroText, LoroValue, TreeID, ValueOrContainer};
+use loro::{
+    ContainerTrait as _, ExportMode, Frontiers, LoroDoc, LoroMap, LoroText, LoroValue, TreeID, ValueOrContainer,
+};
 
 use crate::node::NodeKind;
 use crate::project::{now_ms, Project};
@@ -490,13 +492,15 @@ impl Project {
         Self::read_version(id, &m).ok_or_else(|| anyhow!("version not readable"))
     }
 
-    /// Versions of `node`, newest first.
-    pub fn versions_for(&self, node: TreeID) -> Vec<Version> {
-        let mut out: Vec<Version> = child_maps(&self.versions_map())
+    pub(crate) fn versions(&self) -> impl Iterator<Item = Version> {
+        child_maps(&self.versions_map())
             .into_iter()
             .filter_map(|(k, m)| Self::read_version(k, &m))
-            .filter(|v| v.node == node)
-            .collect();
+    }
+
+    /// Versions of `node`, newest first.
+    pub fn versions_for(&self, node: TreeID) -> Vec<Version> {
+        let mut out: Vec<Version> = self.versions().filter(|v| v.node == node).collect();
         out.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.id.cmp(&a.id)));
         out
     }
@@ -513,13 +517,17 @@ impl Project {
 
     /// A detached copy of the doc as it was when `v` was saved, with the
     /// node's body text in it. Read-only in practice: edits never come back.
+    /// Fails if an older Wordy has trimmed the history that `v` points into.
     pub fn version_doc(&self, v: &Version) -> Result<(LoroDoc, LoroText)> {
         let frontiers = v.frontiers()?;
-        let fork = self
+        // Not `fork_at`: it refuses every version once the history is trimmed.
+        let state = self
             .doc
-            .fork_at(&frontiers)
-            .map_err(|e| anyhow!("fork at version: {e}"))?;
+            .export(ExportMode::state_only(Some(&frontiers)))
+            .map_err(|e| anyhow!("export version: {e}"))?;
+        let fork = LoroDoc::new();
         schema::configure_text_styles(&fork);
+        fork.import(&state).map_err(|e| anyhow!("import version: {e}"))?;
         let body = self.node(v.node)?.body()?;
         let text = fork.get_text(body.id());
         Ok((fork, text))
@@ -822,6 +830,61 @@ mod tests {
         let v2 = q.version(&v.id).unwrap();
         assert_eq!(q.version_text(&v2).unwrap(), "one\n");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn versions_survive_trimming_the_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Novel");
+        let theirs_dir = tmp.path().join("Theirs");
+        let p = Project::create(&dir, "Novel").unwrap();
+        let sc = p.create_node(p.root(Space::Manuscript), NodeKind::Scene, "S").unwrap();
+        let body = p.node(sc).unwrap().body().unwrap();
+        for i in 0..200 {
+            body.insert(0, &format!("old words {i} ")).unwrap();
+            p.doc.commit();
+        }
+        body.delete(0, body.len_unicode()).unwrap();
+        p.save().unwrap();
+        std::fs::create_dir(&theirs_dir).unwrap();
+        std::fs::copy(dir.join("project.loro"), theirs_dir.join("project.loro")).unwrap();
+
+        // Two versions made apart, neither of which knows of the other.
+        let theirs = Project::open(&theirs_dir).unwrap();
+        let their_body = theirs.node(sc).unwrap().body().unwrap();
+        their_body.insert(0, "Theirs. ").unwrap();
+        let their_version = theirs.save_version(sc, "theirs").unwrap();
+        body.insert(0, "First draft. ").unwrap();
+        body.mark(0..5, "bold", true).unwrap();
+        let ours = p.save_version(sc, "ours").unwrap();
+        let first = body.to_delta();
+        p.import_bytes(&theirs.doc.export(ExportMode::Snapshot).unwrap())
+            .unwrap();
+        body.delete(0, body.len_unicode()).unwrap();
+        body.insert(0, "Second draft").unwrap();
+        p.save().unwrap();
+
+        let full = p.history_stats();
+        p.compact_history().unwrap();
+        for trimmed_again in [false, true] {
+            let q = Project::open(&dir).unwrap();
+            assert!(q.doc.is_shallow());
+            assert!(q.history_stats().ops < full.ops - 1000, "old history still goes");
+            assert_eq!(q.version_doc(&ours).unwrap().1.to_delta(), first);
+            assert_eq!(q.version_text(&their_version).unwrap().trim_end(), "Theirs.");
+            assert_eq!(q.node(sc).unwrap().plain_text(), p.node(sc).unwrap().plain_text());
+            if !trimmed_again {
+                q.compact_history().unwrap();
+            }
+        }
+
+        // With the versions gone, nothing holds the history back.
+        let q = Project::open(&dir).unwrap();
+        q.remove_version(&ours.id).unwrap();
+        q.remove_version(&their_version.id).unwrap();
+        q.compact_history().unwrap();
+        let q = Project::open(&dir).unwrap();
+        assert!(q.version_text(&ours).is_err(), "an error, not a crash");
     }
 
     #[test]

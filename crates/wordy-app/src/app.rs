@@ -14,7 +14,7 @@ use wordy_index::{Backlink, Index, SearchHit};
 use crate::describe;
 use crate::lock::ProjectLock;
 use crate::prefs::{Appearance, Prefs};
-use crate::projects::Opened;
+use crate::projects::{self, Opened};
 use crate::startup::{ProblemWindow, Startup};
 use crate::updates;
 use crate::workspace::Workspace;
@@ -406,6 +406,7 @@ pub fn open_project_window_at(
     if let Some(dir) = opened.project.dir.clone() {
         Prefs::remember_project(&dir, cx);
     }
+    let notice = projects::opening_notice(notice, opened.lock.is_some());
     let shared: SharedProject = Rc::new(ProjectHandle::new(opened));
     wordy_editor::SpellState::set_custom_words(cx, shared.load_dictionary());
 

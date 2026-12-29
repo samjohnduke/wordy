@@ -509,7 +509,15 @@ function Versions({ id }: { id: NodeId }) {
             <strong>{version.label}</strong>
             <time>{dateTime(version.created)}</time>
             <footer>
-              <button type="button" onClick={() => setComparing(version)}>
+              <button
+                type="button"
+                onClick={() =>
+                  workspace.attempt(() => {
+                    store.project.versionBody(version);
+                    setComparing(version);
+                  })
+                }
+              >
                 Compare
               </button>
               {canWrite && (

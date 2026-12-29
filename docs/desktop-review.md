@@ -39,19 +39,43 @@ when its fix is committed. If an item turns out to be wrong, say so here instead
   Make the page read-only and say why. *Code*
 - [x] **1.12** Being signed out or losing access only makes the sync word disappear. *Reviewer*
 
+## Stage 1b: found while reviewing stage 1
+
+An independent review of the stage 1 fixes, on 30 December 2026, found these. Those marked *released*
+are also in 0.1.1. *Reproduced* means in a test, not in the running app.
+
+- [x] **1.13** If the connection drops while edits from another computer are arriving, those edits
+  are skipped for good, and a first download can be silently incomplete (`cloud/room.rs:562`,
+  `fetch.rs`). Copies already affected need one full replay. *Released; reproduced*
+- [x] **1.14** Edits can be uploaded and counted as sent before they are saved on this computer, so
+  after a crash this copy never gets them back (`sync.rs:801`). *Released; code*
+- [x] **1.15** Once history is a year old it is trimmed, and every earlier saved version of a scene
+  stops opening (`momentum.rs:395`). *Released; reproduced*
+- [x] **1.16** An update can partly apply while Wordy thinks nothing changed (`sync.rs:769`).
+  *Reproduced in Loro*
+- [x] **1.17** Repairs made while merging are marked as sent and never go up (`project.rs:343`).
+  *Released; reproduced*
+- [x] **1.18** One permanently bad update stalls syncing with only a "syncing" status
+  (`inbox.rs`). *Code*
+- [x] **1.19** If a new project's first save fails, every later try says the folder is not empty
+  (`project.rs:90`). *Reproduced*
+- [x] **1.20** Smaller: a reader can still change "Show scene titles"; a failed `project.json` copy
+  is reported as a failed save; the web app leaves an old restore position behind; no notice when
+  the project could not be locked; a project that only has backups drops out of recents. *Code*
+
 ## Stage 2: the first five minutes
 
-- [ ] **2.1** The welcome screen is painted over, so the centre looks blank (`panels/empty.rs`, and
+- [x] **2.1** The welcome screen is painted over, so the centre looks blank (`panels/empty.rs`, and
   `dock.rs:60` in gpui-component). *Live*
-- [ ] **2.2** Starting a book takes about six actions. One Start writing button should make Chapter 1
+- [x] **2.2** Starting a book takes about six actions. One Start writing button should make Chapter 1
   and a scene, with the cursor in it. *Live*
-- [ ] **2.3** With Settings in front, the Manuscript, World and Notes buttons seem dead
+- [x] **2.3** With Settings in front, the Manuscript, World and Notes buttons seem dead
   (`workspace.rs:465, 928`). *Live*
 - [x] **2.4** Settings never show which option is on (`settings.rs:855`). *Live*
-- [ ] **2.5** There are no Mac menus. Add them for existing commands only, Export included. *Live*
-- [ ] **2.6** Closing the window on a Mac leaves Wordy running with no way to bring it back. *Code*
-- [ ] **2.7** Tooltips say Ctrl on a Mac. *Live*
-- [ ] **2.8** Quote is Shift-Cmd-Q, the Mac's Log Out. Replace is Cmd-H, which is Hide. *Code*
+- [x] **2.5** There are no Mac menus. Add them for existing commands only, Export included. *Live*
+- [x] **2.6** Closing the window on a Mac leaves Wordy running with no way to bring it back. *Code*
+- [x] **2.7** Tooltips say Ctrl on a Mac. *Live*
+- [x] **2.8** Quote is Shift-Cmd-Q, the Mac's Log Out. Replace is Cmd-H, which is Hide. *Code*
 - [ ] **2.9** Reword the interface using the table below. *Live*
 
 ## Stage 3: characters while writing
@@ -66,12 +90,12 @@ when its fix is committed. If an item turns out to be wrong, say so here instead
 - [ ] **3.5** Focus mode: Esc leaves, tabs are hidden, underlines in dimmed text are quieter, serious
   problems still show, and the sidebar comes back after quitting in focus mode
   (`workspace.rs:454, 1104`). *Live; sidebar: code*
-- [ ] **3.6** Renaming a character stops the old name being recognised, silently. Offer to keep it as
+- [x] **3.6** Renaming a character stops the old name being recognised, silently. Offer to keep it as
   another name. *Code*
-- [ ] **3.7** A relation to a mistyped name does nothing, silently. *Code*
-- [ ] **3.8** World is one flat list with nothing to tell people, places and objects apart. *Live*
-- [ ] **3.9** The plus button in World always makes a character. *Reviewer*
-- [ ] **3.10** Appears in is sorted by title, not story order, and names no chapter. *Code*
+- [x] **3.7** A relation to a mistyped name does nothing, silently. *Code*
+- [x] **3.8** World is one flat list with nothing to tell people, places and objects apart. *Live*
+- [x] **3.9** The plus button in World always makes a character. *Reviewer*
+- [x] **3.10** Appears in is sorted by title, not story order, and names no chapter. *Code*
 
 ### The character card
 
@@ -97,22 +121,22 @@ pointer, or in the blank margin beside a line. It must never take the keyboard.
   *Code*
 - [x] **4.4** Cutting and pasting a paragraph drops its comments. *Code*
 - [ ] **4.5** No Page Up or Page Down (*code*), and no scrollbar (*reviewer*).
-- [ ] **4.6** Next scene on the last scene jumps to the first. *Code*
+- [x] **4.6** Next scene on the last scene jumps to the first. *Code*
 - [ ] **4.7** Two toolbars are stacked above every scene. Merge them and move Snippet to a menu. *Live*
 - [ ] **4.8** Notes in the margin can vanish when the side panel is open. *Reviewer*
 - [x] **4.9** Enter on an empty quote line makes another. Return to body text. *Reviewer*
 
 ## Stage 5: finding your way
 
-- [ ] **5.1** Quick open cannot tell two scenes with the same name apart. Show the chapter, and the
+- [x] **5.1** Quick open cannot tell two scenes with the same name apart. Show the chapter, and the
   type instead of "entity". Match other names. *Live; other names: reviewer*
 - [ ] **5.2** In a small window with both panels open the text is about three words wide. *Live*
 - [ ] **5.3** Long scene titles push other tabs out of sight. *Live*
 - [ ] **5.4** Status dots have no label and most are nearly invisible. *Live*
-- [ ] **5.5** Renaming an item also opens it. *Reviewer*
-- [ ] **5.6** Search ignores the details on character sheets. *Code*
-- [ ] **5.7** The sidebar does not scroll to the open scene. *Reviewer*
-- [ ] **5.8** New Chapter on a chapter nests inside it. *Reviewer*
+- [x] **5.5** Renaming an item also opens it. *Reviewer*
+- [x] **5.6** Search ignores the details on character sheets. *Code*
+- [x] **5.7** The sidebar does not scroll to the open scene. *Reviewer*
+- [x] **5.8** New Chapter on a chapter nests inside it. *Reviewer*
 
 ## Stage 6: Home, settings and export
 

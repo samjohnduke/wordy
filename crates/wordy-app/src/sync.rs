@@ -13,7 +13,7 @@ use anyhow::Result;
 use futures::StreamExt as _;
 use gpui_kit::*;
 use wordy_doc::{storage, Project};
-use wordy_sync::cloud::state::absorb_remote;
+use wordy_sync::cloud::state::note_in_room;
 use wordy_sync::cloud::{self, CloudAccount, CloudState, DeviceLink, Inbox, RoomEvent, RoomHandle, RoomOptions};
 use wordy_sync::loro::{ExportMode, VersionVector};
 use wordy_sync::SyncConfig;
@@ -50,6 +50,8 @@ pub enum CloudSyncStatus {
         pending: bool,
         /// Shared with this account as a reader: edits stay local.
         read_only: bool,
+        /// Changes came down that can't be applied here.
+        stuck: bool,
     },
     /// The socket is down; the room keeps retrying.
     Offline(String),
@@ -82,6 +84,7 @@ impl CloudSync {
     fn save_state(&mut self) {
         if let Some(seq) = self.inbox.cursor() {
             self.state.last_seq = seq;
+            self.state.replayed |= self.synced;
         }
         if let Err(e) = self.state.save(&self.dir) {
             tracing::error!("save cloud state: {e:#}");
@@ -105,6 +108,7 @@ impl CloudSync {
             devices: self.presence.len().max(1),
             pending: !self.in_flight.is_empty() || !self.inbox.settled(),
             read_only: !self.writer(),
+            stuck: self.inbox.stuck(),
         }
     }
 
@@ -521,7 +525,7 @@ impl SyncManager {
     }
 
     /// A few words for the status bar; nothing when cloud sync is off or has
-    /// stopped (see `sync_off_reason`).
+    /// stopped (see `sync_problem`).
     pub fn cloud_sync_short(&self) -> Option<&'static str> {
         Some(match self.cloud_sync_status() {
             CloudSyncStatus::Off => return None,
@@ -534,9 +538,9 @@ impl SyncManager {
         })
     }
 
-    /// Why this project has stopped syncing, when the writer has to act.
-    pub fn sync_off_reason(&self) -> Option<&'static str> {
-        sync_off_reason(
+    /// What is wrong with syncing this project, when the writer has to act.
+    pub fn sync_problem(&self) -> Option<&'static str> {
+        sync_problem(
             self.cloud_enabled,
             self.config.cloud.is_some(),
             &self.cloud_sync_status(),
@@ -570,7 +574,8 @@ impl SyncManager {
         }
         let Some(acct) = self.config.cloud.clone() else { return };
         let Some(dir) = self.project.dir().cloned() else { return };
-        let state = CloudState::load(&dir);
+        let mut state = CloudState::load(&dir);
+        state.match_project(&self.project.project.doc.oplog_vv());
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<CloudMsg>();
         let room = RoomHandle::start(
             RoomOptions {
@@ -621,6 +626,11 @@ impl SyncManager {
                 c.error = None;
                 c.in_flight.clear();
             }
+            RoomEvent::Reset => {
+                tracing::warn!("cloud room was reset; sending what it lacks");
+                c.state.set_vv(&VersionVector::new());
+                c.inbox.restart();
+            }
             RoomEvent::Updates(batch) => {
                 c.inbox.receive(batch);
                 self.schedule_apply(cx);
@@ -629,19 +639,11 @@ impl SyncManager {
                 head,
                 log_count,
                 log_bytes,
-                reset,
             } => {
                 c.synced = true;
                 c.log_count = log_count;
                 c.log_bytes = log_bytes;
-                if reset {
-                    // The room was recreated: everything goes up again.
-                    tracing::warn!("cloud room was reset; sending a snapshot");
-                    c.state.set_vv(&VersionVector::new());
-                    c.inbox.restart_at(head);
-                } else {
-                    c.inbox.reached(head);
-                }
+                c.inbox.reached(head);
                 c.save_state();
                 self.push_cloud();
                 self.maybe_compact();
@@ -649,7 +651,9 @@ impl SyncManager {
             RoomEvent::Pushed(seq) => {
                 c.inbox.reached(seq);
                 if let Some((vv, len, snapshot)) = c.in_flight.pop_front() {
-                    c.state.set_vv(&vv);
+                    let mut pushed = c.state.vv();
+                    pushed.merge(&vv);
+                    c.state.set_vv(&pushed);
                     if snapshot {
                         c.log_count = 1;
                         c.log_bytes = len as u64;
@@ -754,30 +758,24 @@ impl SyncManager {
         }));
     }
 
-    /// Import what the room delivered, save, and move the pushed version
-    /// past the remote ops so they are not sent back. The workspace calls
+    /// Import what the room delivered and save. The workspace calls
     /// this from `RemoteReady` after noting where its carets are. Returns
-    /// how the save went, or `None` if nothing landed.
+    /// how the save went, or `None` if nothing here changed.
     pub fn apply_cloud(&mut self) -> Option<Result<()>> {
         let c = self.cloud.as_mut()?;
         if !c.inbox.has_waiting() {
             return None;
         }
         let p = &self.project.project;
-        let before = p.doc.oplog_vv();
-        let landed = apply_updates(p, &mut c.inbox);
-        if landed == 0 {
+        let mut pushed = c.state.vv();
+        let changed = apply_updates(p, &mut c.inbox, &mut pushed);
+        c.state.set_vv(&pushed);
+        if !changed {
+            c.save_state();
             self.push_cloud();
+            self.maybe_compact();
             return None;
         }
-        let after = p.doc.oplog_vv();
-        let mut pushed = c.state.vv();
-        absorb_remote(&mut pushed, &before, &after);
-        c.state.set_vv(&pushed);
-        for (vv, _, _) in c.in_flight.iter_mut() {
-            absorb_remote(vv, &before, &after);
-        }
-        tracing::info!("applied {landed} cloud update(s)");
         let saved = p.save();
         match &saved {
             Ok(()) => self.project_saved(),
@@ -804,28 +802,19 @@ impl SyncManager {
         if !c.synced || c.inbox.has_waiting() || !c.writer() {
             return;
         }
-        let doc = &self.project.project.doc;
-        let now = doc.oplog_vv();
-        let from = c
-            .in_flight
-            .back()
-            .map(|(vv, _, _)| vv.clone())
-            .unwrap_or_else(|| c.state.vv());
-        if from == now {
-            return;
+        let project = &self.project.project;
+        let mut from = c.state.vv();
+        if let Some((vv, _, _)) = c.in_flight.back() {
+            from.merge(vv);
         }
-        let bytes = if from.is_empty() {
-            doc.export(ExportMode::Snapshot)
-        } else {
-            doc.export(ExportMode::updates(&from))
-        };
-        match bytes {
-            Ok(b) => {
+        match unsent(project, &from) {
+            Ok(Some(b)) => {
                 let len = b.len();
                 c.room.push(b);
-                c.in_flight.push_back((now, len, false));
+                c.in_flight.push_back((project.doc.oplog_vv(), len, false));
             }
-            Err(e) => tracing::error!("export for the cloud: {e}"),
+            Ok(None) => {}
+            Err(e) => tracing::error!("export for the cloud: {e:#}"),
         }
     }
 
@@ -841,7 +830,7 @@ impl SyncManager {
             return;
         }
         let p = &self.project.project;
-        if p.doc.oplog_vv() != c.state.vv() {
+        if !p.is_saved() || p.doc.oplog_vv() != c.state.vv() {
             return;
         }
         match p.export_snapshot() {
@@ -869,18 +858,35 @@ impl SyncManager {
     }
 }
 
-fn sync_off_reason(enabled: bool, signed_in: bool, status: &CloudSyncStatus) -> Option<&'static str> {
+fn sync_problem(enabled: bool, signed_in: bool, status: &CloudSyncStatus) -> Option<&'static str> {
     match status {
         _ if !enabled => None,
         _ if !signed_in => Some("Sync off: sign in again"),
         CloudSyncStatus::Failed(_) => Some("Sync off: no access to this project"),
+        CloudSyncStatus::Live { stuck: true, .. } => Some("Some changes from another computer can't be read"),
         _ => None,
     }
 }
 
-/// Import what is in the inbox; whatever fails stays there.
-fn apply_updates(project: &Project, inbox: &mut Inbox) -> usize {
+/// What a room that has `from` still lacks. Nothing while some edits are not on
+/// disk: were they lost in a crash, the room would never send them back to us.
+fn unsent(project: &Project, from: &VersionVector) -> Result<Option<Vec<u8>>> {
+    if !project.is_saved() || *from >= project.doc.oplog_vv() {
+        return Ok(None);
+    }
+    let mode = if from.is_empty() {
+        ExportMode::Snapshot
+    } else {
+        ExportMode::updates(from)
+    };
+    Ok(Some(project.doc.export(mode)?))
+}
+
+/// Import what is in the inbox and count it as `pushed`; whatever fails stays
+/// there. Returns whether the project changed.
+fn apply_updates(project: &Project, inbox: &mut Inbox, pushed: &mut VersionVector) -> bool {
     inbox.apply(|updates| {
+        let before = project.doc.oplog_vv();
         let failed = project.import_many(updates).unwrap_or_else(|e| {
             tracing::error!("apply cloud updates: {e:#}");
             (0..updates.len()).collect()
@@ -888,7 +894,13 @@ fn apply_updates(project: &Project, inbox: &mut Inbox) -> usize {
         if !failed.is_empty() {
             tracing::warn!("holding {} cloud update(s) that could not be applied", failed.len());
         }
-        failed
+        for (i, update) in updates.iter().enumerate() {
+            if !failed.contains(&i) {
+                note_in_room(pushed, update);
+            }
+        }
+        let changed = project.doc.oplog_vv() != before;
+        (failed, changed)
     })
 }
 
@@ -896,21 +908,126 @@ impl EventEmitter<SyncEvent> for SyncManager {}
 
 #[cfg(test)]
 mod tests {
-    use super::{sync_off_reason, CloudSyncStatus};
+    use super::{apply_updates, sync_problem, unsent, CloudSyncStatus};
+    use wordy_doc::{NodeKind, Project, Space};
+    use wordy_sync::cloud::Inbox;
+    use wordy_sync::loro::{ExportMode, VersionVector};
 
     #[test]
-    fn only_a_project_that_should_sync_says_it_stopped() {
+    fn only_edits_on_disk_go_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Project::create(&tmp.path().join("Novel"), "Novel").unwrap();
+        let nothing = VersionVector::new();
+        let first = unsent(&p, &nothing).unwrap().expect("a new project goes up whole");
+        let theirs = tempfile::tempdir().unwrap();
+        std::fs::write(wordy_doc::storage::snapshot_path(theirs.path()), first).unwrap();
+        let theirs = Project::open(theirs.path()).unwrap();
+
+        let sent = p.doc.oplog_vv();
+        assert!(unsent(&p, &sent).unwrap().is_none());
+        let root = p.root(Space::Manuscript);
+        p.create_node(root, NodeKind::Chapter, "One").unwrap();
+        assert!(unsent(&p, &sent).unwrap().is_none());
+        assert!(
+            unsent(&p, &nothing).unwrap().is_none(),
+            "nor for a room that starts over"
+        );
+
+        p.save().unwrap();
+        theirs.import_bytes(&unsent(&p, &sent).unwrap().unwrap()).unwrap();
+        assert_eq!(theirs.children(root).len(), 1);
+    }
+
+    fn copy_of(p: &Project, dir: &std::path::Path) -> Project {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(wordy_doc::storage::snapshot_path(dir), p.export_snapshot().unwrap()).unwrap();
+        Project::open(dir).unwrap()
+    }
+
+    #[test]
+    fn only_a_real_change_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ours = Project::create(&tmp.path().join("Ours"), "Novel").unwrap();
+        let theirs = copy_of(&ours, &tmp.path().join("Theirs"));
+        let third = copy_of(&ours, &tmp.path().join("Third"));
+        let root = ours.root(Space::Manuscript);
+        let mut inbox = Inbox::new(0);
+        let mut pushed = VersionVector::new();
+
+        inbox.receive(vec![(1, ours.export_snapshot().unwrap())]);
+        assert!(
+            !apply_updates(&ours, &mut inbox, &mut pushed),
+            "all of it is here already"
+        );
+        assert_eq!(inbox.cursor(), Some(1));
+
+        theirs.create_node(root, NodeKind::Chapter, "Lost on the way").unwrap();
+        let lost = theirs.doc.oplog_vv();
+        theirs.create_node(root, NodeKind::Chapter, "Builds on it").unwrap();
+        third.create_node(root, NodeKind::Chapter, "Stands alone").unwrap();
+        third.import_bytes(&theirs.export_snapshot().unwrap()).unwrap();
+        inbox.receive(vec![(2, third.doc.export(ExportMode::updates(&lost)).unwrap())]);
+        assert!(apply_updates(&ours, &mut inbox, &mut pushed), "a part landed");
+        assert_eq!(ours.children(root).len(), 1);
+        assert_eq!(inbox.cursor(), None, "and has to be saved");
+        inbox.saved();
+        assert_eq!(inbox.cursor(), Some(1), "the rest is still missing");
+    }
+
+    #[test]
+    fn our_own_repairs_still_go_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut ours, mut theirs) = (
+            Project::create(&tmp.path().join("Ours"), "Novel").unwrap(),
+            Project::create(&tmp.path().join("Theirs"), "Novel").unwrap(),
+        );
+        let main = |p: &Project| p.root(Space::Manuscript);
+        if main(&ours) < main(&theirs) {
+            std::mem::swap(&mut ours, &mut theirs);
+        }
+        let scene = ours.create_node(main(&ours), NodeKind::Scene, "Ours").unwrap();
+        ours.save().unwrap();
+        let mut pushed = ours.doc.oplog_vv();
+        let room = copy_of(&ours, &tmp.path().join("Room"));
+
+        // Their folders win, so ours has to move its scene into them.
+        let mut inbox = Inbox::new(1);
+        inbox.receive(vec![(2, theirs.export_snapshot().unwrap())]);
+        assert!(apply_updates(&ours, &mut inbox, &mut pushed));
+        ours.save().unwrap();
+        assert_eq!(ours.children(main(&theirs)), [scene]);
+
+        let sent = unsent(&ours, &pushed).unwrap().expect("the room lacks the move");
+        room.doc.import(&theirs.export_snapshot().unwrap()).unwrap();
+        room.doc.import(&sent).unwrap();
+        assert_eq!(room.doc.oplog_vv(), ours.doc.oplog_vv());
+        assert_eq!(room.doc.get_deep_value(), ours.doc.get_deep_value());
+    }
+
+    #[test]
+    fn only_a_project_that_should_sync_says_what_is_wrong() {
         let off = CloudSyncStatus::Off;
         let refused = CloudSyncStatus::Failed("no access (HTTP 403)".into());
-        assert_eq!(sync_off_reason(false, false, &off), None, "never signed in");
-        assert_eq!(sync_off_reason(false, true, &off), None, "not synced");
-        assert_eq!(sync_off_reason(true, false, &off), Some("Sync off: sign in again"));
+        assert_eq!(sync_problem(false, false, &off), None, "never signed in");
+        assert_eq!(sync_problem(false, true, &off), None, "not synced");
+        assert_eq!(sync_problem(true, false, &off), Some("Sync off: sign in again"));
         assert_eq!(
-            sync_off_reason(true, true, &refused),
+            sync_problem(true, true, &refused),
             Some("Sync off: no access to this project")
         );
         let offline = CloudSyncStatus::Offline("no network".into());
-        assert_eq!(sync_off_reason(true, true, &offline), None, "comes back by itself");
-        assert_eq!(sync_off_reason(true, true, &CloudSyncStatus::Connecting), None);
+        assert_eq!(sync_problem(true, true, &offline), None, "comes back by itself");
+        assert_eq!(sync_problem(true, true, &CloudSyncStatus::Connecting), None);
+        let live = |stuck| CloudSyncStatus::Live {
+            devices: 1,
+            pending: stuck,
+            read_only: false,
+            stuck,
+        };
+        assert_eq!(sync_problem(true, true, &live(false)), None);
+        assert_eq!(
+            sync_problem(true, true, &live(true)),
+            Some("Some changes from another computer can't be read")
+        );
     }
 }

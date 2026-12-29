@@ -58,14 +58,11 @@ pub enum RoomEvent {
     /// Updates from other devices, in sequence order: one batch for the
     /// replay after connecting, then one event per live update.
     Updates(Vec<(u64, Vec<u8>)>),
-    /// Replay finished. `reset` means the room had less than we claimed
-    /// (it was recreated): forget what was pushed and send a snapshot.
-    Synced {
-        head: u64,
-        log_count: u64,
-        log_bytes: u64,
-        reset: bool,
-    },
+    /// The room had less than we claimed (it was recreated): forget what was
+    /// pushed. All it has follows, as if we had never joined.
+    Reset,
+    /// Replay finished.
+    Synced { head: u64, log_count: u64, log_bytes: u64 },
     /// Our push was stored under this sequence number.
     Pushed(u64),
     /// The owner changed our role while we were connected.
@@ -305,7 +302,8 @@ struct Conn<'a> {
     opts: &'a RoomOptions,
     emit: &'a Emit,
     assets: &'a mut AssetCache,
-    /// Last sequence number delivered to the app or skipped as our own.
+    /// Last sequence number delivered to the app or skipped as our own. Stands
+    /// still during a replay: that reaches the app only at `synced`.
     since: u64,
     /// Sequence numbers the server acked for our pushes; their echoes are skipped.
     own: HashSet<u64>,
@@ -314,8 +312,8 @@ struct Conn<'a> {
     server_assets: HashMap<String, AssetEntry>,
     /// Replayed updates, delivered together at `synced`.
     batch: Vec<(u64, Vec<u8>)>,
-    /// (log_count, log_bytes, reset) from the welcome, for the Synced event.
-    welcome: Option<(u64, u64, bool)>,
+    /// (log_count, log_bytes) from the welcome, for the Synced event.
+    welcome: Option<(u64, u64)>,
     last_rx: Instant,
     ping_sent: Option<Instant>,
 }
@@ -331,6 +329,15 @@ impl Conn<'_> {
         Ok(())
     }
 
+    fn hello(&mut self) -> Result<()> {
+        self.send(&ClientMsg::Hello {
+            version: PROTOCOL_VERSION,
+            since: self.since,
+            name: Some(self.opts.project_name.clone()),
+            dictionary: self.opts.dictionary.clone(),
+        })
+    }
+
     fn writer(&self) -> bool {
         self.role != "reader"
     }
@@ -338,12 +345,7 @@ impl Conn<'_> {
     /// Returns `Ok(())` only when asked to stop; otherwise the reason the
     /// connection ended.
     fn run(&mut self, rx: &Receiver<Cmd>, stop: &AtomicBool) -> Result<()> {
-        self.send(&ClientMsg::Hello {
-            version: PROTOCOL_VERSION,
-            since: self.since,
-            name: Some(self.opts.project_name.clone()),
-            dictionary: self.opts.dictionary.clone(),
-        })?;
+        self.hello()?;
         loop {
             loop {
                 match rx.try_recv() {
@@ -424,6 +426,8 @@ impl Conn<'_> {
 
     fn handle_cmd(&mut self, cmd: Cmd) -> Result<()> {
         match cmd {
+            // Meant for the last connection; the app sends it again once synced.
+            Cmd::Push(_) | Cmd::Snapshot { .. } if !self.synced => {}
             Cmd::Push(bytes) => {
                 if bytes.len() <= MAX_INLINE {
                     self.ws.send(Message::Binary(bytes.into())).context("pushing")?;
@@ -475,9 +479,15 @@ impl Conn<'_> {
                     "room {}: welcome as {role}, head {head}, base {base}, replay from {from}, reset {reset}",
                     self.opts.project_id
                 );
+                if reset {
+                    // Nothing is replayed to someone who claims to be ahead.
+                    self.since = 0;
+                    self.emit(RoomEvent::Reset);
+                    return self.hello();
+                }
                 self.role = role.clone();
                 self.server_assets = assets.into_iter().map(|a| (a.path.clone(), a)).collect();
-                self.welcome = Some((log_count, log_bytes, reset));
+                self.welcome = Some((log_count, log_bytes));
                 self.emit(RoomEvent::Connected { role });
                 if !dictionary.is_empty() {
                     self.emit(RoomEvent::Dictionary(dictionary));
@@ -503,21 +513,25 @@ impl Conn<'_> {
                 return Err(last_err.unwrap().context(format!("fetching update {seq}")));
             }
             ServerMsg::Synced { head } => {
+                // The end of the empty replay that comes with a reset.
+                let Some((log_count, log_bytes)) = self.welcome.take() else {
+                    return Ok(());
+                };
                 self.synced = true;
                 let batch = std::mem::take(&mut self.batch);
                 if !batch.is_empty() {
                     self.emit(RoomEvent::Updates(batch));
                 }
                 self.since = head;
-                let (log_count, log_bytes, reset) = self.welcome.take().unwrap_or_default();
                 self.emit(RoomEvent::Synced {
                     head,
                     log_count,
                     log_bytes,
-                    reset,
                 });
                 self.reconcile_assets();
             }
+            // For a push of the last connection; the replay has it.
+            ServerMsg::Ack { .. } if !self.synced => {}
             ServerMsg::Ack { seq } => {
                 self.own.insert(seq);
                 self.emit(RoomEvent::Pushed(seq));
@@ -555,15 +569,13 @@ impl Conn<'_> {
     }
 
     fn deliver(&mut self, seq: u64, bytes: Vec<u8>) {
-        if self.own.remove(&seq) {
-            self.since = self.since.max(seq);
+        if !self.synced {
+            self.batch.push((seq, bytes));
             return;
         }
         self.since = self.since.max(seq);
-        if self.synced {
+        if !self.own.remove(&seq) {
             self.emit(RoomEvent::Updates(vec![(seq, bytes)]));
-        } else {
-            self.batch.push((seq, bytes));
         }
     }
 

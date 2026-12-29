@@ -434,6 +434,11 @@ impl EditorPanel {
         let Some(editor) = self.editor.clone() else {
             return;
         };
+        if let Err(e) = self.project.project.version_doc(v) {
+            tracing::error!("version {}: {e:#}", v.id);
+            self.notify_user(unreadable_version(v), cx);
+            return;
+        }
         if let Err(e) = keep_current_text(&self.project.project, v) {
             tracing::error!("save before restoring: {e:#}");
             self.notify_user("Nothing was restored: your current text could not be saved first", cx);
@@ -1230,6 +1235,13 @@ impl Render for EditorPanel {
                 .into_any_element(),
         }
     }
+}
+
+pub fn unreadable_version(v: &Version) -> String {
+    format!(
+        "“{}” can't be opened: the edit history it needs is no longer in this project. Your current text is unchanged",
+        v.label
+    )
 }
 
 /// Save the text `v` is about to replace as a version, unless it already

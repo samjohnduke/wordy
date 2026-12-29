@@ -408,11 +408,16 @@ export class Project {
   }
 
   trashNode(id: NodeId) {
-    this.tree.move(id, this.trash(this.mustGet(id).space));
+    const node = this.mustGet(id);
+    // The desktop app would restore to the place of an earlier trashing.
+    node.unset("trashed_from");
+    this.tree.move(id, this.trash(node.space));
     this.commit();
   }
   restoreNode(id: NodeId) {
-    this.tree.move(id, this.root(this.mustGet(id).space));
+    const node = this.mustGet(id);
+    node.unset("trashed_from");
+    this.tree.move(id, this.root(node.space));
     this.commit();
   }
   deleteNode(id: NodeId) {
@@ -568,7 +573,16 @@ export class Project {
   /** Throws when the history the version points at has been pruned. */
   versionBody(version: Version): { text: string; delta: BodyDelta } {
     const { body } = this.mustGet(version.node);
-    const past = this.doc.forkAt(decodeFrontiers(version.frontiers));
+    // Not `forkAt`: it refuses every version once the history is trimmed.
+    const past = this.doc.fork();
+    try {
+      past.checkout(decodeFrontiers(version.frontiers));
+    } catch (cause) {
+      throw new Error(
+        `“${version.label}” can't be opened: the edit history it needs is no longer in this project.`,
+        { cause },
+      );
+    }
     const text = body && asText(past.getContainerById(body.id));
     return { text: text?.toString() ?? "", delta: text?.toDelta() ?? [] };
   }

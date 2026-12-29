@@ -507,6 +507,7 @@ impl SettingsPanel {
             .child(
                 Checkbox::new("export-scene-titles")
                     .checked(scene_titles)
+                    .disabled(self.project.read_only())
                     .label("Show scene titles (otherwise scenes are separated by #)")
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         if let Err(e) = this
@@ -811,10 +812,16 @@ impl SettingsPanel {
                             false,
                         ),
                         CloudSyncStatus::Connecting => ("Connecting to the server…".to_string(), false),
+                        CloudSyncStatus::Live { stuck: true, .. } => (
+                            "Some changes from another computer can't be read. Your text here is safe and still goes up. Open this project in the newest Wordy on your other computers and let each one sync. If this message stays, close the project, move its folder out of your projects folder, and choose “Get a copy” above. Keep the old folder until you have checked the copy."
+                                .to_string(),
+                            true,
+                        ),
                         CloudSyncStatus::Live {
                             devices,
                             pending,
                             read_only,
+                            ..
                         } => (
                             format!(
                                 "Live{}: {} {} here{}.",
