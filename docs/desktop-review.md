@@ -23,21 +23,21 @@ when its fix is committed. If an item turns out to be wrong, say so here instead
   page, so typing should land in the scene (`panels/editor.rs:1109`). *Code, not tried*
 - [x] **1.4** Reopened scenes start at the first character (`editor.rs:286`, `layout.rs:13`).
   Remember the cursor and scroll position per scene. *Code*
-- [ ] **1.5** A project that will not open makes Wordy quit (`app.rs:298`). Show a window with Try
+- [x] **1.5** A project that will not open makes Wordy quit (`app.rs:298`). Show a window with Try
   again, Open another project and Show in Finder. *Code*
-- [ ] **1.6** Synced edits that cannot be applied leave the queue and can be marked as received
+- [x] **1.6** Synced edits that cannot be applied leave the queue and can be marked as received
   (`sync.rs:88, 753`). A failed save after a sync is reported as saved. *Code*
-- [ ] **1.7** Nothing stops one project being open in two copies of Wordy, where the last save
+- [x] **1.7** Nothing stops one project being open in two copies of Wordy, where the last save
   probably wins. *Guard missing: code. Loss: not tested*
 - [x] **1.8** Delete permanently, delete version, unlink and remove machine act on one click.
   Confirm each. Move to Trash stays as it is. *Code*
 - [x] **1.9** Restoring a version does not save the current text first. View can leave the version
   hidden behind the Sheet tab. *Reviewer; View: code*
-- [ ] **1.10** Trashing a chapter leaves its open scenes editable (*reviewer*). Restore puts items at
+- [x] **1.10** Trashing a chapter leaves its open scenes editable (*reviewer*). Restore puts items at
   the end of the space, not where they were (*code*).
-- [ ] **1.11** Someone with view-only access to a shared project can type edits that never sync.
+- [x] **1.11** Someone with view-only access to a shared project can type edits that never sync.
   Make the page read-only and say why. *Code*
-- [ ] **1.12** Being signed out or losing access only makes the sync word disappear. *Reviewer*
+- [x] **1.12** Being signed out or losing access only makes the sync word disappear. *Reviewer*
 
 ## Stage 2: the first five minutes
 
