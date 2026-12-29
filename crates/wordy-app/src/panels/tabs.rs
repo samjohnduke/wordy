@@ -7,19 +7,30 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::base::dock::{
-    AnyDrag, DockArea, DockPlacement, DragPanel, DropIndicator, NodeId, PaneNode, PaneRef, TabGroupContext,
+    AnyDrag, DockArea, DockPlacement, DragPanel, DropIndicator, NodeId, PaneNode, PaneRef, PanelId, TabGroupContext,
     TabGroupRenderer,
 };
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::dock::PanelHandle;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{h_flex, ActiveTheme as _, IconName, Sizable as _};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{h_flex, ActiveTheme as _, ElementExt as _, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::empty::{EmptyCenter, EmptyCenterEvent};
 
 const DRAG_PREVIEW_SIZE: Size<Pixels> = size(px(96.), px(30.));
+const MAX_TAB_WIDTH: Pixels = px(180.);
+
+/// Where the active tab sits in its bar, before scrolling.
+#[derive(Clone, Copy, PartialEq)]
+struct TabPlace {
+    panel: PanelId,
+    left: Pixels,
+    width: Pixels,
+    bar_width: Pixels,
+}
 
 /// One tab group's bar, built per group so the scroll position is its own.
 pub struct WordyTabs {
@@ -27,7 +38,7 @@ pub struct WordyTabs {
     area: WeakEntity<DockArea>,
     empty: Entity<EmptyCenter>,
     scroll_handle: ScrollHandle,
-    last_active_ix: Cell<Option<usize>>,
+    last_place: Rc<Cell<Option<TabPlace>>>,
 }
 
 impl WordyTabs {
@@ -37,7 +48,7 @@ impl WordyTabs {
             area,
             empty,
             scroll_handle: ScrollHandle::default(),
-            last_active_ix: Cell::new(None),
+            last_place: Rc::default(),
         }
     }
 
@@ -192,12 +203,7 @@ impl TabGroupRenderer for WordyTabs {
             .and_then(|d| visible.iter().position(|ix| *ix == d))
             .filter(|_| !collapsed && !covered);
 
-        // Bring a newly displayed tab into view.
-        if self.last_active_ix.replace(Some(active_ix)) != Some(active_ix) {
-            if let Some(visible_ix) = visible.iter().position(|ix| *ix == active_ix) {
-                self.scroll_handle.scroll_to_item(visible_ix);
-            }
-        }
+        let active = displayed.zip(visible.iter().position(|ix| *ix == active_ix));
 
         let theme = cx.theme().clone();
         let tabs: Vec<Tab> = visible
@@ -214,7 +220,11 @@ impl TabGroupRenderer for WordyTabs {
                     .then(|| group.drag_panel(ix, cx))
                     .flatten();
                 Tab::new()
-                    .child(title.clone())
+                    .label(title.clone())
+                    .tooltip({
+                        let title = title.clone();
+                        move |window, cx| Tooltip::new(title.clone()).build(window, cx)
+                    })
                     .when(closable, |this| {
                         this.suffix(
                             Button::new(("close-tab", ix))
@@ -293,7 +303,8 @@ impl TabGroupRenderer for WordyTabs {
             .and_then(|handle| handle.title_suffix(window, cx));
         let has_suffix = !collapsed && (title_suffix.is_some() || right_button.is_some());
 
-        TabBar::new("tab-bar")
+        let bar = TabBar::new("tab-bar")
+            .max_width(MAX_TAB_WIDTH)
             .track_scroll(&self.scroll_handle)
             .when_some(selected, |this, ix| this.selected_index(ix))
             .when_some(left_button, |this, button| {
@@ -354,6 +365,29 @@ impl TabGroupRenderer for WordyTabs {
                         .children(title_suffix)
                         .children(right_button),
                 )
+            });
+
+        // Checked after layout: opening a page can also open a side panel, which narrows the bar.
+        let (scroll, last_place) = (self.scroll_handle.clone(), self.last_place.clone());
+        div()
+            .relative()
+            .w_full()
+            .flex_shrink_0()
+            .child(bar)
+            .on_prepaint(move |_, window, _| {
+                let Some((panel, ix)) = active else { return };
+                let Some(tab) = scroll.bounds_for_item(ix) else { return };
+                let bar = scroll.bounds();
+                let place = TabPlace {
+                    panel,
+                    left: tab.left() - bar.left(),
+                    width: tab.size.width,
+                    bar_width: bar.size.width,
+                };
+                if last_place.replace(Some(place)) != Some(place) {
+                    scroll.scroll_to_item(ix);
+                    window.request_animation_frame();
+                }
             })
             .into_any_element()
     }
