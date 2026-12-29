@@ -970,6 +970,7 @@ impl Workspace {
         }
         let sub = cx.subscribe_in(&settings, window, |this, _, ev: &SettingsEvent, window, cx| match ev {
             SettingsEvent::Changed => this.on_edited(cx),
+            SettingsEvent::ToggleSpellcheck => this.toggle_spellcheck(&ToggleSpellcheck, window, cx),
             SettingsEvent::Activated => {
                 this.bring_to_front(None);
                 this.front = Fixed::Settings;
@@ -1367,6 +1368,7 @@ impl Workspace {
         for panel in self.editors.values() {
             panel.update(cx, |p, cx| p.set_spellcheck(on, cx));
         }
+        self.refresh_fixed_tabs(cx);
         self.on_edited(cx);
         cx.notify();
     }
@@ -2408,43 +2410,29 @@ impl Workspace {
             ))
     }
 
-    fn status_right(&self, cx: &App) -> String {
-        let mut parts = Vec::new();
-        if let Some(panel) = self.active.and_then(|id| self.editors.get(&id)) {
-            let n = panel.read(cx).word_count(cx);
-            parts.push(format!("{n} words"));
-        }
-        let manuscript: usize = self
-            .project
-            .project
-            .manuscript_scenes()
-            .into_iter()
-            .filter_map(|id| self.project.project.node(id).ok())
-            .filter(|n| n.include_in_compile())
-            .map(|n| n.word_count())
-            .sum();
-        parts.push(format!("manuscript {manuscript}"));
-        let day = today();
+    fn status_words(&self, cx: &App) -> String {
+        let page = self
+            .active
+            .and_then(|id| self.editors.get(&id))
+            .map(|panel| words_label(panel.read(cx).word_count(cx)));
         let p = &self.project.project;
+        let manuscript = p.manuscript_word_count();
         // Live today count: the saved session plus whatever is unsaved.
-        let start = p
-            .session(day)
-            .map(|s| s.words_start)
-            .unwrap_or(p.manuscript_word_count());
-        let today_words = manuscript as i64 - start;
-        parts.push(format!("today {today_words:+}"));
-        let streak = p.streak(day);
-        if streak > 0 || today_words > 0 {
-            let streak = streak.max(if today_words > 0 { 1 } else { 0 });
-            parts.push(format!("streak {streak}"));
-        }
-        if self.typewriter {
-            parts.push("typewriter".to_string());
-        }
-        if let Some(cloud) = self.sync.read(cx).cloud_sync_short() {
-            parts.push(cloud.to_string());
-        }
-        parts.join("  ·  ")
+        let start = p.session(today()).map_or(manuscript, |s| s.words_start);
+        let today = words_today_label(manuscript - start);
+        page.into_iter().chain([today]).collect::<Vec<_>>().join("  ·  ")
+    }
+}
+
+fn words_label(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "word" } else { "words" })
+}
+
+fn words_today_label(n: i64) -> String {
+    match n {
+        0 => "0 words today".to_string(),
+        1 | -1 => format!("{n:+} word today"),
+        _ => format!("{n:+} words today"),
     }
 }
 
@@ -2461,9 +2449,9 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self.project.project.name();
-        let dir = self.project.dir().map(|d| d.display().to_string()).unwrap_or_default();
-        let spell_on = self.project.project.spellcheck();
-        let save_state = if self.dirty {
+        let save_state = if self.project.read_only() {
+            "view only".to_string()
+        } else if self.dirty {
             "unsaved".to_string()
         } else {
             match &self.last_saved {
@@ -2471,7 +2459,8 @@ impl Render for Workspace {
                 None => String::new(),
             }
         };
-        let right = self.status_right(cx);
+        let words = self.status_words(cx);
+        let cloud = self.sync.read(cx).cloud_sync_short();
         let recovered = self
             .project
             .project
@@ -2571,29 +2560,24 @@ impl Render for Workspace {
             .when(!focus_mode, |d| {
                 d.child(
                     // One flex row rather than StatusBar's left/right regions so
-                    // the project path is the only thing that ever gets truncated.
+                    // the messages are the only thing that ever gets truncated.
                     StatusBar::new().child(
                         h_flex()
                             .w_full()
                             .gap_3()
                             .text_xs()
+                            .child(div().flex_shrink_0().whitespace_nowrap().child(words))
                             .child(
-                                div()
+                                h_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(dir),
+                                    .gap_3()
+                                    .justify_end()
+                                    .children(
+                                        recovered.map(|r| div().truncate().text_color(cx.theme().danger).child(r)),
+                                    )
+                                    .children(notice.map(|n| div().truncate().text_color(cx.theme().primary).child(n))),
                             )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(save_state),
-                            )
-                            .children(recovered.map(|r| div().flex_shrink_0().text_color(cx.theme().danger).child(r)))
-                            .children(notice.map(|n| div().flex_shrink_0().text_color(cx.theme().primary).child(n)))
                             .children(update.map(|version| {
                                 div()
                                     .id("status-update")
@@ -2616,19 +2600,17 @@ impl Render for Workspace {
                                         this.show_settings(Some(Section::Account), window, cx)
                                     }))
                             }))
-                            .child(
-                                div()
-                                    .id("status-spell")
-                                    .flex_shrink_0()
-                                    .cursor_pointer()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .hover(|s| s.text_color(cx.theme().foreground))
-                                    .child(if spell_on { "spelling en-US" } else { "spelling off" })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_spellcheck(&ToggleSpellcheck, window, cx)
-                                    })),
-                            )
-                            .child(div().flex_shrink_0().whitespace_nowrap().child(right)),
+                            .children(
+                                [cloud.map(String::from), Some(save_state)]
+                                    .into_iter()
+                                    .flatten()
+                                    .map(|state| {
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(state)
+                                    }),
+                            ),
                     ),
                 )
             })
@@ -2691,7 +2673,21 @@ mod tests {
     use anyhow::Context as _;
     use std::io::{Error, ErrorKind};
 
-    use super::{best_name, last_page, rename_offer, step, NodeKind, Project, RenameAnswer, SaveProblem, Space};
+    use super::{
+        best_name, last_page, rename_offer, step, words_label, words_today_label, NodeKind, Project, RenameAnswer,
+        SaveProblem, Space,
+    };
+
+    #[test]
+    fn word_counts_agree_with_their_number() {
+        assert_eq!(words_label(0), "0 words");
+        assert_eq!(words_label(1), "1 word");
+        assert_eq!(words_label(2), "2 words");
+        assert_eq!(words_today_label(0), "0 words today");
+        assert_eq!(words_today_label(1), "+1 word today");
+        assert_eq!(words_today_label(-1), "-1 word today");
+        assert_eq!(words_today_label(250), "+250 words today");
+    }
 
     #[test]
     fn a_space_remembers_its_own_last_page() {

@@ -57,6 +57,7 @@ fn font_names(cx: &App) -> Vec<SharedString> {
 pub enum SettingsEvent {
     /// A project setting changed; persist.
     Changed,
+    ToggleSpellcheck,
     /// The tab became the displayed one.
     Activated,
     /// The tab was closed.
@@ -1037,6 +1038,13 @@ impl SettingsPanel {
                         })
                     })),
             );
+        let spelling_box = section("Spelling", cx).child(
+            Checkbox::new("spellcheck")
+                .checked(self.project.project.spellcheck())
+                .disabled(self.project.read_only())
+                .label("Check spelling while typing in this project, in English (US)")
+                .on_click(cx.listener(|_, _: &bool, _, cx| cx.emit(SettingsEvent::ToggleSpellcheck))),
+        );
         let reset = h_flex().child(
             Button::new("text-reset")
                 .outline()
@@ -1052,6 +1060,7 @@ impl SettingsPanel {
             .child(type_box)
             .child(para_box)
             .child(reset)
+            .child(spelling_box)
             .into_any_element()
     }
 
