@@ -191,10 +191,6 @@ impl EditorPanel {
         cx.notify();
     }
 
-    pub fn editor_focus(&self, cx: &App) -> Option<FocusHandle> {
-        self.editor.as_ref().map(|e| e.read(cx).focus.clone())
-    }
-
     /// Re-run the spellchecker (the custom dictionary changed).
     pub fn rescan_spelling(&mut self, cx: &mut Context<Self>) {
         if let Some(editor) = &self.editor {

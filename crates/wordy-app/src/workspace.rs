@@ -26,6 +26,7 @@ use crate::app::{
     SharedProject, ShowHome, ShowSettings, SpaceManuscript, SpaceNotes, SpaceWorld, ToggleFocusMode, ToggleReference,
     ToggleSpellcheck, ToggleTheme, ToggleTypewriter, QUICK_OPEN_CONTEXT,
 };
+use crate::keys::{shortcut, with_shortcut};
 use crate::layout::{Layout, ScenePosition};
 use crate::lock;
 use crate::panels::editor::{EditorPanel, EditorPanelEvent};
@@ -169,40 +170,6 @@ fn palette_actions(has_editor: bool) -> Vec<(&'static str, &'static str, Box<dyn
         ]);
     }
     v
-}
-
-/// A keystroke the way the Home tab's shortcut list writes it.
-fn pretty_keystroke(k: &Keystroke) -> String {
-    let mac = cfg!(target_os = "macos");
-    let m = &k.modifiers;
-    let mut parts: Vec<String> = Vec::new();
-    if m.control {
-        parts.push(if mac { "⌃" } else { "Ctrl" }.into());
-    }
-    if m.alt {
-        parts.push(if mac { "⌥" } else { "Alt" }.into());
-    }
-    if m.shift {
-        parts.push(if mac { "⇧" } else { "Shift" }.into());
-    }
-    if m.platform {
-        parts.push(if mac { "⌘" } else { "Super" }.into());
-    }
-    parts.push(match k.key.as_str() {
-        "enter" => "Enter".into(),
-        "escape" => "Esc".into(),
-        "tab" => "Tab".into(),
-        "space" => "Space".into(),
-        "backspace" => "⌫".into(),
-        "delete" => "Del".into(),
-        "up" => "↑".into(),
-        "down" => "↓".into(),
-        "left" => "←".into(),
-        "right" => "→".into(),
-        key if key.chars().count() == 1 => key.to_uppercase(),
-        key => key.to_string(),
-    });
-    parts.join(if mac { "" } else { "+" })
 }
 
 /// A centre tab: one of the fixed pages, or a document.
@@ -1726,7 +1693,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn render_quick_open(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_quick_open(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let q = self.quick_open.as_ref()?;
         let hits = self.quick_open_hits(cx);
         let selected = q.selected.min(hits.len().saturating_sub(1));
@@ -1734,12 +1701,6 @@ impl Workspace {
             let t = cx.theme();
             (t.accent, t.secondary, t.muted_foreground, t.border, t.popover)
         };
-        // Keybinding hints are resolved where the command would run.
-        let focus = self
-            .active
-            .and_then(|id| self.editors.get(&id))
-            .and_then(|p| p.read(cx).editor_focus(cx))
-            .unwrap_or_else(|| self.focus.clone());
         let empty = hits.is_empty();
         let rows: Vec<AnyElement> = hits
             .into_iter()
@@ -1750,16 +1711,7 @@ impl Workspace {
                         (title.clone(), format!("{} · {}", space.label(), kind))
                     }
                     QuickOpenHit::Action { group, label, action } => {
-                        let keys = window
-                            .highest_precedence_binding_for_action_in(action.as_ref(), &focus)
-                            .map(|b| {
-                                b.keystrokes()
-                                    .iter()
-                                    .map(|k| pretty_keystroke(k.inner()))
-                                    .collect::<Vec<_>>()
-                                    .join(" ")
-                            })
-                            .unwrap_or_default();
+                        let keys = shortcut(action.as_ref(), cx);
                         (format!("› {label}"), format!("{group}  {keys}").trim_end().to_string())
                     }
                     QuickOpenHit::Project(known) => (format!("› Switch to {}", known.name), "Project".to_string()),
@@ -2301,12 +2253,22 @@ impl Workspace {
         let spaces = [
             (
                 "rail-manuscript",
-                "Manuscript (Ctrl-1)",
+                with_shortcut("Manuscript", &SpaceManuscript, cx),
                 IconName::BookOpen,
                 Space::Manuscript,
             ),
-            ("rail-world", "World (Ctrl-2)", IconName::Globe, Space::World),
-            ("rail-notes", "Notes (Ctrl-3)", IconName::FileText, Space::Notes),
+            (
+                "rail-world",
+                with_shortcut("World", &SpaceWorld, cx),
+                IconName::Globe,
+                Space::World,
+            ),
+            (
+                "rail-notes",
+                with_shortcut("Notes", &SpaceNotes, cx),
+                IconName::FileText,
+                Space::Notes,
+            ),
         ];
         let current = self.current_tab();
         let home_active = current == Some(Tab::Home);
@@ -2327,7 +2289,7 @@ impl Workspace {
                 Button::new("rail-home")
                     .ghost()
                     .icon(IconName::LayoutDashboard)
-                    .tooltip("Home: today, goals, reports (Ctrl-0)")
+                    .tooltip(with_shortcut("Home: today, goals, reports", &ShowHome, cx))
                     .toggled(home_active)
                     .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx))),
                 cx,
@@ -2352,7 +2314,11 @@ impl Workspace {
                 Button::new("rail-settings")
                     .ghost()
                     .icon(IconName::Settings)
-                    .tooltip("Settings: account, export, appearance (Ctrl-,)")
+                    .tooltip(with_shortcut(
+                        "Settings: account, export, appearance",
+                        &ShowSettings,
+                        cx,
+                    ))
                     .toggled(settings_active)
                     .on_click(cx.listener(|this, _, window, cx| this.show_settings(None, window, cx))),
                 cx,
@@ -2362,11 +2328,15 @@ impl Workspace {
                 Button::new("rail-theme")
                     .ghost()
                     .icon(if dark { IconName::Sun } else { IconName::Moon })
-                    .tooltip(if dark {
-                        "Switch to light theme (Ctrl-Shift-T)"
-                    } else {
-                        "Switch to dark theme (Ctrl-Shift-T)"
-                    })
+                    .tooltip(with_shortcut(
+                        if dark {
+                            "Switch to light theme"
+                        } else {
+                            "Switch to dark theme"
+                        },
+                        &app::ToggleTheme,
+                        cx,
+                    ))
                     .on_click(|_, window, cx| app::toggle_theme(window, cx)),
                 cx,
             ))
@@ -2423,7 +2393,7 @@ impl Focusable for Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self.project.project.name();
         let dir = self.project.dir().map(|d| d.display().to_string()).unwrap_or_default();
         let spell_on = self.project.project.spellcheck();
@@ -2523,7 +2493,7 @@ impl Render for Workspace {
                             .min_w_0()
                             .h_full()
                             .child(self.dock.clone())
-                            .children(self.render_quick_open(window, cx)),
+                            .children(self.render_quick_open(cx)),
                     ),
             )
             .when(!focus_mode, |d| {

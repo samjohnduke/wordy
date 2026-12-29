@@ -18,7 +18,8 @@ use wordy_doc::storage;
 use wordy_export::{CompileOptions, Format};
 
 use super::{human_size, section, setting_bool, setting_str};
-use crate::app::{CloseTab, SharedProject};
+use crate::app::{self, CloseTab, SharedProject};
+use crate::keys;
 use crate::prefs::{self, Appearance, ParagraphStyle, Prefs, Scrollbars, TextPrefs, ThemeFamily, UserThemes};
 use crate::projects;
 use crate::sync::{CloudStatus, CloudSyncStatus, SyncManager};
@@ -990,9 +991,10 @@ impl SettingsPanel {
                 this.child(div().text_xs().text_color(muted).child(status))
             });
         let theme_box = section("Light or dark", cx)
-            .child(div().text_xs().text_color(muted).child(
-                "Follow the system's light or dark setting, or pin one. The sun / moon button on the rail and Ctrl-Shift-T flip between light and dark, and pin the result here.",
-            ))
+            .child(div().text_xs().text_color(muted).child(format!(
+                "Follow the system's light or dark setting, or pin one. The sun / moon button on the rail and {} flip between light and dark, and pin the result here.",
+                keys::shortcut(&app::ToggleTheme, cx)
+            )))
             .child(h_flex().gap_2().flex_wrap().children(Appearance::ALL.into_iter().map(|a| {
                 let id: &'static str = match a {
                     Appearance::System => "theme-system",
@@ -1442,74 +1444,90 @@ impl SettingsPanel {
 
     fn render_shortcuts(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let (m, alt, shift) = if cfg!(target_os = "macos") {
-            ("⌘", "⌥", "⇧")
-        } else {
-            ("Ctrl", "Alt", "Shift")
-        };
-        let j = |parts: &[&str]| parts.join(if cfg!(target_os = "macos") { "" } else { "+" });
+        let k = |actions: &[&dyn Action]| keys::shortcuts(actions, cx);
         let groups: Vec<(&str, Vec<(String, &str)>)> = vec![
             (
                 "Navigation",
                 vec![
                     (
-                        j(&[m, "P"]),
+                        k(&[&app::QuickOpen]),
                         "Palette: jump to any scene, entity, or note; type > for commands",
                     ),
                     (
-                        j(&[m, "E"]),
+                        k(&[&app::FocusSidebar]),
                         "Focus the sidebar (arrows move, Enter opens, F2 renames, Delete trashes, Esc returns)",
                     ),
-                    (j(&[m, "1"]) + " / 2 / 3", "Manuscript, World, Notes"),
-                    (j(&[m, alt, "↓"]) + " / ↑", "Next / previous document in this space"),
                     (
-                        j(&["Ctrl", "Tab"]) + " / " + &j(&["Ctrl", shift, "Tab"]),
-                        "Next / previous tab",
+                        k(&[&app::SpaceManuscript, &app::SpaceWorld, &app::SpaceNotes]),
+                        "Manuscript, World, Notes",
                     ),
-                    (j(&[m, "W"]), "Close tab"),
-                    (j(&[m, "0"]), "Home tab"),
-                    (j(&[m, ","]), "Settings"),
-                    (j(&[m, shift, "F"]), "Search the project"),
-                    (j(&[m, shift, "R"]), "Show / hide the reference pane"),
+                    (
+                        k(&[&app::NextDocument, &app::PrevDocument]),
+                        "Next / previous document in this space",
+                    ),
+                    (k(&[&app::NextTab, &app::PrevTab]), "Next / previous tab"),
+                    (k(&[&app::CloseTab]), "Close tab"),
+                    (k(&[&app::ShowHome]), "Home tab"),
+                    (k(&[&app::ShowSettings]), "Settings"),
+                    (k(&[&app::SearchProject]), "Search the project"),
+                    (k(&[&app::ToggleReference]), "Show / hide the reference pane"),
                 ],
             ),
             (
                 "Writing",
                 vec![
                     (
-                        j(&[m, shift, "D"]),
+                        k(&[&app::ToggleFocusMode]),
                         "Focus mode: just the page, other paragraphs dimmed",
                     ),
                     (
-                        j(&[m, shift, "Y"]),
+                        k(&[&app::ToggleTypewriter]),
                         "Typewriter scrolling: the caret line stays centred",
                     ),
-                    (j(&[m, "N"]), "New scene / entity / note next to the selection"),
-                    (j(&[m, "S"]), "Save now and write a backup to snapshots/"),
+                    (k(&[&app::NewItem]), "New scene / entity / note next to the selection"),
+                    (k(&[&app::Save]), "Save now and write a backup to snapshots/"),
                     (
-                        j(&[m, "F"]) + " / " + &j(&[m, "H"]),
+                        k(&[&app::Find, &app::Replace]),
                         "Find / find and replace in this document",
                     ),
-                    (j(&[m, "G"]) + " / " + &j(&[m, shift, "G"]), "Next / previous match"),
+                    (k(&[&app::FindNext, &app::FindPrev]), "Next / previous match"),
                 ],
             ),
             (
                 "Formatting",
                 vec![
-                    (j(&[m, "B"]) + " / I / U", "Bold / italic / underline"),
-                    (j(&[m, shift, "X"]), "Strikethrough"),
-                    (j(&[m, shift, "K"]), "Small caps"),
                     (
-                        j(&[m, shift, "H"]),
+                        k(&[
+                            &wordy_editor::ToggleBold,
+                            &wordy_editor::ToggleItalic,
+                            &wordy_editor::ToggleUnderline,
+                        ]),
+                        "Bold / italic / underline",
+                    ),
+                    (k(&[&wordy_editor::ToggleStrike]), "Strikethrough"),
+                    (k(&[&wordy_editor::ToggleSmallCaps]), "Small caps"),
+                    (
+                        k(&[&wordy_editor::ToggleHighlight]),
                         "Highlight: cycles yellow, green, blue, pink, grey, off",
                     ),
-                    (j(&[m, "\\"]), "Clear formatting"),
-                    (j(&[m, alt, "0"]) + " / 1 / 2 / 3", "Paragraph / heading 1 / 2 / 3"),
-                    (j(&[m, shift, "Q"]), "Quote"),
-                    (j(&[m, shift, "Enter"]), "Scene break"),
-                    (j(&[m, "K"]) + " / " + &j(&[m, shift, "L"]), "Insert link / remove link"),
+                    (k(&[&wordy_editor::ClearFormatting]), "Clear formatting"),
                     (
-                        j(&[m, shift, "M"]) + " / " + &j(&[m, shift, "E"]),
+                        k(&[
+                            &wordy_editor::SetParagraph,
+                            &wordy_editor::SetHeading1,
+                            &wordy_editor::SetHeading2,
+                            &wordy_editor::SetHeading3,
+                        ]),
+                        "Paragraph / heading 1 / 2 / 3",
+                    ),
+                    (k(&[&wordy_editor::SetQuote]), "Quote"),
+                    (k(&[&wordy_editor::InsertSceneBreak]), "Scene break"),
+                    (
+                        k(&[&wordy_editor::InsertLink, &wordy_editor::RemoveLink]),
+                        "Insert link / remove link",
+                    ),
+                    (
+                        k(&[&wordy_editor::AddComment, &wordy_editor::EditCommentAtCaret]),
                         "Add comment / edit comment at caret",
                     ),
                     ("@".to_string(), "Mention an entity (type to filter, Enter to insert)"),

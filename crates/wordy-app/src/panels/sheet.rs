@@ -21,6 +21,7 @@ use wordy_doc::{storage, NodeKind, TreeID};
 use wordy_index::LinkKind;
 
 use crate::app::SharedProject;
+use crate::keys::shortcut;
 
 #[derive(Clone)]
 pub enum SheetEvent {
@@ -635,12 +636,10 @@ impl EntitySheet {
                 }),
         );
         if backlinks.is_empty() {
-            section = section.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Not mentioned anywhere yet. Type this entity's name in a scene, or link it with ⌘K."),
-            );
+            section = section.child(div().text_sm().text_color(cx.theme().muted_foreground).child(format!(
+                "Not mentioned anywhere yet. Type this entity's name in a scene, or link it with {}.",
+                shortcut(&wordy_editor::InsertLink, cx)
+            )));
         }
         for (ix, b) in backlinks.iter().enumerate() {
             let id = b.node;
