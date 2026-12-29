@@ -42,6 +42,31 @@ fn creation_anchor(project: &Project, selected: Option<TreeID>, space: Space) ->
     selected.filter(|id| project.is_descendant(*id, root)).unwrap_or(root)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Place {
+    Inside(TreeID),
+    After(TreeID),
+}
+
+/// Where a new `kind` made at `anchor` goes. Chapters sit side by side: one
+/// made from a chapter, or from a scene in it, follows that chapter.
+fn place(project: &Project, anchor: TreeID, kind: NodeKind) -> Place {
+    if kind == NodeKind::Chapter {
+        let mut at = Some(anchor);
+        while let Some(node) = at.and_then(|id| project.node(id).ok()) {
+            if node.kind() == NodeKind::Chapter {
+                return Place::After(node.id);
+            }
+            at = node.parent();
+        }
+    }
+    if project.node(anchor).map(|n| n.kind().is_container()).unwrap_or(true) {
+        Place::Inside(anchor)
+    } else {
+        Place::After(anchor)
+    }
+}
+
 /// What to say before `id` and everything inside it is deleted for good.
 fn delete_warning(project: &Project, id: TreeID) -> Option<(String, String)> {
     let title = project.node(id).ok()?.title();
@@ -601,20 +626,32 @@ impl SidebarPanel {
         self.create(anchor, leaf, window, cx);
     }
 
-    /// Create `kind` inside `anchor` if it is a container, else after it.
+    /// The header's button: a chapter goes by the selection, a folder at the
+    /// top level.
+    fn new_container(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (_, container) = self.kinds();
+        let project = &self.project.project;
+        let anchor = match container {
+            NodeKind::Chapter => creation_anchor(project, self.selected, self.space),
+            _ => project.root(self.space),
+        };
+        self.create(anchor, container, window, cx);
+    }
+
+    /// Create `kind` at `anchor` (see `place`) and start naming it.
     fn create(&mut self, anchor: TreeID, kind: NodeKind, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.read_only() {
             return;
         }
         let p = &self.project.project;
-        let is_container = p.node(anchor).map(|n| n.kind().is_container()).unwrap_or(true);
-        let result = if is_container {
-            if self.collapsed.remove(&anchor) {
-                cx.emit(SidebarEvent::LayoutChanged);
+        let result = match place(p, anchor, kind) {
+            Place::Inside(parent) => {
+                if self.collapsed.remove(&parent) {
+                    cx.emit(SidebarEvent::LayoutChanged);
+                }
+                p.create_node(parent, kind, kind.default_title())
             }
-            p.create_node(anchor, kind, kind.default_title())
-        } else {
-            p.create_node_after(anchor, kind, kind.default_title())
+            Place::After(sibling) => p.create_node_after(sibling, kind, kind.default_title()),
         };
         match result {
             Ok(id) => {
@@ -1219,9 +1256,7 @@ impl Render for SidebarPanel {
                                 .xsmall()
                                 .label("▣")
                                 .tooltip(format!("New {}", container.default_title().trim_start_matches("New ")))
-                                .on_click(
-                                    cx.listener(move |this, _, window, cx| this.create(root, container, window, cx)),
-                                ),
+                                .on_click(cx.listener(|this, _, window, cx| this.new_container(window, cx))),
                         ),
                 )
             });
@@ -1364,7 +1399,7 @@ impl Render for SidebarPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{after_naming, creation_anchor, delete_warning, AfterNaming, NodeKind, Project, Space};
+    use super::{after_naming, creation_anchor, delete_warning, place, AfterNaming, NodeKind, Place, Project, Space};
 
     #[test]
     fn only_a_new_item_opens_once_it_is_named() {
@@ -1394,6 +1429,27 @@ mod tests {
         p.delete_node(chapter).unwrap();
         assert_eq!(anchor(Some(chapter), Space::Manuscript), root);
         assert_eq!(anchor(Some(scene), Space::Manuscript), root);
+    }
+
+    #[test]
+    fn a_new_chapter_follows_the_chapter_it_was_made_from() {
+        let p = Project::new_in_memory("t").unwrap();
+        let root = p.root(Space::Manuscript);
+        let chapter = p.create_node(root, NodeKind::Chapter, "One").unwrap();
+        let scene = p.create_node(chapter, NodeKind::Scene, "Dawn").unwrap();
+        let loose = p.create_node(root, NodeKind::Scene, "Prologue").unwrap();
+        let act = p.create_node(root, NodeKind::Act, "Part One").unwrap();
+
+        assert_eq!(place(&p, chapter, NodeKind::Chapter), Place::After(chapter));
+        assert_eq!(place(&p, scene, NodeKind::Chapter), Place::After(chapter));
+        assert_eq!(place(&p, loose, NodeKind::Chapter), Place::After(loose));
+        assert_eq!(place(&p, act, NodeKind::Chapter), Place::Inside(act));
+        assert_eq!(place(&p, root, NodeKind::Chapter), Place::Inside(root));
+        assert_eq!(place(&p, chapter, NodeKind::Scene), Place::Inside(chapter));
+        assert_eq!(place(&p, scene, NodeKind::Scene), Place::After(scene));
+
+        let folder = p.create_node(p.root(Space::World), NodeKind::Folder, "People").unwrap();
+        assert_eq!(place(&p, folder, NodeKind::Folder), Place::Inside(folder));
     }
 
     #[test]
