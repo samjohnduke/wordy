@@ -405,6 +405,7 @@ impl Workspace {
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |this, cx| {
+                this.commit_pending_fields(true, window, cx);
                 let saved = this.save_with(true, cx);
                 if !saved {
                     this.ask_to_leave(Leave::Close, window, cx);
@@ -416,7 +417,7 @@ impl Workspace {
         // The `Quit` action saves before it gets here (`app::quit`). Shutdown
         // and the Dock's Quit only land here, too late to cancel.
         let quit_sub = cx.on_app_quit(|this, cx| {
-            this.save_with(true, cx);
+            this.save_on_the_way_out(cx);
             async {}
         });
 
@@ -1956,17 +1957,46 @@ impl Workspace {
 
     /// Save before the app restarts itself; `false` when that did not work.
     pub fn save_for_restart(&mut self, cx: &mut Context<Self>) -> bool {
-        let saved = self.save_with(true, cx);
+        let saved = self.save_on_the_way_out(cx);
         if !saved {
             self.notice = Some("Could not save, so Wordy did not restart".into());
         }
         saved
     }
 
+    /// Save for the last time, from outside the window's own events.
+    fn save_on_the_way_out(&mut self, cx: &mut Context<Self>) -> bool {
+        let handle = self.window_handle;
+        handle
+            .update(cx, |_, window, cx| self.commit_pending_fields(true, window, cx))
+            .ok();
+        self.save_with(true, cx)
+    }
+
+    /// Keep what is typed in a field that otherwise saves when it is left. Only
+    /// for saves the writer asked for: an autosave would end their typing.
+    fn commit_pending_fields(&self, leaving: bool, window: &mut Window, cx: &mut App) {
+        self.sidebar.update(cx, |s, cx| {
+            if leaving {
+                // An offer to update links would be a dialog in the way of the window closing.
+                s.finish_rename(false, cx);
+            } else {
+                s.commit_rename(window, cx);
+            }
+        });
+        for panel in self.editors.values() {
+            panel.update(cx, |p, cx| p.save_goal(window, cx));
+        }
+        if let Some(home) = &self.home {
+            home.update(cx, |h, cx| h.save_goals(window, cx));
+        }
+        self.reference.update(cx, |r, cx| r.flush(cx));
+    }
+
     /// Save this window's project before quitting. When that fails, ask, and
     /// return `false`: the answer picks the quit up again.
     pub fn save_for_quit(this: &Entity<Self>, skip: &[EntityId], cx: &mut App) -> bool {
-        if skip.contains(&this.entity_id()) || this.update(cx, |ws, cx| ws.save_with(true, cx)) {
+        if skip.contains(&this.entity_id()) || this.update(cx, |ws, cx| ws.save_on_the_way_out(cx)) {
             return true;
         }
         let leave = Leave::Quit { skip: skip.to_vec() };
@@ -1980,6 +2010,7 @@ impl Workspace {
     }
 
     fn leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_pending_fields(true, window, cx);
         if self.save_with(true, cx) {
             self.finish_leaving(leave, window, cx);
         } else {
@@ -2112,7 +2143,8 @@ impl Workspace {
     }
 
     /// Explicit save: everything on disk is current, mirror included.
-    fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
+    fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_pending_fields(false, window, cx);
         self.save_with(true, cx);
         self.backup_now();
     }
