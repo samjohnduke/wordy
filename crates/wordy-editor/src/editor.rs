@@ -17,7 +17,7 @@ use gpui_kit::*;
 use unicode_segmentation::UnicodeSegmentation;
 use wordy_doc::loro::cursor::{Cursor, Side};
 use wordy_doc::loro::{CommitOptions, ContainerTrait as _, LoroDoc, LoroText, LoroValue, UndoItemMeta, UndoManager};
-use wordy_doc::{Block, Comments, Highlight, Marks, Paragraphs, Run, BULK_ORIGIN, META_ORIGIN};
+use wordy_doc::{Block, Comments, Highlight, Marks, Paragraph, Paragraphs, Run, BULK_ORIGIN, META_ORIGIN};
 use wordy_doc::{EntityNames, Matcher, TreeID};
 
 use crate::element::{FrameLayout, ProseElement};
@@ -150,6 +150,14 @@ impl RichFragment {
         }
         self
     }
+}
+
+fn is_empty_quote(p: &Paragraph) -> bool {
+    p.block == Block::Quote && p.len_cp == 0
+}
+
+fn backspace_demotes(p: &Paragraph) -> bool {
+    is_empty_quote(p) || (p.block != Block::Paragraph && p.len_cp > 0)
 }
 
 /// One line short of the view, so a line stays on screen to read on from.
@@ -1140,7 +1148,8 @@ impl ProseEditor {
     }
 
     /// Split the current paragraph at the caret, carrying the block type the way
-    /// a writer expects: headings end, quotes continue, breaks move on.
+    /// a writer expects: headings end, quotes continue until an empty line,
+    /// breaks move on.
     pub fn new_paragraph(&mut self, cx: &mut Context<Self>) {
         if self.read_only {
             return;
@@ -1161,7 +1170,15 @@ impl ProseEditor {
             Some(p) => (p.block, pos.cp >= p.len_cp, p.newline_cp() + 1),
             None => (Block::Paragraph, true, cp + 1),
         };
+        let empty_quote = r.is_empty() && paras.get(pos.para).is_some_and(is_empty_quote);
         drop(paras);
+        if empty_quote {
+            self.set_block_at(cp, Block::Paragraph);
+            self.sel = Selection::caret(cp);
+            self.goal_x = None;
+            self.commit(cx);
+            return;
+        }
         self.insert_at(cp, "\n");
         let new_nl = cp;
         match block {
@@ -1197,17 +1214,17 @@ impl ProseEditor {
             return;
         }
         let cp = self.sel.head;
-        if cp == 0 {
-            return;
-        }
         let pos = self.paras.locate(cp);
         let cur = self.paras.get(pos.para).cloned();
         if pos.cp == 0 {
             let Some(cur) = cur else { return };
             // Backspace at the start of a styled paragraph first demotes it.
-            if cur.block != Block::Paragraph && cur.len_cp > 0 {
+            if backspace_demotes(&cur) {
                 self.set_block_at(cur.newline_cp(), Block::Paragraph);
                 self.commit(cx);
+                return;
+            }
+            if cp == 0 {
                 return;
             }
             let prev = self.paras.get(pos.para - 1).cloned();
@@ -2788,10 +2805,10 @@ impl Render for ProseEditor {
 
 #[cfg(test)]
 mod tests {
-    use super::{page_distance, restore_comments, FragmentPara, RichFragment};
+    use super::{backspace_demotes, is_empty_quote, page_distance, restore_comments, FragmentPara, RichFragment};
     use gpui_kit::px;
     use wordy_doc::loro::{LoroDoc, LoroText};
-    use wordy_doc::{Block, Marks, Paragraphs, Run};
+    use wordy_doc::{Block, Marks, Paragraph, Paragraphs, Run};
 
     fn body(text: &str) -> LoroText {
         let doc = LoroDoc::new();
@@ -2829,6 +2846,18 @@ mod tests {
                 para(vec![run("two", Some("c1")), run(" three", None)], false),
             ],
         }
+    }
+
+    #[test]
+    fn only_an_empty_quote_line_ends_the_quote() {
+        let t = body("said\n\n\n\nHead\n");
+        for (newline, block) in [(4, "quote"), (5, "quote"), (6, "break"), (12, "h1")] {
+            t.mark(newline..newline + 1, "block", block).unwrap();
+        }
+        let paras = Paragraphs::from_text(&t);
+        let of = |f: fn(&Paragraph) -> bool| paras.iter().map(f).collect::<Vec<_>>();
+        assert_eq!(of(is_empty_quote), [false, true, false, false, false]);
+        assert_eq!(of(backspace_demotes), [true, true, false, false, true]);
     }
 
     #[test]
