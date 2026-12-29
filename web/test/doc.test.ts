@@ -157,8 +157,6 @@ describe("dates", () => {
 });
 
 describe("text", () => {
-  const id = (n: number) => `${n}@1` as NodeId;
-
   test("words", () => {
     expect(countWords("Don’t — stop… 42 times.\n***\n")).toBe(4);
     expect(wordAt("the tide", 8)).toEqual({ from: 4, to: 8 });
@@ -173,21 +171,100 @@ describe("text", () => {
     expect(only("del").join("")).toBe("the green sea");
   });
 
-  test("names match whole words, longest first, in any case", () => {
-    const matcher = new Matcher([
-      { id: id(1), names: ["Mara"] },
-      { id: id(2), names: ["Mara Vell", "mara"] },
-    ]);
-    expect(matcher.scan("MARA VELL and Mara, not Marathon")).toEqual([
-      { from: 0, to: 9, candidates: [id(2)] },
-      { from: 14, to: 18, candidates: [id(1), id(2)] },
-    ]);
-    expect(matcher.scan("Mara", id(1))[0]!.candidates).toEqual([id(2)]);
-  });
-
   test("placeholders", () => {
     const text = "TK at dawn. [todo: name] [a real aside] STK";
     expect(scanPlaceholders(text).map((one) => one.marker)).toEqual(["TK", "[todo: name]"]);
     expect(snippet(`${"a".repeat(50)}TK\nnext`, 50, 52)).toBe(`…${"a".repeat(40)}TK`);
+  });
+});
+
+describe("names in the text", () => {
+  const id = (n: number) => `${n}@1` as NodeId;
+  const entity = (n: number, ...names: string[]) => ({ id: id(n), names });
+  const found = (matcher: Matcher, text: string) =>
+    matcher.scan(text).map(({ from, to }) => text.slice(from, to));
+
+  test("match whole words only", () => {
+    const matcher = new Matcher([entity(1, "Anna", "the captain"), entity(2, "Annabel")]);
+    expect(matcher.scan("Anna met Annabel, the captain. Hannah too.")).toEqual([
+      { from: 0, to: 4, candidates: [id(1)] },
+      { from: 9, to: 16, candidates: [id(2)] },
+      { from: 18, to: 29, candidates: [id(1)] },
+    ]);
+  });
+
+  test("need a capital when the name has one", () => {
+    const matcher = new Matcher([entity(1, "Will", "Grace")]);
+    const text = "Will said grace. She will go, WILL! Grace won't.";
+    expect(found(matcher, text)).toEqual(["Will", "WILL", "Grace"]);
+  });
+
+  test("match in any case when the name is lowercase", () => {
+    const matcher = new Matcher([entity(1, "the ledger")]);
+    const text = "The ledger. He shut the ledger. THE LEDGER";
+    expect(found(matcher, text)).toEqual(["The ledger", "the ledger", "THE LEDGER"]);
+  });
+
+  test("keep the capital of each word", () => {
+    const text =
+      "The Harbourmaster met the Harbourmaster, not the harbourmaster. THE HARBOURMASTER";
+    for (const name of ["the Harbourmaster", "The Harbourmaster"]) {
+      expect(found(new Matcher([entity(1, name)]), text)).toEqual([
+        "The Harbourmaster",
+        "the Harbourmaster",
+        "THE HARBOURMASTER",
+      ]);
+    }
+    const matcher = new Matcher([entity(1, "Will Turner")]);
+    expect(found(matcher, "will Turner, Will turner, Will Turner")).toEqual(["Will Turner"]);
+  });
+
+  test("may share a spelling with different capitals", () => {
+    const matcher = new Matcher([entity(1, "Hope"), entity(2, "hope")]);
+    expect(matcher.scan("hope and Hope").map((one) => one.candidates)).toEqual([
+      [id(2)],
+      [id(1), id(2)],
+    ]);
+    const both = new Matcher([entity(1, "Hope", "hope")]);
+    expect(both.scan("Hope")[0]!.candidates).toEqual([id(1)]);
+  });
+
+  test("follow the same rule with accents", () => {
+    const matcher = new Matcher([entity(1, "Élise"), entity(2, "élève")]);
+    expect(found(matcher, "Élise, élise, ÉLISE. Élève")).toEqual(["Élise", "ÉLISE", "Élève"]);
+    expect(found(matcher, "İİ Élise")).toEqual(["Élise"]);
+  });
+
+  test("a rejected long name does not hide a short one", () => {
+    const matcher = new Matcher([entity(1, "Will"), entity(2, "Will Power")]);
+    expect(found(matcher, "Will power. Will Powers. Will Power")).toEqual([
+      "Will",
+      "Will",
+      "Will Power",
+    ]);
+  });
+
+  test("can be shared, and an entity can be left out", () => {
+    const matcher = new Matcher([entity(1, "Sam"), entity(2, "Sam", "Samantha")]);
+    expect(matcher.scan("Sam and Samantha").map((one) => one.candidates)).toEqual([
+      [id(1), id(2)],
+      [id(2)],
+    ]);
+    expect(matcher.scan("Sam and Samantha", id(2))).toEqual([
+      { from: 0, to: 3, candidates: [id(1)] },
+    ]);
+  });
+
+  test("match before a possessive", () => {
+    const matcher = new Matcher([entity(1, "Sam")]);
+    const hits = matcher.scan("Sam's lamp. Sam\u2019s boat. Samson's.");
+    expect(hits.map(({ from, to }) => [from, to])).toEqual([
+      [0, 3],
+      [12, 15],
+    ]);
+  });
+
+  test("find nothing when there are none", () => {
+    expect(new Matcher([]).scan("anything")).toEqual([]);
   });
 });
