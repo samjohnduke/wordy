@@ -257,6 +257,14 @@ impl EntitySheet {
         self.changed(cx);
     }
 
+    /// Show the stored other names again after they changed outside the sheet.
+    fn reload_aliases(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Ok(node) = self.project.project.node(self.id) {
+            let names = node.aliases().join(", ");
+            self.aliases.update(cx, |s, cx| s.set_value(names, window, cx));
+        }
+    }
+
     fn commit_aliases(&mut self, value: &str, cx: &mut Context<Self>) {
         let Ok(node) = self.project.project.node(self.id) else {
             return;
@@ -914,6 +922,13 @@ impl SheetPanel {
             if *shown == id {
                 sheet.update(cx, |_, cx| cx.notify());
             }
+        }
+    }
+
+    /// The other names of `id` changed outside its sheet.
+    pub fn names_changed(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, sheet)) = self.shown.as_ref().filter(|(shown, _)| *shown == id) {
+            sheet.update(cx, |s, cx| s.reload_aliases(window, cx));
         }
     }
 

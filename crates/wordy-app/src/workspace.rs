@@ -768,46 +768,53 @@ impl Workspace {
     }
 
     /// An entity was renamed: offer to rewrite the text under its explicit
-    /// links so the prose follows the new name.
+    /// links, and to keep recognising the old name where it is not linked.
     fn on_renamed(&mut self, id: TreeID, from: String, to: String, window: &mut Window, cx: &mut Context<Self>) {
-        let is_entity = self
-            .project
-            .project
-            .node(id)
-            .map(|n| n.kind() == NodeKind::Entity)
-            .unwrap_or(false);
+        let p = &self.project.project;
+        let is_entity = p.node(id).map(|n| n.kind() == NodeKind::Entity).unwrap_or(false);
         if !is_entity || from.trim().is_empty() || to.trim().is_empty() {
             return;
         }
-        let hits = self.project.project.linked_mentions(id, &from);
-        let n: usize = hits.iter().map(|(_, c)| c).sum();
-        if n == 0 {
+        let hits = p.linked_mentions(id, &from);
+        let linked = hits.iter().map(|(_, c)| c).sum();
+        // The sheet lists other names between commas, so one with a comma would come apart there.
+        let unlinked = if from.contains(',') {
+            0
+        } else {
+            p.uses_missed_without(id, &from)
+        };
+        let Some(offer) = rename_offer(&from, &to, linked, hits.len(), unlinked) else {
             return;
-        }
-        let scenes = hits.len();
-        let message = format!(
-            "Also replace {n} linked mention{} in the text?",
-            if n == 1 { "" } else { "s" }
-        );
-        let detail = format!(
-            "“{from}” becomes “{to}” under its links, in {scenes} scene{}.",
-            if scenes == 1 { "" } else { "s" }
-        );
-        let rx = window.prompt(
-            PromptLevel::Info,
-            &message,
-            Some(&detail),
-            &["Replace", "Keep text"],
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            if rx.await != Ok(0) {
+        };
+        let buttons: Vec<&str> = offer.answers.iter().map(|(label, _)| *label).collect();
+        let rx = window.prompt(PromptLevel::Info, &offer.message, Some(&offer.detail), &buttons, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some((_, answer)) = rx.await.ok().and_then(|ix| offer.answers.get(ix)) else {
                 return;
-            }
-            this.update(cx, |ws, cx| ws.replace_linked_mentions(id, &hits, &from, &to, cx))
-                .ok();
+            };
+            this.update_in(cx, |ws, window, cx| {
+                if answer.replace {
+                    ws.replace_linked_mentions(id, &hits, &from, &to, cx);
+                }
+                if answer.recognise {
+                    ws.recognise_name(id, &from, window, cx);
+                }
+            })
+            .ok();
         })
         .detach();
+    }
+
+    /// Make `name` one of the other names of `id`.
+    fn recognise_name(&mut self, id: TreeID, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let p = &self.project.project;
+        if let Err(e) = p.node(id).and_then(|n| n.add_alias(name.trim())) {
+            tracing::error!("add other name: {e:#}");
+            return;
+        }
+        p.commit_meta();
+        self.sheet.update(cx, |s, cx| s.names_changed(id, window, cx));
+        self.on_tree_changed(cx);
     }
 
     /// Rewrite linked mentions scene by scene: through the open editor where
@@ -2459,12 +2466,92 @@ impl Render for Workspace {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RenameAnswer {
+    /// Change the linked text to the new name.
+    replace: bool,
+    /// Keep the old name as one of the other names.
+    recognise: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RenameOffer {
+    message: String,
+    detail: String,
+    answers: Vec<(&'static str, RenameAnswer)>,
+}
+
+/// What to ask after a rename, in one prompt: about `linked` uses of the old
+/// name in `scenes` scenes, and `unlinked` ones nothing recognises any more.
+fn rename_offer(from: &str, to: &str, linked: usize, scenes: usize, unlinked: usize) -> Option<RenameOffer> {
+    let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    let answer = |replace, recognise| RenameAnswer { replace, recognise };
+    let mentions = count(linked, "linked mention");
+    let scenes = count(scenes, "scene");
+    let uses = count(unlinked, "unlinked use");
+    Some(match (linked > 0, unlinked > 0) {
+        (false, false) => return None,
+        (true, false) => RenameOffer {
+            message: format!("Also replace {mentions} in the text?"),
+            detail: format!("“{from}” becomes “{to}” under its links, in {scenes}."),
+            answers: vec![("Replace", answer(true, false)), ("Keep text", answer(false, false))],
+        },
+        (false, true) => RenameOffer {
+            message: format!("Also recognise “{from}” as “{to}”?"),
+            detail: format!("The text still has {uses} of “{from}”. This adds it as another name and changes no text."),
+            answers: vec![("Recognise", answer(false, true)), ("Not now", answer(false, false))],
+        },
+        (true, true) => RenameOffer {
+            message: format!("“{from}” is still in the text. Update it for “{to}”?"),
+            detail: format!(
+                "Replacing changes {mentions} in {scenes} to “{to}”. \
+                 Recognising adds “{from}” as another name, for {uses}, and changes no text."
+            ),
+            answers: vec![
+                ("Replace and recognise", answer(true, true)),
+                ("Only replace", answer(true, false)),
+                ("Only recognise", answer(false, true)),
+                ("Leave as is", answer(false, false)),
+            ],
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use anyhow::Context as _;
     use std::io::{Error, ErrorKind};
 
-    use super::{best_name, SaveProblem};
+    use super::{best_name, rename_offer, RenameAnswer, SaveProblem};
+
+    #[test]
+    fn a_rename_asks_once_and_only_about_what_is_in_the_text() {
+        let offer = |linked, scenes, unlinked| rename_offer("Tom", "Thomas", linked, scenes, unlinked);
+        assert_eq!(offer(0, 0, 0), None);
+
+        let links = offer(3, 1, 0).unwrap();
+        assert_eq!(links.message, "Also replace 3 linked mentions in the text?");
+        assert_eq!(links.detail, "“Tom” becomes “Thomas” under its links, in 1 scene.");
+        assert!(links.answers.iter().all(|(_, a)| !a.recognise));
+
+        let names = offer(0, 0, 1).unwrap();
+        assert_eq!(names.message, "Also recognise “Tom” as “Thomas”?");
+        assert!(names.answers.iter().all(|(_, a)| !a.replace));
+
+        let both = offer(1, 1, 2).unwrap();
+        assert_eq!(
+            both.detail,
+            "Replacing changes 1 linked mention in 1 scene to “Thomas”. \
+             Recognising adds “Tom” as another name, for 2 unlinked uses, and changes no text."
+        );
+        for offer in [links, names, both] {
+            let nothing = RenameAnswer {
+                replace: false,
+                recognise: false,
+            };
+            assert_eq!(offer.answers.last().unwrap().1, nothing);
+        }
+    }
 
     #[test]
     fn a_failed_save_says_why_when_the_error_does() {

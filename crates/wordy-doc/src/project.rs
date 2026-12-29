@@ -12,6 +12,7 @@ use loro::{
 };
 
 use crate::comments::Comments;
+use crate::mentions::Matcher;
 
 use crate::node::{Node, NodeKind, Space, Status};
 use crate::paragraphs::Paragraphs;
@@ -646,6 +647,30 @@ impl Project {
         out
     }
 
+    /// How many unlinked uses of `name` would be recognised as `entity`, and
+    /// no one else, if it were one of its other names.
+    pub fn uses_missed_without(&self, entity: TreeID, name: &str) -> usize {
+        let now = self.entity_names();
+        let mut with = now.clone();
+        for e in with.iter_mut().filter(|e| e.id == entity) {
+            e.names.push(name.to_string());
+        }
+        let (now, with) = (Matcher::new(&now), Matcher::new(&with));
+        let uses = |matcher: &Matcher, paras: &Paragraphs| {
+            let found = matcher.scan_unlinked(paras, None);
+            found.iter().filter(|c| **c == [entity]).count()
+        };
+        self.all_nodes()
+            .into_iter()
+            .filter(|node| *node != entity)
+            .filter_map(|node| self.node(node).ok()?.body_if_exists())
+            .map(|body| {
+                let paras = Paragraphs::from_text(&body);
+                uses(&with, &paras).saturating_sub(uses(&now, &paras))
+            })
+            .sum()
+    }
+
     /// Replace the text under every explicit link to `entity` in `node`'s body
     /// that reads `from` with `to`, keeping the link, as one commit under
     /// `origin`. Returns how many spans changed.
@@ -735,6 +760,38 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_name_is_missed_only_where_nothing_else_covers_it() {
+        let p = Project::new_in_memory("t").unwrap();
+        let world = p.root(Space::World);
+        let thomas = p.create_node(world, NodeKind::Entity, "Thomas").unwrap();
+        p.create_node(world, NodeKind::Entity, "Tom Thumb").unwrap();
+        let scene = p
+            .create_node(p.root(Space::Manuscript), NodeKind::Scene, "Dawn")
+            .unwrap();
+        let body = p.node(scene).unwrap().body().unwrap();
+        body.insert(0, "Tom met Tom Thumb. Tom left. Tomorrow, Thomas.")
+            .unwrap();
+        body.mark(0..3, "link", thomas.to_string()).unwrap();
+        p.node(thomas)
+            .unwrap()
+            .body()
+            .unwrap()
+            .insert(0, "Tom is tall.")
+            .unwrap();
+
+        assert_eq!(p.uses_missed_without(thomas, "Tom"), 1);
+        assert_eq!(p.uses_missed_without(thomas, "thomas"), 0);
+        assert_eq!(p.uses_missed_without(thomas, "Bram"), 0);
+
+        let other = p.create_node(world, NodeKind::Entity, "Tom").unwrap();
+        assert_eq!(p.uses_missed_without(thomas, "Tom"), 0, "another Tom has the name now");
+        p.trash_node(other).unwrap();
+
+        p.node(thomas).unwrap().add_alias("Tom").unwrap();
+        assert_eq!(p.uses_missed_without(thomas, "Tom"), 0);
+    }
 
     #[test]
     fn duplicate_copies_body_marks_meta_and_children() {
