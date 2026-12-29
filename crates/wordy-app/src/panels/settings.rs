@@ -1407,7 +1407,7 @@ impl SettingsPanel {
                     ),
                     (
                         k(&[&app::NextDocument, &app::PrevDocument]),
-                        "Next / previous document in this space",
+                        "Next / previous page in this list",
                     ),
                     (k(&[&app::NextTab, &app::PrevTab]), "Next / previous tab"),
                     (k(&[&app::CloseTab]), "Close tab"),
@@ -1443,10 +1443,7 @@ impl SettingsPanel {
                     ),
                     (k(&[&app::NewItem]), "New scene or page next to the selection"),
                     (k(&[&app::Save]), "Save now and keep a backup"),
-                    (
-                        k(&[&app::Find, &app::Replace]),
-                        "Find / find and replace in this document",
-                    ),
+                    (k(&[&app::Find, &app::Replace]), "Find / find and replace on this page"),
                     (k(&[&app::FindNext, &app::FindPrev]), "Next / previous match"),
                 ],
             ),

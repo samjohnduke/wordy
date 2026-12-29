@@ -296,7 +296,7 @@ try {
 
   step("unlink the device from the account page: its token stops working");
   await page.eval(`document.querySelector('input[value=${JSON.stringify(deviceId)}]').form.querySelector('button').click()`);
-  await page.waitFor(`document.body.innerText.includes('Device unlinked')`);
+  await page.waitFor(`document.body.innerText.includes('Computer unlinked')`);
   r = await api("/api/devices", { method: "GET", token });
   assert(r.status === 401, `revoked token still works: ${r.status}`);
 

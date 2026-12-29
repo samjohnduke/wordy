@@ -76,7 +76,7 @@ are also in 0.1.1. *Reproduced* means in a test, not in the running app.
 - [x] **2.6** Closing the window on a Mac leaves Wordy running with no way to bring it back. *Code*
 - [x] **2.7** Tooltips say Ctrl on a Mac. *Live*
 - [x] **2.8** Quote is Shift-Cmd-Q, the Mac's Log Out. Replace is Cmd-H, which is Hide. *Code*
-- [ ] **2.9** Reword the interface using the table below. *Live*
+- [x] **2.9** Reword the interface using the table below. *Live*
 
 ## Stage 3: characters while writing
 
