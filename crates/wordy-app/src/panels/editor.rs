@@ -1104,8 +1104,8 @@ impl Render for EditorPanel {
     }
 }
 
-/// A toolbar click handler: run `f` on the panel's editor, then hand focus
-/// back to it so typing continues where it left off.
+/// A toolbar click handler: hand focus back to the page so typing continues
+/// where it left off, then run `f`, which may move it on to a box it opens.
 fn run(
     weak: &WeakEntity<EditorPanel>,
     f: impl Fn(&mut ProseEditor, &mut Window, &mut Context<ProseEditor>) + 'static,
@@ -1113,10 +1113,10 @@ fn run(
     let weak = weak.clone();
     move |_, window, cx| {
         weak.update(cx, |p, cx| {
+            p.focus_editor(window, cx);
             if let Some(e) = p.editor.clone() {
                 e.update(cx, |e, cx| f(e, window, cx));
             }
-            p.focus_editor(window, cx);
         })
         .ok();
     }
