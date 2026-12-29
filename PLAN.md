@@ -239,7 +239,7 @@ gpui-component dock layout, persisted per project.
 - **Versions**: "Save version" bookmarks current frontiers with a label; "Compare" opens a
   read-only checkout in the reference pane; "Restore" copies old text into current body
   (as a normal edit, so it's undoable).
-- **Status bar**: words in doc / chapter / manuscript, session words, spell language.
+- **Status bar**: words in the page, words today, save and sync state.
 - **Command palette** (⌘K): all actions, fuzzy.
 
 ---
@@ -365,7 +365,7 @@ sidebar and editor) is **intentional** and stays.
 - Highlight colours: yellow, green, blue, pink, grey. Picker in the toolbar and via ⌘⇧H cycling.
 - Command palette: Ctrl-P becomes a combined palette — nodes plus every action (`> ` prefix or
   auto-mixed), fuzzy, with keybinding hints.
-- Status bar shows the spell language; clicking it toggles spellcheck off/on for the project.
+- Settings > Text shows the spell language and turns spellcheck off/on for the project.
 - Typewriter and focus mode persisted (via Phase 8 layout.json).
 - **Accept:** every editor command is reachable with the mouse and from the palette.
 

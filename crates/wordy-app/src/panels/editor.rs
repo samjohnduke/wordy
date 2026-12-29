@@ -745,7 +745,7 @@ impl EditorPanel {
         let words = self.word_count(cx);
         let words_label = match details.goal {
             Some(g) => format!("{words} / {g} · {}%", (words as i64 * 100 / g).min(999)),
-            None => format!("{words} words"),
+            None => crate::workspace::words_label(words),
         };
         let tags_popover = Popover::new("meta-tags-box")
             .anchor(Anchor::TopRight)

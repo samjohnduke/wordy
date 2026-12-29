@@ -8,7 +8,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::Panel;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use wordy_doc::templates::{self, Template};
@@ -1214,18 +1215,30 @@ impl SidebarPanel {
         });
 
         let status: Option<AnyElement> = (kind == NodeKind::Scene).then(|| {
-            let color = match node.status() {
-                Status::Idea => theme.muted_foreground,
-                Status::Draft => theme.foreground.opacity(0.5),
-                Status::Revised => theme.accent,
-                Status::Final => theme.primary,
+            let status = node.status();
+            let color = theme.muted_foreground;
+            let dot = |size: f32| div().size(px(size)).rounded_full();
+            let ring = || {
+                h_flex()
+                    .justify_center()
+                    .size(px(9.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(color)
             };
-            div()
-                .w(px(6.))
-                .h(px(6.))
-                .rounded_full()
-                .bg(color)
+            let mark = match status_mark(status) {
+                StatusMark::Ring => ring().into_any_element(),
+                StatusMark::DottedRing => ring().child(dot(4.).bg(color)).into_any_element(),
+                StatusMark::Disc => dot(9.).bg(color).into_any_element(),
+                StatusMark::Check => Icon::new(IconName::Check).xsmall().text_color(color).into_any_element(),
+            };
+            h_flex()
+                .id(ElementId::Name(format!("status-{id}").into()))
+                .size(px(14.))
+                .justify_center()
                 .flex_shrink_0()
+                .tooltip(move |window, cx| Tooltip::new(status.label()).build(window, cx))
+                .child(mark)
                 .into_any_element()
         });
 
@@ -1532,12 +1545,36 @@ impl Render for SidebarPanel {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum StatusMark {
+    Ring,
+    DottedRing,
+    Disc,
+    Check,
+}
+
+/// Told apart by shape, since colours differ between themes and readers.
+fn status_mark(status: Status) -> StatusMark {
+    match status {
+        Status::Idea => StatusMark::Ring,
+        Status::Draft => StatusMark::DottedRing,
+        Status::Revised => StatusMark::Disc,
+        Status::Final => StatusMark::Check,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        after_naming, creation_anchor, delete_warning, new_title, place, templates, unfold_to, unfolded_rows,
-        AfterNaming, HashSet, NodeKind, Place, Project, Space,
+        after_naming, creation_anchor, delete_warning, new_title, place, status_mark, templates, unfold_to,
+        unfolded_rows, AfterNaming, HashSet, NodeKind, Place, Project, Space, Status,
     };
+
+    #[test]
+    fn every_scene_status_has_its_own_shape() {
+        let shapes: HashSet<_> = Status::ALL.into_iter().map(status_mark).collect();
+        assert_eq!(shapes.len(), Status::ALL.len());
+    }
 
     #[test]
     fn only_a_new_item_opens_once_it_is_named() {

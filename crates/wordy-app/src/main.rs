@@ -13,6 +13,7 @@ mod menus;
 mod panels;
 mod prefs;
 mod projects;
+mod side_panels;
 mod startup;
 mod sync;
 mod updates;

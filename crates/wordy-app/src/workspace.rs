@@ -41,6 +41,7 @@ use crate::panels::sheet::SheetEvent;
 use crate::panels::sidebar::{SidebarEvent, SidebarPanel};
 use crate::prefs::Prefs;
 use crate::projects::{self, KnownProject, Opened};
+use crate::side_panels::{Open, Side, SidePanels, Widths};
 use crate::sync::{SyncEvent, SyncManager};
 use crate::updates;
 
@@ -54,6 +55,7 @@ const SESSION_IDLE: Duration = Duration::from_secs(60);
 /// A snapshot copy goes to `snapshots/` on the first save of a session and
 /// then at most this often (Ctrl-S always writes one).
 const BACKUP_INTERVAL: Duration = Duration::from_secs(30 * 60);
+const RAIL_WIDTH: Pixels = px(56.);
 /// Rows shown in the quick-open palette.
 const QUICK_OPEN_LIMIT: usize = 12;
 /// Commands mixed into a node search (a `>` prefix shows commands only).
@@ -320,8 +322,9 @@ pub struct Workspace {
     /// Focus mode: rail, status bar and both docks hidden; meta bars gone;
     /// paragraphs away from the caret dimmed.
     focus_mode: bool,
-    /// Which docks were open when focus mode started, to restore on exit.
-    docks_before_focus: (bool, bool),
+    panels: SidePanels,
+    /// The side panels as they were when focus mode started, to restore on exit.
+    panels_before_focus: Option<SidePanels>,
     tabs_hidden: Rc<Cell<bool>>,
     /// The right dock was open when Settings came to the front; it hides
     /// while the tab is in front and comes back when another tab is.
@@ -459,6 +462,7 @@ impl Workspace {
                 this.focus_active(window, cx);
                 cx.notify();
             }
+            EmptyCenterEvent::TogglePanel(side) => this.toggle_panel(*side, window, cx),
         });
         let sheet_sub = cx.subscribe_in(&reference, window, |this, _, ev: &SheetEvent, window, cx| match ev {
             SheetEvent::Changed(id) => {
@@ -495,6 +499,7 @@ impl Workspace {
         let access_sub = cx.observe(&sync, |this, _, cx| this.on_access_changed(cx));
 
         let dock_sub = cx.observe(&dock, |this, _, cx| this.layout_changed(cx));
+        let resize_sub = cx.observe_window_bounds(window, Self::fit_panels);
         let updates_sub = updates::register(cx);
         // With the focus nowhere, no shortcut or menu command reaches the workspace.
         let focus_lost_sub = cx.on_focus_lost(window, Self::focus_active);
@@ -518,7 +523,11 @@ impl Workspace {
             recent: Vec::new(),
             covered: false,
             focus_mode: false,
-            docks_before_focus: (true, false),
+            panels: SidePanels::new(Open {
+                left: true,
+                right: false,
+            }),
+            panels_before_focus: None,
             tabs_hidden,
             right_parked: false,
             window_handle: window.window_handle(),
@@ -546,12 +555,14 @@ impl Workspace {
                 sync_sub,
                 access_sub,
                 dock_sub,
+                resize_sub,
                 quit_sub,
                 updates_sub,
                 focus_lost_sub,
             ],
         };
         this.restore_layout(window, cx);
+        this.fit_panels(window, cx);
         this.restoring = false;
         // A fresh or tab-less layout starts on the empty centre.
         this.layout_changed(cx);
@@ -564,11 +575,7 @@ impl Workspace {
     fn capture_layout(&self, cx: &App) -> Layout {
         let dock = self.dock.read(cx);
         let sidebar = self.sidebar.read(cx);
-        let open = (
-            dock.is_dock_open(DockPlacement::Left),
-            dock.is_dock_open(DockPlacement::Right),
-        );
-        let (sidebar_open, reference_open) = docks_to_store(self.focus_mode, open, self.docks_before_focus);
+        let panels = self.panels_before_focus.as_ref().unwrap_or(&self.panels).wanted();
         Layout {
             space: self.space.as_str().to_string(),
             tabs: self.tab_order.iter().map(|id| id.to_string()).collect(),
@@ -580,9 +587,9 @@ impl Workspace {
                 .as_ref()
                 .map(|s| s.read(cx).section_shown().label().to_lowercase()),
             settings_front: self.front == Fixed::Settings,
-            reference_open: reference_open || self.right_parked,
+            reference_open: panels.right || self.right_parked,
             reference_pinned: self.reference.read(cx).pinned_id().map(|id| id.to_string()),
-            sidebar_open,
+            sidebar_open: panels.left,
             sidebar_width: dock.dock_size(DockPlacement::Left).map(f32::from),
             reference_width: dock.dock_size(DockPlacement::Right).map(f32::from),
             typewriter: self.typewriter,
@@ -632,29 +639,23 @@ impl Workspace {
             // The tab title lives in the dock's own tab bar.
             self.dock.update(cx, |_, cx| cx.notify());
             // The right dock is about the document: park it while Settings is
-            // in front and bring it back after. Toggling needs the window,
+            // in front and bring it back after. Fitting needs the window,
             // which not every caller has, so it runs deferred.
-            let want_open = if now {
-                self.right_parked = self.dock.read(cx).is_dock_open(DockPlacement::Right);
-                Some(false)
-            } else {
-                std::mem::take(&mut self.right_parked).then_some(true)
-            };
-            if let Some(want) = want_open {
-                let dock = self.dock.clone();
-                let handle = self.window_handle;
-                cx.defer(move |cx| {
-                    handle
-                        .update(cx, |_, window, cx| {
-                            dock.update(cx, |dock, cx| {
-                                if dock.is_dock_open(DockPlacement::Right) != want {
-                                    dock.toggle_dock(DockPlacement::Right, window, cx);
-                                }
-                            })
-                        })
-                        .ok();
-                });
+            let panels = self.panels_before_focus.as_mut().unwrap_or(&mut self.panels);
+            if now {
+                self.right_parked = panels.wanted().right;
+                panels.want(Side::Right, false);
+            } else if std::mem::take(&mut self.right_parked) {
+                panels.want(Side::Right, true);
             }
+            let (this, handle) = (cx.entity(), self.window_handle);
+            cx.defer(move |cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| this.fit_panels(window, cx))
+                    })
+                    .ok();
+            });
         }
         let shown = match self.fixed_in_front() {
             _ if self.tab_items().is_empty() => Shown::Alone,
@@ -711,12 +712,10 @@ impl Workspace {
             if let Some(w) = layout.reference_width.filter(|w| *w >= 160.) {
                 dock.set_dock_size(DockPlacement::Right, px(w), window, cx);
             }
-            if dock.is_dock_open(DockPlacement::Left) != layout.sidebar_open {
-                dock.toggle_dock(DockPlacement::Left, window, cx);
-            }
-            if dock.is_dock_open(DockPlacement::Right) != layout.reference_open {
-                dock.toggle_dock(DockPlacement::Right, window, cx);
-            }
+        });
+        self.panels = SidePanels::new(Open {
+            left: layout.sidebar_open,
+            right: layout.reference_open,
         });
         if let Some(id) = layout
             .reference_pinned
@@ -776,13 +775,10 @@ impl Workspace {
     /// if it is hidden. Focus mode keeps it closed.
     fn reveal_reference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pid = PanelId::from(self.reference.entity_id());
-        let may_open = !self.focus_mode;
-        self.dock.update(cx, |dock, cx| {
-            if may_open && !dock.is_dock_open(DockPlacement::Right) {
-                dock.toggle_dock(DockPlacement::Right, window, cx);
-            }
-            dock.select_panel(pid, window, cx);
-        });
+        if !self.focus_mode {
+            self.open_panel(Side::Right, window, cx);
+        }
+        self.dock.update(cx, |dock, cx| dock.select_panel(pid, window, cx));
         self.layout_changed(cx);
         cx.notify();
     }
@@ -974,6 +970,7 @@ impl Workspace {
         }
         let sub = cx.subscribe_in(&settings, window, |this, _, ev: &SettingsEvent, window, cx| match ev {
             SettingsEvent::Changed => this.on_edited(cx),
+            SettingsEvent::ToggleSpellcheck => this.toggle_spellcheck(&ToggleSpellcheck, window, cx),
             SettingsEvent::Activated => {
                 this.bring_to_front(None);
                 this.front = Fixed::Settings;
@@ -1119,16 +1116,43 @@ impl Workspace {
     }
 
     fn toggle_reference(&mut self, _: &ToggleReference, window: &mut Window, cx: &mut Context<Self>) {
-        self.dock
-            .update(cx, |dock, cx| dock.toggle_dock(DockPlacement::Right, window, cx));
+        self.toggle_panel(Side::Right, window, cx);
+    }
+
+    fn toggle_panel(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panels.shown().has(side) {
+            self.panels.close(side);
+        } else {
+            self.panels.open(side);
+        }
+        self.fit_panels(window, cx);
+    }
+
+    fn open_panel(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.panels.open(side);
+        self.fit_panels(window, cx);
+    }
+
+    fn fit_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rail = if self.focus_mode { px(0.) } else { RAIL_WIDTH };
+        let dock = self.dock.read(cx);
+        let width = |placement| dock.dock_size(placement).map_or(0., f32::from);
+        let open = self.panels.fit(Widths {
+            room: f32::from(window.viewport_size().width - rail),
+            left: width(DockPlacement::Left),
+            right: width(DockPlacement::Right),
+        });
+        self.dock.update(cx, |dock, cx| {
+            for (placement, open) in [(DockPlacement::Left, open.left), (DockPlacement::Right, open.right)] {
+                if dock.is_dock_open(placement) != open {
+                    dock.toggle_dock(placement, window, cx);
+                }
+            }
+        });
     }
 
     fn search_project(&mut self, _: &SearchProject, window: &mut Window, cx: &mut Context<Self>) {
-        self.dock.update(cx, |dock, cx| {
-            if !dock.is_dock_open(DockPlacement::Left) {
-                dock.toggle_dock(DockPlacement::Left, window, cx);
-            }
-        });
+        self.open_panel(Side::Left, window, cx);
         self.sidebar.update(cx, |s, cx| s.focus_search(window, cx));
     }
 
@@ -1144,13 +1168,13 @@ impl Workspace {
 
     /// Select `id` in the sidebar of its space, expanding its ancestors.
     fn reveal_in_sidebar(&mut self, id: TreeID, space: Space, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_left_dock(window, cx);
+        self.open_panel(Side::Left, window, cx);
         self.set_space(space, cx);
         self.sidebar.update(cx, |s, cx| s.reveal(id, cx));
     }
 
-    /// Show the sheet of an entry that was just opened. Layout restore skips
-    /// this so a closed dock stays closed.
+    /// Show the sheet of an entry that was just opened, where there is room.
+    /// Layout restore skips this so a closed dock stays closed.
     fn reveal_sheet(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
         let is_entity = self
             .project
@@ -1161,7 +1185,13 @@ impl Workspace {
         if self.restoring || !is_entity {
             return;
         }
-        self.pin_reference(id, window, cx);
+        let pid = PanelId::from(self.reference.entity_id());
+        self.reference.update(cx, |r, cx| r.pin(id, cx));
+        if !self.focus_mode {
+            self.panels.want(Side::Right, true);
+            self.fit_panels(window, cx);
+        }
+        self.dock.update(cx, |dock, cx| dock.select_panel(pid, window, cx));
     }
 
     /// Show the editor tab for `id`, creating it on first open.
@@ -1329,28 +1359,12 @@ impl Workspace {
         }
         self.focus_mode = on;
         self.tabs_hidden.set(on);
-        let (left, right) = {
-            let d = self.dock.read(cx);
-            (
-                d.is_dock_open(DockPlacement::Left),
-                d.is_dock_open(DockPlacement::Right),
-            )
-        };
-        let (want_left, want_right) = if on {
-            self.docks_before_focus = (left, right);
-            (false, false)
-        } else {
-            self.docks_before_focus
-        };
-        self.dock.update(cx, |dock, cx| {
-            if left != want_left {
-                dock.toggle_dock(DockPlacement::Left, window, cx);
-            }
-            if right != want_right {
-                dock.toggle_dock(DockPlacement::Right, window, cx);
-            }
-            cx.notify();
-        });
+        if on {
+            self.panels_before_focus = Some(std::mem::take(&mut self.panels));
+        } else if let Some(panels) = self.panels_before_focus.take() {
+            self.panels = panels;
+        }
+        self.fit_panels(window, cx);
         for panel in self.editors.values() {
             panel.update(cx, |p, cx| p.set_focus_mode(on, cx));
         }
@@ -1371,6 +1385,7 @@ impl Workspace {
         for panel in self.editors.values() {
             panel.update(cx, |p, cx| p.set_spellcheck(on, cx));
         }
+        self.refresh_fixed_tabs(cx);
         self.on_edited(cx);
         cx.notify();
     }
@@ -1555,21 +1570,13 @@ impl Workspace {
         self.step_document(-1, window, cx);
     }
 
-    fn open_left_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dock.update(cx, |dock, cx| {
-            if !dock.is_dock_open(DockPlacement::Left) {
-                dock.toggle_dock(DockPlacement::Left, window, cx);
-            }
-        });
-    }
-
     fn focus_sidebar(&mut self, _: &FocusSidebar, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_left_dock(window, cx);
+        self.open_panel(Side::Left, window, cx);
         self.sidebar.update(cx, |s, cx| s.focus_tree(window, cx));
     }
 
     fn space_shortcut(&mut self, space: Space, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_left_dock(window, cx);
+        self.open_panel(Side::Left, window, cx);
         self.go_to_space(space, window, cx);
     }
 
@@ -1756,7 +1763,7 @@ impl Workspace {
         if has_body {
             self.open_node(id, window, cx);
         } else {
-            self.open_left_dock(window, cx);
+            self.open_panel(Side::Left, window, cx);
             self.sidebar.update(cx, |s, cx| s.focus_tree(window, cx));
         }
         cx.notify();
@@ -2354,7 +2361,7 @@ impl Workspace {
         let settings_active = current == Some(Tab::Settings);
         let dark = cx.theme().mode.is_dark();
         v_flex()
-            .w(px(56.))
+            .w(RAIL_WIDTH)
             .h_full()
             .flex_shrink_0()
             .items_center()
@@ -2421,43 +2428,29 @@ impl Workspace {
             ))
     }
 
-    fn status_right(&self, cx: &App) -> String {
-        let mut parts = Vec::new();
-        if let Some(panel) = self.active.and_then(|id| self.editors.get(&id)) {
-            let n = panel.read(cx).word_count(cx);
-            parts.push(format!("{n} words"));
-        }
-        let manuscript: usize = self
-            .project
-            .project
-            .manuscript_scenes()
-            .into_iter()
-            .filter_map(|id| self.project.project.node(id).ok())
-            .filter(|n| n.include_in_compile())
-            .map(|n| n.word_count())
-            .sum();
-        parts.push(format!("manuscript {manuscript}"));
-        let day = today();
+    fn status_words(&self, cx: &App) -> String {
+        let page = self
+            .active
+            .and_then(|id| self.editors.get(&id))
+            .map(|panel| words_label(panel.read(cx).word_count(cx)));
         let p = &self.project.project;
+        let manuscript = p.manuscript_word_count();
         // Live today count: the saved session plus whatever is unsaved.
-        let start = p
-            .session(day)
-            .map(|s| s.words_start)
-            .unwrap_or(p.manuscript_word_count());
-        let today_words = manuscript as i64 - start;
-        parts.push(format!("today {today_words:+}"));
-        let streak = p.streak(day);
-        if streak > 0 || today_words > 0 {
-            let streak = streak.max(if today_words > 0 { 1 } else { 0 });
-            parts.push(format!("streak {streak}"));
-        }
-        if self.typewriter {
-            parts.push("typewriter".to_string());
-        }
-        if let Some(cloud) = self.sync.read(cx).cloud_sync_short() {
-            parts.push(cloud.to_string());
-        }
-        parts.join("  ·  ")
+        let start = p.session(today()).map_or(manuscript, |s| s.words_start);
+        let today = words_today_label(manuscript - start);
+        page.into_iter().chain([today]).collect::<Vec<_>>().join("  ·  ")
+    }
+}
+
+pub fn words_label(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "word" } else { "words" })
+}
+
+fn words_today_label(n: i64) -> String {
+    match n {
+        0 => "0 words today".to_string(),
+        1 | -1 => format!("{n:+} word today"),
+        _ => format!("{n:+} words today"),
     }
 }
 
@@ -2471,22 +2464,12 @@ impl Focusable for Workspace {
     }
 }
 
-/// Which side docks (left, right) to remember for the next launch. Focus mode
-/// hides both, so it remembers the ones leaving it will bring back.
-fn docks_to_store(focus_mode: bool, open: (bool, bool), before_focus: (bool, bool)) -> (bool, bool) {
-    if focus_mode {
-        before_focus
-    } else {
-        open
-    }
-}
-
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self.project.project.name();
-        let dir = self.project.dir().map(|d| d.display().to_string()).unwrap_or_default();
-        let spell_on = self.project.project.spellcheck();
-        let save_state = if self.dirty {
+        let save_state = if self.project.read_only() {
+            "view only".to_string()
+        } else if self.dirty {
             "unsaved".to_string()
         } else {
             match &self.last_saved {
@@ -2494,7 +2477,8 @@ impl Render for Workspace {
                 None => String::new(),
             }
         };
-        let right = self.status_right(cx);
+        let words = self.status_words(cx);
+        let cloud = self.sync.read(cx).cloud_sync_short();
         let recovered = self
             .project
             .project
@@ -2615,29 +2599,24 @@ impl Render for Workspace {
             .when(!focus_mode, |d| {
                 d.child(
                     // One flex row rather than StatusBar's left/right regions so
-                    // the project path is the only thing that ever gets truncated.
+                    // the messages are the only thing that ever gets truncated.
                     StatusBar::new().child(
                         h_flex()
                             .w_full()
                             .gap_3()
                             .text_xs()
+                            .child(div().flex_shrink_0().whitespace_nowrap().child(words))
                             .child(
-                                div()
+                                h_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(dir),
+                                    .gap_3()
+                                    .justify_end()
+                                    .children(
+                                        recovered.map(|r| div().truncate().text_color(cx.theme().danger).child(r)),
+                                    )
+                                    .children(notice.map(|n| div().truncate().text_color(cx.theme().primary).child(n))),
                             )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(save_state),
-                            )
-                            .children(recovered.map(|r| div().flex_shrink_0().text_color(cx.theme().danger).child(r)))
-                            .children(notice.map(|n| div().flex_shrink_0().text_color(cx.theme().primary).child(n)))
                             .children(update.map(|version| {
                                 div()
                                     .id("status-update")
@@ -2660,19 +2639,17 @@ impl Render for Workspace {
                                         this.show_settings(Some(Section::Account), window, cx)
                                     }))
                             }))
-                            .child(
-                                div()
-                                    .id("status-spell")
-                                    .flex_shrink_0()
-                                    .cursor_pointer()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .hover(|s| s.text_color(cx.theme().foreground))
-                                    .child(if spell_on { "spelling en-US" } else { "spelling off" })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_spellcheck(&ToggleSpellcheck, window, cx)
-                                    })),
-                            )
-                            .child(div().flex_shrink_0().whitespace_nowrap().child(right)),
+                            .children(
+                                [cloud.map(String::from), Some(save_state)]
+                                    .into_iter()
+                                    .flatten()
+                                    .map(|state| {
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(state)
+                                    }),
+                            ),
                     ),
                 )
             })
@@ -2736,8 +2713,20 @@ mod tests {
     use std::io::{Error, ErrorKind};
 
     use super::{
-        best_name, docks_to_store, last_page, rename_offer, step, NodeKind, Project, RenameAnswer, SaveProblem, Space,
+        best_name, last_page, rename_offer, step, words_label, words_today_label, NodeKind, Project, RenameAnswer,
+        SaveProblem, Space,
     };
+
+    #[test]
+    fn word_counts_agree_with_their_number() {
+        assert_eq!(words_label(0), "0 words");
+        assert_eq!(words_label(1), "1 word");
+        assert_eq!(words_label(2), "2 words");
+        assert_eq!(words_today_label(0), "0 words today");
+        assert_eq!(words_today_label(1), "+1 word today");
+        assert_eq!(words_today_label(-1), "-1 word today");
+        assert_eq!(words_today_label(250), "+250 words today");
+    }
 
     #[test]
     fn a_space_remembers_its_own_last_page() {
@@ -2794,12 +2783,6 @@ mod tests {
             };
             assert_eq!(offer.answers.last().unwrap().1, nothing);
         }
-    }
-
-    #[test]
-    fn focus_mode_remembers_the_docks_it_hid() {
-        assert_eq!(docks_to_store(true, (false, false), (true, false)), (true, false));
-        assert_eq!(docks_to_store(false, (false, true), (true, false)), (false, true));
     }
 
     #[test]
