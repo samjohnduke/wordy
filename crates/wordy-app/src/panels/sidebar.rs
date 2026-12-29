@@ -7,10 +7,11 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::Panel;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use wordy_doc::templates::{self, Template};
 use wordy_doc::{NodeKind, Project, Space, Status, TreeID};
 
 use crate::app::{
@@ -40,6 +41,14 @@ pub enum SidebarEvent {
 fn creation_anchor(project: &Project, selected: Option<TreeID>, space: Space) -> TreeID {
     let root = project.root(space);
     selected.filter(|id| project.is_descendant(*id, root)).unwrap_or(root)
+}
+
+/// The name something new in World starts with, until the writer types one.
+fn new_title(template: Template) -> String {
+    if template == templates::CUSTOM {
+        return "New item".into();
+    }
+    format!("New {}", template.label.to_lowercase())
 }
 
 /// What to say before `id` and everything inside it is deleted for good.
@@ -572,6 +581,37 @@ impl SidebarPanel {
         let (leaf, _) = self.kinds();
         let anchor = creation_anchor(&self.project.project, self.selected, self.space);
         self.create(anchor, leaf, window, cx);
+    }
+
+    /// Create something of this type in World, beside the selection.
+    fn new_of_type(&mut self, template: Template, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_leaf(window, cx);
+        let Some(id) = self.rename.as_ref().map(|r| r.id) else {
+            return;
+        };
+        let typed = self.project.project.node(id).and_then(|node| {
+            node.set_template(template.id)?;
+            node.set_title(&new_title(template))
+        });
+        if let Err(e) = typed {
+            tracing::error!("set type: {e:#}");
+        }
+        self.changed(cx);
+        self.begin_rename(id, window, cx);
+    }
+
+    /// The + menu in World: one entry per type.
+    fn type_menu(this: &WeakEntity<Self>, menu: PopupMenu) -> PopupMenu {
+        templates::ALL.into_iter().fold(menu, |menu, template| {
+            let this = this.clone();
+            menu.item(
+                PopupMenuItem::new(template.label)
+                    .icon(icons::for_type(template.id))
+                    .on_click(move |_, window, cx| {
+                        this.update(cx, |s, cx| s.new_of_type(template, window, cx)).ok();
+                    }),
+            )
+        })
     }
 
     /// Create `kind` inside `anchor` if it is a container, else after it.
@@ -1144,14 +1184,24 @@ impl Render for SidebarPanel {
             .child(
                 h_flex()
                     .gap_0p5()
-                    .child(
+                    .child(if self.space == Space::World {
+                        let this = self.weak.clone();
+                        Button::new("new-of-type")
+                            .ghost()
+                            .xsmall()
+                            .label("+")
+                            .tooltip("New character, place or object…")
+                            .dropdown_menu(move |menu, _, _| Self::type_menu(&this, menu))
+                            .into_any_element()
+                    } else {
                         Button::new("new-leaf")
                             .ghost()
                             .xsmall()
                             .label("+")
                             .tooltip(format!("New {}", leaf.default_title().trim_start_matches("New ")))
-                            .on_click(cx.listener(|this, _, window, cx| this.new_leaf(window, cx))),
-                    )
+                            .on_click(cx.listener(|this, _, window, cx| this.new_leaf(window, cx)))
+                            .into_any_element()
+                    })
                     .child(
                         Button::new("new-container")
                             .ghost()
@@ -1298,7 +1348,7 @@ impl Render for SidebarPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{creation_anchor, delete_warning, NodeKind, Project, Space};
+    use super::{creation_anchor, delete_warning, new_title, templates, NodeKind, Project, Space};
 
     #[test]
     fn new_items_go_beside_a_live_selection_in_the_visible_space() {
@@ -1319,6 +1369,21 @@ mod tests {
         p.delete_node(chapter).unwrap();
         assert_eq!(anchor(Some(chapter), Space::Manuscript), root);
         assert_eq!(anchor(Some(scene), Space::Manuscript), root);
+    }
+
+    #[test]
+    fn new_things_in_world_are_named_after_their_type() {
+        assert_eq!(
+            templates::ALL.map(new_title),
+            [
+                "New character",
+                "New place",
+                "New culture",
+                "New system",
+                "New object",
+                "New item"
+            ]
+        );
     }
 
     #[test]
