@@ -56,31 +56,30 @@ class Cdp {
 
 async function launchChrome() {
   const dir = mkdtempSync(join(tmpdir(), "wordy-e2e-"));
-  const port = 9000 + Math.floor(Math.random() * 1000);
   const child = spawn(
     CHROME,
     [
       "--headless=new",
       "--no-sandbox",
       "--disable-gpu",
-      `--remote-debugging-port=${port}`,
+      "--remote-debugging-port=0",
       `--user-data-dir=${dir}`,
       "--no-first-run",
       "about:blank",
     ],
-    { stdio: "ignore" },
+    { stdio: ["ignore", "ignore", "pipe"] },
   );
-  let version;
-  for (let i = 0; i < 100; i++) {
-    try {
-      version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
-      break;
-    } catch {
-      await sleep(100);
-    }
-  }
-  if (!version) throw new Error("chromium did not start");
-  const ws = new WebSocket(version.webSocketDebuggerUrl);
+  const url = await new Promise((resolve, reject) => {
+    let log = "";
+    child.on("error", reject);
+    child.on("exit", () => reject(new Error(`Chrome exited: ${log}`)));
+    child.stderr.on("data", (chunk) => {
+      log += chunk;
+      const found = /DevTools listening on (\S+)/.exec(log);
+      if (found) resolve(found[1]);
+    });
+  });
+  const ws = new WebSocket(url);
   await new Promise((r) => ws.addEventListener("open", r));
   return { child, cdp: new Cdp(ws) };
 }
@@ -240,6 +239,7 @@ try {
     await page.waitFor(`document.body.innerText.includes('Approved')`);
     await page.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId });
     console.log(`approved as ${EMAIL}`);
+    child.kill();
     process.exit(0);
   }
 

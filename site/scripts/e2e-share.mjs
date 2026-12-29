@@ -40,6 +40,8 @@ async function api(path, { method = "POST", body, token, headers = {} } = {}) {
   return { status: res.status, json, text };
 }
 
+const readMail = new Set();
+
 function newestMail(sinceMs) {
   let best = null;
   const walk = (dir) => {
@@ -47,20 +49,23 @@ function newestMail(sinceMs) {
       const p = join(dir, name);
       const st = statSync(p);
       if (st.isDirectory()) walk(p);
-      else if (p.includes("email-text") && st.mtimeMs >= sinceMs && (!best || st.mtimeMs > best.mtime)) {
+      else if (p.includes("email-text") && !readMail.has(p) && st.mtimeMs >= sinceMs && (!best || st.mtimeMs > best.mtime)) {
         best = { path: p, mtime: st.mtimeMs };
       }
     }
   };
   walk(MAIL_DIR);
-  return best ? readFileSync(best.path, "utf8") : null;
+  return best && { path: best.path, text: readFileSync(best.path, "utf8") };
 }
 
 async function waitForMail(sinceMs, pattern) {
   for (let i = 0; i < 50; i++) {
     const mail = newestMail(sinceMs);
-    const hit = mail?.match(pattern)?.[0];
-    if (hit) return hit;
+    const hit = mail?.text.match(pattern)?.[0];
+    if (hit) {
+      readMail.add(mail.path);
+      return hit;
+    }
     await sleep(100);
   }
   throw new Error(`no email matching ${pattern} under ${MAIL_DIR}`);
