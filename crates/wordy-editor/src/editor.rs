@@ -2223,7 +2223,7 @@ impl ProseEditor {
         let (pt, lh) = f.point_for_cp(self.sel.head, &self.paras)?;
         let x = *self.goal_x.get_or_insert(pt.x);
         let y = pt.y + lh * 0.5 + distance(lh);
-        Some(f.cp_for_point(point(x, y), &self.paras))
+        Some(f.cp_for_point(point(x, y)))
     }
 
     fn move_horizontal(&mut self, dir: i32, extend: bool, cx: &mut Context<Self>) {
@@ -2321,7 +2321,8 @@ impl ProseEditor {
 
     fn cp_for_window_point(&self, pt: Point<Pixels>) -> Option<usize> {
         let frame = self.frame.borrow();
-        frame.as_ref().map(|f| f.cp_for_point(pt, &self.paras))
+        let cp = frame.as_ref()?.cp_for_point(pt);
+        Some(cp.min(self.paras.max_cursor()))
     }
 
     pub(crate) fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {

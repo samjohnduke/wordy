@@ -56,6 +56,7 @@ mod tests {
                 view_width: px(600.),
                 view_height: px(500.),
                 paras: Vec::new(),
+                text: Default::default(),
                 max_scroll: px(max_scroll),
                 cards: Vec::new(),
             }))),

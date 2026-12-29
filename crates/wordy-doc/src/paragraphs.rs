@@ -208,9 +208,10 @@ impl Paragraph {
         self.newline_cp() + usize::from(self.terminated)
     }
 
-    /// Convert a byte offset within `text` to a code-point offset within the paragraph.
+    /// Convert a byte offset within `text` to a code-point offset within the
+    /// paragraph, rounding down inside a character.
     pub fn byte_to_cp(&self, byte: usize) -> usize {
-        self.text[..byte.min(self.text.len())].chars().count()
+        self.text[..self.text.floor_char_boundary(byte)].chars().count()
     }
 
     /// Convert a code-point offset within the paragraph to a byte offset in `text`.
@@ -484,6 +485,13 @@ mod tests {
         f(&t);
         doc.commit();
         t
+    }
+
+    #[test]
+    fn an_offset_inside_a_character_rounds_down() {
+        let p = Paragraphs::from_text(&doc_with(|t| t.insert(0, "xЖ👩\n").unwrap()));
+        let cps: Vec<usize> = (0..=9).map(|b| p.cp_at(0, b)).collect();
+        assert_eq!(cps, [0, 1, 1, 2, 2, 2, 2, 3, 3, 3]);
     }
 
     #[test]

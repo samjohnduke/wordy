@@ -8,6 +8,7 @@
 //! same numbers the painter used.
 
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -47,12 +48,13 @@ impl ParaLayout {
         let row_x = layout.x_for_index(row_start);
         let x1 = layout.x_for_index(bytes.start) - row_x;
         let x2 = layout.x_for_index(bytes.end) - row_x;
+        // Right-to-left text runs from its end to its start.
         Bounds {
             origin: point(
-                origin.x + self.indent + x1,
+                origin.x + self.indent + x1.min(x2),
                 origin.y + self.y + self.line_height * row as f32,
             ),
-            size: size(x2 - x1, self.line_height),
+            size: size((x2 - x1).abs(), self.line_height),
         }
     }
 }
@@ -93,6 +95,8 @@ impl CommentCard {
 }
 
 pub(crate) struct FrameLayout {
+    /// The text this was laid out from; the editor's may since have changed.
+    pub text: Rc<Paragraphs>,
     /// Window-space origin of the element.
     pub bounds_origin: Point<Pixels>,
     /// Window-space origin of the text column (already scrolled).
@@ -119,8 +123,8 @@ impl FrameLayout {
         ))
     }
 
-    /// The code-point offset nearest a window point.
-    pub fn cp_for_point(&self, pt: Point<Pixels>, paras: &Paragraphs) -> usize {
+    /// The offset in `text` nearest a window point.
+    pub fn cp_for_point(&self, pt: Point<Pixels>) -> usize {
         if self.paras.is_empty() {
             return 0;
         }
@@ -139,11 +143,14 @@ impl FrameLayout {
         let byte = match pl.line.closest_index_for_position(local, pl.line_height) {
             Ok(b) | Err(b) => b,
         };
-        paras.cp_at(ix, byte)
+        self.text.cp_at(ix, byte)
     }
 
     /// Code-point range of the wrapped row containing `cp`.
-    pub fn row_bounds_for_cp(&self, cp: usize, paras: &Paragraphs) -> Option<(usize, usize)> {
+    pub fn row_bounds_for_cp(&self, cp: usize, paras: &Rc<Paragraphs>) -> Option<(usize, usize)> {
+        if !Rc::ptr_eq(&self.text, paras) {
+            return None;
+        }
         let pos = paras.locate(cp);
         let pl = self.paras.get(pos.para)?;
         let para = paras.get(pos.para)?;
@@ -167,7 +174,10 @@ impl FrameLayout {
     }
 
     /// Where a name shows: its box on each wrapped row it touches.
-    pub fn name_rects(&self, name: &Range<usize>, paras: &Paragraphs) -> Vec<(usize, Bounds<Pixels>)> {
+    pub fn name_rects(&self, name: &Range<usize>, paras: &Rc<Paragraphs>) -> Vec<(usize, Bounds<Pixels>)> {
+        if !Rc::ptr_eq(&self.text, paras) {
+            return Vec::new();
+        }
         let ix = paras.locate(name.start).para;
         let (Some(pl), Some(para)) = (self.paras.get(ix), paras.get(ix)) else {
             return Vec::new();
@@ -183,7 +193,7 @@ impl FrameLayout {
 
     /// The name drawn at a window point, unlike `cp_for_point`, which gives
     /// the nearest text to anywhere. `names` are in document order.
-    pub fn name_at_point(&self, pt: Point<Pixels>, names: &[MentionSpan], paras: &Paragraphs) -> Option<Name> {
+    pub fn name_at_point(&self, pt: Point<Pixels>, names: &[MentionSpan], paras: &Rc<Paragraphs>) -> Option<Name> {
         let y = pt.y - self.origin.y;
         let ix = self.paras.partition_point(|pl| pl.y + pl.height <= y);
         let para = paras.get(ix)?;
@@ -720,6 +730,7 @@ impl Element for ProseElement {
             let line_height = CARD_FONT * 1.4;
             let mut next_y = origin.y;
             let frame_tmp = FrameLayout {
+                text: paras.clone(),
                 bounds_origin: bounds.origin,
                 origin,
                 wrap_width,
@@ -786,6 +797,7 @@ impl Element for ProseElement {
         }
 
         let frame = FrameLayout {
+            text: paras.clone(),
             bounds_origin: bounds.origin,
             origin,
             wrap_width,
