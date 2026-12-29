@@ -12,7 +12,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use wordy_doc::chrono::{Datelike as _, Duration, NaiveDate};
-use wordy_doc::momentum::{date_str, parse_date, today};
+use wordy_doc::momentum::{date_str, parse_deadline, parse_goal, today};
 use wordy_doc::{Goals, NodeKind, Space, Status, TreeID};
 
 use super::section;
@@ -39,11 +39,62 @@ struct Day {
     words: f64,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum GoalKind {
+    Daily,
+    Manuscript,
+    Deadline,
+}
+
+impl GoalKind {
+    const ALL: [GoalKind; 3] = [GoalKind::Daily, GoalKind::Manuscript, GoalKind::Deadline];
+
+    fn label(self) -> &'static str {
+        match self {
+            GoalKind::Daily => "Daily goal",
+            GoalKind::Manuscript => "Manuscript",
+            GoalKind::Deadline => "Deadline",
+        }
+    }
+
+    fn example(self) -> &'static str {
+        match self {
+            GoalKind::Daily => "e.g. 500",
+            GoalKind::Manuscript => "e.g. 80,000",
+            GoalKind::Deadline => "e.g. 31 December 2026",
+        }
+    }
+
+    fn text(self, goals: &Goals) -> String {
+        match self {
+            GoalKind::Daily => goals.daily.map(|n| n.to_string()),
+            GoalKind::Manuscript => goals.manuscript.map(|n| n.to_string()),
+            GoalKind::Deadline => goals.deadline.map(date_str),
+        }
+        .unwrap_or_default()
+    }
+
+    fn read(self, text: &str, goals: &mut Goals) -> Result<(), &'static str> {
+        match self {
+            GoalKind::Daily => goals.daily = parse_goal(text)?,
+            GoalKind::Manuscript => goals.manuscript = parse_goal(text)?,
+            GoalKind::Deadline => goals.deadline = parse_deadline(text)?,
+        }
+        Ok(())
+    }
+}
+
+struct GoalField {
+    kind: GoalKind,
+    input: Entity<InputState>,
+    /// Text as last loaded or saved, so leaving an untouched field cannot undo a synced change.
+    saved: String,
+    error: Option<&'static str>,
+}
+
 pub struct HomePanel {
     project: SharedProject,
-    daily: Entity<InputState>,
-    manuscript: Entity<InputState>,
-    deadline: Entity<InputState>,
+    goal_fields: Vec<GoalField>,
     /// The only tab in the centre, so the tab bar needs its own close button.
     sole_tab: bool,
     pub focus: FocusHandle,
@@ -53,36 +104,37 @@ pub struct HomePanel {
 impl HomePanel {
     pub fn new(project: SharedProject, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let goals = project.project.goals();
-        let opt = |v: Option<i64>| v.map(|x| x.to_string()).unwrap_or_default();
-        let daily = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(opt(goals.daily))
-                .placeholder("words / day")
-        });
-        let manuscript = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(opt(goals.manuscript))
-                .placeholder("total words")
-        });
-        let deadline = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(goals.deadline.map(date_str).unwrap_or_default())
-                .placeholder("YYYY-MM-DD")
-        });
-
-        let mut subs = Vec::new();
-        for input in [&daily, &manuscript, &deadline] {
-            subs.push(cx.subscribe_in(input, window, |this, _, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change | InputEvent::PressEnter { .. }) {
-                    this.apply_goals(cx);
+        let goal_fields: Vec<GoalField> = GoalKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let saved = kind.text(&goals);
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .default_value(saved.clone())
+                        .placeholder(kind.example())
+                });
+                GoalField {
+                    kind,
+                    input,
+                    saved,
+                    error: None,
                 }
-            }));
-        }
+            })
+            .collect();
+        let subs = goal_fields
+            .iter()
+            .map(|field| {
+                let kind = field.kind;
+                cx.subscribe_in(&field.input, window, move |this, _, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        this.save_goal(kind, window, cx);
+                    }
+                })
+            })
+            .collect();
         Self {
             project,
-            daily,
-            manuscript,
-            deadline,
+            goal_fields,
             sole_tab: false,
             focus: cx.focus_handle(),
             _subs: subs,
@@ -103,33 +155,25 @@ impl HomePanel {
         cx.notify();
     }
 
-    /// Read the three goal inputs; ignore fields that do not parse yet.
-    fn apply_goals(&mut self, cx: &mut Context<Self>) {
-        let num = |s: &Entity<InputState>, cx: &App| -> Result<Option<i64>, ()> {
-            let v = s.read(cx).value().trim().to_string();
-            if v.is_empty() {
-                Ok(None)
-            } else {
-                v.parse::<i64>().map(|n| Some(n).filter(|n| *n > 0)).map_err(|_| ())
-            }
+    fn save_goal(&mut self, kind: GoalKind, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self.goal_fields.iter_mut().find(|f| f.kind == kind) else {
+            return;
         };
+        let text = field.input.read(cx).value().trim().to_string();
+        field.error = None;
+        cx.notify();
+        if text == field.saved {
+            return;
+        }
         let current = self.project.project.goals();
-        let daily = num(&self.daily, cx).unwrap_or(current.daily);
-        let manuscript = num(&self.manuscript, cx).unwrap_or(current.manuscript);
-        let dl = self.deadline.read(cx).value().trim().to_string();
-        let deadline = if dl.is_empty() {
-            None
-        } else {
-            match parse_date(&dl) {
-                Some(d) => Some(d),
-                None => current.deadline,
-            }
-        };
-        let goals = Goals {
-            daily,
-            manuscript,
-            deadline,
-        };
+        let mut goals = current.clone();
+        if let Err(help) = kind.read(&text, &mut goals) {
+            field.error = Some(help);
+            return;
+        }
+        field.saved = kind.text(&goals);
+        let saved = field.saved.clone();
+        field.input.update(cx, |s, cx| s.set_value(saved, window, cx));
         if goals != current {
             if let Err(e) = self.project.project.set_goals(&goals) {
                 tracing::error!("set goals: {e:#}");
@@ -243,17 +287,19 @@ impl HomePanel {
                 goal_box = goal_box.child(div().text_sm().child(line));
             }
         }
-        let field = |label: &str, input: &Entity<InputState>, w: f32| {
+        let danger = theme.danger;
+        goal_box = goal_box.children(self.goal_fields.iter().map(|field| {
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(div().w(px(90.)).text_xs().text_color(muted).child(label.to_string()))
-                .child(div().w(px(w)).child(Input::new(input).small()))
-        };
-        goal_box = goal_box
-            .child(field("Daily goal", &self.daily, 120.))
-            .child(field("Manuscript", &self.manuscript, 120.))
-            .child(field("Deadline", &self.deadline, 140.));
+                .child(div().w(px(90.)).text_xs().text_color(muted).child(field.kind.label()))
+                .child(div().w(px(180.)).child(Input::new(&field.input).small()))
+                .children(
+                    field
+                        .error
+                        .map(|help| div().flex_1().min_w_0().text_xs().text_color(danger).child(help)),
+                )
+        }));
 
         // ---- structure ----
         // Chapters are rows; scenes sitting directly under the root (not yet
@@ -685,7 +731,10 @@ impl gpui_kit::component::dock::BasePanel for HomePanel {
             cx.notify();
         }
     }
-    fn on_removed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for kind in GoalKind::ALL {
+            self.save_goal(kind, window, cx);
+        }
         cx.emit(HomeEvent::Closed);
     }
 }

@@ -61,6 +61,101 @@ pub fn today() -> NaiveDate {
     chrono::Local::now().date_naive()
 }
 
+const GOAL_HELP: &str = "Not saved. Type a whole number, such as 80,000 or 80k.";
+const DEADLINE_HELP: &str = "Not saved. Write the month as a word, such as 31 December 2026, or use 2026-12-31.";
+const NO_SUCH_DATE: &str = "Not saved. There is no such date.";
+
+/// A word goal as people type it: `80000`, `80,000`, `80 000` or `80k`.
+/// Empty or zero means no goal; the error says what to type instead.
+pub fn parse_goal(s: &str) -> Result<Option<i64>, &'static str> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let (number, scale) = match s.strip_suffix(['k', 'K']) {
+        Some(rest) => (rest.trim_end(), 1000),
+        None => (s, 1),
+    };
+    let digits = match number.find(|c: char| c == ',' || c.is_whitespace()) {
+        Some(at) => {
+            let separator = number[at..].chars().next().unwrap_or(',');
+            let groups: Vec<&str> = number.split(separator).collect();
+            if !(1..=3).contains(&groups[0].len()) || groups[1..].iter().any(|g| g.len() != 3) {
+                return Err(GOAL_HELP);
+            }
+            groups.concat()
+        }
+        None => number.to_string(),
+    };
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(GOAL_HELP);
+    }
+    let goal = digits.parse::<i64>().ok().and_then(|n| n.checked_mul(scale));
+    goal.map(|n| Some(n).filter(|n| *n > 0)).ok_or(GOAL_HELP)
+}
+
+/// A deadline as people type it: year first in digits, or the month as a word.
+/// `5/12/2026` is refused, since it is a different day in different countries.
+pub fn parse_deadline(s: &str) -> Result<Option<NaiveDate>, &'static str> {
+    let parts: Vec<&str> = s
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '/' | '-' | '.'))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return if s.trim().is_empty() {
+            Ok(None)
+        } else {
+            Err(DEADLINE_HELP)
+        };
+    }
+    let [a, b, c] = parts[..] else {
+        return Err(DEADLINE_HELP);
+    };
+    let year = |p: &str| number(p).filter(|_| p.len() == 4);
+    let day = |p: &str| {
+        let p = p.to_ascii_lowercase();
+        let digits = ["st", "nd", "rd", "th"].iter().find_map(|end| p.strip_suffix(end));
+        let digits = digits.unwrap_or(&p);
+        number(digits).filter(|_| digits.len() <= 2)
+    };
+    let short = |p: &str| number(p).filter(|_| p.len() <= 2);
+    let (y, m, d) = if let (Some(y), Some(m), Some(d)) = (year(a), short(b).or_else(|| month(b)), day(c)) {
+        (y, m, d)
+    } else if let (Some(d), Some(m), Some(y)) = (day(a), month(b), year(c)) {
+        (y, m, d)
+    } else if let (Some(m), Some(d), Some(y)) = (month(a), day(b), year(c)) {
+        (y, m, d)
+    } else {
+        return Err(DEADLINE_HELP);
+    };
+    NaiveDate::from_ymd_opt(y as i32, m, d).map(Some).ok_or(NO_SUCH_DATE)
+}
+
+fn number(s: &str) -> Option<u32> {
+    s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse().ok()).flatten()
+}
+
+/// `dec`, `sept` and `December` alike; under three letters is a guess.
+fn month(s: &str) -> Option<u32> {
+    const NAMES: [&str; 12] = [
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
+    let s = s.to_ascii_lowercase();
+    let ix = NAMES.iter().position(|name| s.len() >= 3 && name.starts_with(&s))?;
+    Some(ix as u32 + 1)
+}
+
 // ---- settings -------------------------------------------------------------
 
 /// Project-wide writing goals.
@@ -508,6 +603,63 @@ mod tests {
         assert_eq!(g.required_pace(0, d("2027-01-01")), None);
         p.set_goals(&Goals::default()).unwrap();
         assert_eq!(p.goals(), Goals::default());
+    }
+
+    #[test]
+    fn goals_as_people_type_them() {
+        for s in ["80000", "80,000", "80 000", "80\u{a0}000", "80k", "80 K", " 80,000 "] {
+            assert_eq!(parse_goal(s), Ok(Some(80_000)), "{s:?}");
+        }
+        assert_eq!(parse_goal("1,250,000"), Ok(Some(1_250_000)));
+        assert_eq!(parse_goal(""), Ok(None));
+        assert_eq!(parse_goal("0"), Ok(None));
+        for s in [
+            "80,",
+            "80,00",
+            "8000,000",
+            "1,250 000",
+            ",000",
+            "80.000",
+            "2.5k",
+            "-500",
+            "lots",
+            "k",
+            "99999999999999999999",
+        ] {
+            assert_eq!(parse_goal(s), Err(GOAL_HELP), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn deadlines_as_people_type_them() {
+        for s in [
+            "2026-12-31",
+            "2026/12/31",
+            "31 December 2026",
+            "31st dec 2026",
+            "31-Dec-2026",
+            "Dec 31, 2026",
+            "December 31st 2026",
+            "2026 December 31",
+        ] {
+            assert_eq!(parse_deadline(s), Ok(Some(d("2026-12-31"))), "{s:?}");
+        }
+        assert_eq!(parse_deadline("1 Sept 2027"), Ok(Some(d("2027-09-01"))));
+        assert_eq!(parse_deadline("  "), Ok(None));
+        for s in [
+            "5/12/2026",
+            "31/12/2026",
+            "12-31-2026",
+            "31 December",
+            "31 Dec 26",
+            "3 Ju 2026",
+            "20261231",
+            "soon",
+            "-",
+        ] {
+            assert_eq!(parse_deadline(s), Err(DEADLINE_HELP), "{s:?}");
+        }
+        assert_eq!(parse_deadline("31 February 2027"), Err(NO_SUCH_DATE));
     }
 
     #[test]

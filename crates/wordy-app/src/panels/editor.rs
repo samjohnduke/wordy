@@ -9,6 +9,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Selectable
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use wordy_doc::loro::LoroText;
+use wordy_doc::momentum::parse_goal;
 use wordy_doc::{storage, Block, Highlight, NodeKind, Project, Status, TreeID, Version};
 use wordy_editor::CursorMarks;
 use wordy_editor::{
@@ -48,6 +49,9 @@ struct FindBar {
 /// The status / goal / tags / versions strip above a scene or note.
 struct MetaBar {
     goal: Entity<InputState>,
+    /// Text as last loaded or saved, so leaving an untouched field cannot undo a synced change.
+    goal_saved: String,
+    goal_error: Option<&'static str>,
     tag: Entity<InputState>,
     /// Inline label input while saving a version.
     version_label: Option<(Entity<InputState>, Subscription)>,
@@ -109,23 +113,15 @@ impl EditorPanel {
                 .and_then(|n| n.word_goal())
                 .map(|g| g.to_string())
                 .unwrap_or_default();
-            let goal = cx.new(|cx| InputState::new(window, cx).default_value(goal_seed).placeholder("goal"));
+            let goal = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(goal_seed.clone())
+                    .placeholder("goal")
+            });
             let tag = cx.new(|cx| InputState::new(window, cx).placeholder("+ tag"));
-            let s1 = cx.subscribe_in(&goal, window, move |this, input, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    let v = input.read(cx).value().trim().to_string();
-                    let parsed = if v.is_empty() { None } else { v.parse::<i64>().ok() };
-                    if !v.is_empty() && parsed.is_none() {
-                        return;
-                    }
-                    if let Ok(node) = this.project.project.node(id) {
-                        if node.word_goal() != parsed {
-                            if let Err(e) = node.set_word_goal(parsed) {
-                                tracing::error!("word goal: {e:#}");
-                            }
-                            this.meta_changed(cx);
-                        }
-                    }
+            let s1 = cx.subscribe_in(&goal, window, |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.save_goal(window, cx);
                 }
             });
             let s2 = cx.subscribe_in(&tag, window, move |this, input, ev: &InputEvent, window, cx| {
@@ -144,6 +140,8 @@ impl EditorPanel {
             });
             MetaBar {
                 goal,
+                goal_saved: goal_seed,
+                goal_error: None,
                 tag,
                 version_label: None,
                 _subs: vec![s1, s2],
@@ -197,6 +195,34 @@ impl EditorPanel {
         self.project.project.commit_meta();
         cx.emit(EditorPanelEvent::MetaChanged);
         cx.notify();
+    }
+
+    fn save_goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(meta), Some(id)) = (&mut self.meta, self.node) else {
+            return;
+        };
+        let text = meta.goal.read(cx).value().trim().to_string();
+        meta.goal_error = None;
+        cx.notify();
+        if text == meta.goal_saved {
+            return;
+        }
+        let goal = match parse_goal(&text) {
+            Ok(goal) => goal,
+            Err(help) => {
+                meta.goal_error = Some(help);
+                return;
+            }
+        };
+        let saved = goal.map(|g| g.to_string()).unwrap_or_default();
+        meta.goal_saved = saved.clone();
+        meta.goal.update(cx, |s, cx| s.set_value(saved, window, cx));
+        if let Ok(node) = self.project.project.node(id) {
+            if let Err(e) = node.set_word_goal(goal) {
+                tracing::error!("word goal: {e:#}");
+            }
+        }
+        self.meta_changed(cx);
     }
 
     fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
@@ -635,7 +661,8 @@ impl EditorPanel {
         };
         bar = bar
             .child(div().text_color(muted).child(goal_txt))
-            .child(div().w(px(64.)).child(Input::new(&meta.goal).xsmall()));
+            .child(div().w(px(64.)).child(Input::new(&meta.goal).xsmall()))
+            .children(meta.goal_error.map(|help| div().text_color(theme.danger).child(help)));
 
         // Tags
         let mut tags = h_flex().gap_1().items_center().flex_wrap();
@@ -1061,7 +1088,8 @@ impl BasePanel for EditorPanel {
             cx.emit(EditorPanelEvent::Activated);
         }
     }
-    fn on_removed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_goal(window, cx);
         cx.emit(EditorPanelEvent::Closed);
     }
 }
