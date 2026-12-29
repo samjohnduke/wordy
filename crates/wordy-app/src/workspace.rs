@@ -2861,14 +2861,14 @@ mod tests {
             [
                 "Search the project",
                 "Save now",
-                "Export book",
+                "Export book…",
                 "New project…",
-                "Open a project folder…",
+                "Open project…",
                 "Find",
                 "Next match",
                 "Previous match",
                 "Select all",
-                "Show / hide resolved comments",
+                "Show or hide resolved comments",
                 "Show the card for the name at the cursor",
             ]
         );
