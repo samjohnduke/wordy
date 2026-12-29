@@ -24,8 +24,23 @@ use crate::projects;
 use crate::sync::{CloudStatus, CloudSyncStatus, SyncManager};
 use crate::updates::{self, Status};
 
-/// What an Appearance choice does when picked.
+/// What a plus or minus button does.
 type Pick = Box<dyn Fn(&mut Window, &mut App)>;
+
+/// One option of several, filled when chosen: `toggled` only tells screen readers.
+fn choice(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    pick: impl Fn(&mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(id)
+        .small()
+        .label(label)
+        .map(|b| if on { b.primary() } else { b.outline() })
+        .toggled(on)
+        .on_click(move |_, window, cx| pick(window, cx))
+}
 
 /// The families the font picker offers: the bundled serif first, then every
 /// family the text system knows, installed or dropped into the fonts folder.
@@ -871,14 +886,6 @@ impl SettingsPanel {
         let danger = cx.theme().danger;
         let prefs = Prefs::global(cx).clone();
         let user_themes = UserThemes::global(cx).clone();
-        let choice = |id: &'static str, label: SharedString, on: bool, pick: Pick| {
-            Button::new(id)
-                .outline()
-                .small()
-                .label(label)
-                .toggled(on)
-                .on_click(move |_, window, cx| pick(window, cx))
-        };
         let family_box = section("Theme", cx)
             .child(
                 div()
@@ -898,24 +905,19 @@ impl SettingsPanel {
                             ThemeFamily::HighContrast => "family-high-contrast",
                             ThemeFamily::User(_) => "family-user",
                         };
-                        choice(
-                            id,
-                            f.label().into(),
-                            prefs.theme == f,
-                            Box::new(move |window, cx| Prefs::update(Some(window), cx, |p| p.theme = f.clone())),
-                        )
+                        choice(id, f.label(), prefs.theme == f, move |window, cx| {
+                            Prefs::update(Some(window), cx, |p| p.theme = f.clone())
+                        })
                     }))
                     .children(user_themes.sets.iter().map(|set| {
                         let family = ThemeFamily::User(set.name.clone());
                         let on = prefs.theme == family;
-                        Button::new(format!("family-user-{}", set.name))
-                            .outline()
-                            .small()
-                            .label(set.name.clone())
-                            .toggled(on)
-                            .on_click(move |_, window, cx| {
-                                Prefs::update(Some(window), cx, |p| p.theme = family.clone())
-                            })
+                        choice(
+                            format!("family-user-{}", set.name),
+                            set.name.clone(),
+                            on,
+                            move |window, cx| Prefs::update(Some(window), cx, |p| p.theme = family.clone()),
+                        )
                     })),
             )
             .child(div().text_xs().text_color(muted).child(prefs.theme.blurb(cx)));
@@ -999,12 +1001,9 @@ impl SettingsPanel {
                     Appearance::Light => "theme-light",
                     Appearance::Dark => "theme-dark",
                 };
-                choice(
-                    id,
-                    a.label().into(),
-                    prefs.appearance == a,
-                    Box::new(move |window, cx| Prefs::update(Some(window), cx, |p| p.appearance = a)),
-                )
+                choice(id, a.label(), prefs.appearance == a, move |window, cx| {
+                    Prefs::update(Some(window), cx, |p| p.appearance = a)
+                })
             })));
         let scroll_box = section("Scrollbars", cx)
             .child(
@@ -1023,12 +1022,9 @@ impl SettingsPanel {
                             Scrollbars::Hover => "scroll-hover",
                             Scrollbars::Always => "scroll-always",
                         };
-                        choice(
-                            id,
-                            s.label().into(),
-                            prefs.scrollbars == s,
-                            Box::new(move |window, cx| Prefs::update(Some(window), cx, |p| p.scrollbars = s)),
-                        )
+                        choice(id, s.label(), prefs.scrollbars == s, move |window, cx| {
+                            Prefs::update(Some(window), cx, |p| p.scrollbars = s)
+                        })
                     })),
             );
         v_flex()
@@ -1195,12 +1191,9 @@ impl SettingsPanel {
                             ParagraphStyle::Indent => "para-indent",
                             ParagraphStyle::Spaced => "para-spaced",
                         };
-                        Button::new(id)
-                            .outline()
-                            .small()
-                            .label(s.label())
-                            .toggled(text.paragraphs == s)
-                            .on_click(move |_, window, cx| Prefs::update(Some(window), cx, |p| p.text.paragraphs = s))
+                        choice(id, s.label(), text.paragraphs == s, move |window, cx| {
+                            Prefs::update(Some(window), cx, |p| p.text.paragraphs = s)
+                        })
                     })),
             );
         let reset = h_flex().child(
