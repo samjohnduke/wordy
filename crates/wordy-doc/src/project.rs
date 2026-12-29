@@ -787,6 +787,7 @@ mod tests {
         let theirs = Project::new_in_memory("Shared").unwrap();
         let ours = Project::new_in_memory("Ours").unwrap();
         ours.import_bytes(&theirs.export_snapshot().unwrap()).unwrap();
+        theirs.import_bytes(&ours.export_snapshot().unwrap()).unwrap();
         let root = theirs.root(Space::Manuscript);
         let updates: Vec<Vec<u8>> = ["One", "Two", "Three"]
             .iter()
