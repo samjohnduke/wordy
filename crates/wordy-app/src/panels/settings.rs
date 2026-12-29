@@ -1474,7 +1474,7 @@ impl SettingsPanel {
                 vec![
                     (
                         j(&[m, shift, "D"]),
-                        "Focus mode: just the page, other paragraphs dimmed",
+                        "Focus mode: just the page, other paragraphs dimmed (Esc leaves)",
                     ),
                     (
                         j(&[m, shift, "Y"]),

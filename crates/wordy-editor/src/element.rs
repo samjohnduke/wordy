@@ -420,13 +420,18 @@ impl ProseElement {
             });
         }
         if !mentions.is_empty() {
-            runs = Self::decorate_mentions(runs, mentions, pal);
+            runs = Self::decorate_mentions(runs, mentions, dim, pal);
         }
         (SharedString::from(para.text.clone()), runs)
     }
 
     /// Split runs at decoration boundaries and underline the decorated spans.
-    fn decorate_mentions(runs: Vec<TextRun>, mentions: &[(Range<usize>, Underline)], pal: &Palette) -> Vec<TextRun> {
+    fn decorate_mentions(
+        runs: Vec<TextRun>,
+        mentions: &[(Range<usize>, Underline)],
+        dim: bool,
+        pal: &Palette,
+    ) -> Vec<TextRun> {
         let mut cuts: Vec<usize> = mentions.iter().flat_map(|(r, _)| [r.start, r.end]).collect();
         cuts.sort_unstable();
         cuts.dedup();
@@ -452,8 +457,8 @@ impl ProseElement {
             if let Some((_, kind)) = mentions.iter().find(|(m, _)| m.start <= r.start && r.end <= m.end) {
                 if run.underline.is_none() {
                     let (color, wavy) = match kind {
-                        Underline::Mention => (pal.mention, false),
-                        Underline::Ambiguous => (pal.ambiguous, true),
+                        Underline::Mention => (if dim { pal.dim } else { pal.mention }, false),
+                        Underline::Ambiguous => (if dim { pal.dim } else { pal.ambiguous }, true),
                         Underline::Spelling => (pal.spelling, true),
                     };
                     run.underline = Some(UnderlineStyle {

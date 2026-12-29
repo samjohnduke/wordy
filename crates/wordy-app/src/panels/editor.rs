@@ -986,14 +986,17 @@ impl EditorPanel {
         cx.notify();
     }
 
-    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find.take().is_some() {
-            if let Some(editor) = &self.editor {
-                editor.update(cx, |e, cx| e.set_search(None, false, cx));
-            }
-            self.focus_editor(window, cx);
-            cx.notify();
+    /// False if the find bar was not open.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.find.take().is_none() {
+            return false;
         }
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |e, cx| e.set_search(None, false, cx));
+        }
+        self.focus_editor(window, cx);
+        cx.notify();
+        true
     }
 
     fn step(&mut self, dir: i32, cx: &mut Context<Self>) {
@@ -1077,7 +1080,9 @@ impl EditorPanel {
                     .xsmall()
                     .icon(IconName::Close)
                     .tooltip("Close")
-                    .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_find(window, cx);
+                    }))
                     .into_any_element(),
             ]));
         if bar.show_replace {
@@ -1176,8 +1181,8 @@ impl Render for EditorPanel {
                 .on_action(cx.listener(|this, _: &FindNext, _, cx| this.step(1, cx)))
                 .on_action(cx.listener(|this, _: &FindPrev, _, cx| this.step(-1, cx)))
                 .on_action(cx.listener(|this, _: &CloseFind, window, cx| {
-                    if !this.dismiss_name_card(cx) {
-                        this.close_find(window, cx);
+                    if !this.dismiss_name_card(cx) && !this.close_find(window, cx) {
+                        cx.propagate();
                     }
                 }))
                 .children(self.render_find_bar(cx))

@@ -2,6 +2,7 @@
 //! that jumps to any scene, entity or note. It is not a panel, so it carries
 //! no tab bar; the dock renderer overlays it on an empty centre.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -249,11 +250,22 @@ pub struct WordyDockRenderer {
     skin: Rc<DockSkin>,
     empty: Entity<EmptyCenter>,
     area: WeakEntity<DockArea>,
+    tabs_hidden: Rc<Cell<bool>>,
 }
 
 impl WordyDockRenderer {
-    pub fn new(skin: Rc<DockSkin>, empty: Entity<EmptyCenter>, area: WeakEntity<DockArea>) -> Self {
-        Self { skin, empty, area }
+    pub fn new(
+        skin: Rc<DockSkin>,
+        empty: Entity<EmptyCenter>,
+        area: WeakEntity<DockArea>,
+        tabs_hidden: Rc<Cell<bool>>,
+    ) -> Self {
+        Self {
+            skin,
+            empty,
+            area,
+            tabs_hidden,
+        }
     }
 }
 
@@ -295,6 +307,7 @@ impl DockAreaRenderer for WordyDockRenderer {
         Rc::new(super::tabs::WordyTabs::new(
             self.skin.tab_group_renderer(),
             self.area.clone(),
+            self.tabs_hidden.clone(),
         ))
     }
 }

@@ -23,15 +23,18 @@ const DRAG_PREVIEW_SIZE: Size<Pixels> = size(px(96.), px(30.));
 pub struct WordyTabs {
     skin: Rc<dyn TabGroupRenderer>,
     area: WeakEntity<DockArea>,
+    /// Focus mode shows no tab bars; the workspace sets this.
+    hidden: Rc<Cell<bool>>,
     scroll_handle: ScrollHandle,
     last_active_ix: Cell<Option<usize>>,
 }
 
 impl WordyTabs {
-    pub fn new(skin: Rc<dyn TabGroupRenderer>, area: WeakEntity<DockArea>) -> Self {
+    pub fn new(skin: Rc<dyn TabGroupRenderer>, area: WeakEntity<DockArea>, hidden: Rc<Cell<bool>>) -> Self {
         Self {
             skin,
             area,
+            hidden,
             scroll_handle: ScrollHandle::default(),
             last_active_ix: Cell::new(None),
         }
@@ -159,7 +162,7 @@ impl TabGroupRenderer for WordyTabs {
             .filter(|(_, panel)| panel.visible(cx))
             .map(|(ix, _)| ix)
             .collect();
-        if visible.is_empty() {
+        if visible.is_empty() || self.hidden.get() {
             return Empty.into_any_element();
         }
         let left_button = self.dock_toggle(DockPlacement::Left, group, cx);
