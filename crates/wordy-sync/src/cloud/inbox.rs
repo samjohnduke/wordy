@@ -49,15 +49,16 @@ impl Inbox {
     }
 
     /// Hand every update that still has to land to `apply`, which returns
-    /// the positions it could not apply. Returns how many landed.
-    pub fn apply(&mut self, apply: impl FnOnce(&[Vec<u8>]) -> Vec<usize>) -> usize {
+    /// the positions it could not apply and whether the project changed. That
+    /// is not the same as none failing: most of a replay is already here, and
+    /// part of an update can land without the rest. Returns whether it changed.
+    pub fn apply(&mut self, apply: impl FnOnce(&[Vec<u8>]) -> (Vec<usize>, bool)) -> bool {
         let mut updates = std::mem::take(&mut self.held);
         updates.append(&mut self.waiting);
         updates.sort();
         updates.dedup();
         let (seqs, bytes): (Vec<u64>, Vec<Vec<u8>>) = updates.into_iter().unzip();
-        let failed = apply(&bytes);
-        let landed = bytes.len() - failed.len();
+        let (failed, changed) = apply(&bytes);
         self.held = seqs
             .into_iter()
             .zip(bytes)
@@ -65,8 +66,8 @@ impl Inbox {
             .filter(|(i, _)| failed.contains(i))
             .map(|(_, update)| update)
             .collect();
-        self.unsaved |= landed > 0;
-        landed
+        self.unsaved |= changed;
+        changed
     }
 
     /// The project was saved with everything applied so far.
@@ -106,7 +107,7 @@ mod tests {
         let mut inbox = Inbox::new(4);
         inbox.receive(vec![update(5), update(6)]);
         assert_eq!(inbox.cursor(), Some(4), "delivered but not applied");
-        assert_eq!(inbox.apply(|_| vec![]), 2);
+        assert!(inbox.apply(|_| (vec![], true)));
         assert_eq!(inbox.cursor(), None, "applied but not saved");
         assert!(!inbox.settled());
         inbox.reached(7);
@@ -120,7 +121,7 @@ mod tests {
     fn a_bad_update_is_kept_and_the_others_land() {
         let mut inbox = Inbox::new(0);
         inbox.receive(vec![update(1), update(2), update(3)]);
-        assert_eq!(inbox.apply(|_| vec![1]), 2);
+        assert!(inbox.apply(|_| (vec![1], true)));
         inbox.saved();
         assert_eq!(inbox.cursor(), Some(1), "stops just before the bad one");
         assert!(!inbox.has_waiting(), "nothing asks for another try by itself");
@@ -129,7 +130,7 @@ mod tests {
         inbox.receive(vec![update(4)]);
         inbox.apply(|updates| {
             assert_eq!(updates, [vec![2], vec![4]], "tried again with the new one");
-            vec![]
+            (vec![], true)
         });
         inbox.saved();
         assert_eq!(inbox.cursor(), Some(4));
@@ -140,13 +141,21 @@ mod tests {
     fn a_held_update_sent_again_is_kept_once() {
         let mut inbox = Inbox::new(0);
         inbox.receive(vec![update(1)]);
-        inbox.apply(|_| vec![0]);
+        inbox.apply(|_| (vec![0], false));
         inbox.receive(vec![update(1)]);
         inbox.apply(|updates| {
             assert_eq!(updates.len(), 1);
-            vec![0]
+            (vec![0], false)
         });
         assert_eq!(inbox.cursor(), Some(0));
+    }
+
+    #[test]
+    fn a_replay_of_what_is_here_needs_no_save() {
+        let mut inbox = Inbox::new(0);
+        inbox.receive(vec![update(1), update(2)]);
+        assert!(!inbox.apply(|_| (vec![], false)));
+        assert_eq!(inbox.cursor(), Some(2));
     }
 
     #[test]

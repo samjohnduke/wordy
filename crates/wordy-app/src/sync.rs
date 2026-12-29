@@ -762,7 +762,7 @@ impl SyncManager {
     /// Import what the room delivered, save, and move the pushed version
     /// past the remote ops so they are not sent back. The workspace calls
     /// this from `RemoteReady` after noting where its carets are. Returns
-    /// how the save went, or `None` if nothing landed.
+    /// how the save went, or `None` if nothing here changed.
     pub fn apply_cloud(&mut self) -> Option<Result<()>> {
         let c = self.cloud.as_mut()?;
         if !c.inbox.has_waiting() {
@@ -770,9 +770,10 @@ impl SyncManager {
         }
         let p = &self.project.project;
         let before = p.doc.oplog_vv();
-        let landed = apply_updates(p, &mut c.inbox);
-        if landed == 0 {
+        if !apply_updates(p, &mut c.inbox) {
+            c.save_state();
             self.push_cloud();
+            self.maybe_compact();
             return None;
         }
         let after = p.doc.oplog_vv();
@@ -782,7 +783,6 @@ impl SyncManager {
         for (vv, _, _) in c.in_flight.iter_mut() {
             absorb_remote(vv, &before, &after);
         }
-        tracing::info!("applied {landed} cloud update(s)");
         let saved = p.save();
         match &saved {
             Ok(()) => self.project_saved(),
@@ -889,9 +889,11 @@ fn unsent(project: &Project, from: &VersionVector) -> Result<Option<Vec<u8>>> {
     Ok(Some(project.doc.export(mode)?))
 }
 
-/// Import what is in the inbox; whatever fails stays there.
-fn apply_updates(project: &Project, inbox: &mut Inbox) -> usize {
+/// Import what is in the inbox; whatever fails stays there. Returns whether
+/// the project changed.
+fn apply_updates(project: &Project, inbox: &mut Inbox) -> bool {
     inbox.apply(|updates| {
+        let before = project.doc.oplog_vv();
         let failed = project.import_many(updates).unwrap_or_else(|e| {
             tracing::error!("apply cloud updates: {e:#}");
             (0..updates.len()).collect()
@@ -899,7 +901,8 @@ fn apply_updates(project: &Project, inbox: &mut Inbox) -> usize {
         if !failed.is_empty() {
             tracing::warn!("holding {} cloud update(s) that could not be applied", failed.len());
         }
-        failed
+        let changed = project.doc.oplog_vv() != before;
+        (failed, changed)
     })
 }
 
@@ -907,9 +910,10 @@ impl EventEmitter<SyncEvent> for SyncManager {}
 
 #[cfg(test)]
 mod tests {
-    use super::{sync_off_reason, unsent, CloudSyncStatus};
+    use super::{apply_updates, sync_off_reason, unsent, CloudSyncStatus};
     use wordy_doc::{NodeKind, Project, Space};
-    use wordy_sync::loro::VersionVector;
+    use wordy_sync::cloud::Inbox;
+    use wordy_sync::loro::{ExportMode, VersionVector};
 
     #[test]
     fn only_edits_on_disk_go_up() {
@@ -934,6 +938,38 @@ mod tests {
         p.save().unwrap();
         theirs.import_bytes(&unsent(&p, &sent).unwrap().unwrap()).unwrap();
         assert_eq!(theirs.children(root).len(), 1);
+    }
+
+    fn copy_of(p: &Project, dir: &std::path::Path) -> Project {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(wordy_doc::storage::snapshot_path(dir), p.export_snapshot().unwrap()).unwrap();
+        Project::open(dir).unwrap()
+    }
+
+    #[test]
+    fn only_a_real_change_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ours = Project::create(&tmp.path().join("Ours"), "Novel").unwrap();
+        let theirs = copy_of(&ours, &tmp.path().join("Theirs"));
+        let third = copy_of(&ours, &tmp.path().join("Third"));
+        let root = ours.root(Space::Manuscript);
+        let mut inbox = Inbox::new(0);
+
+        inbox.receive(vec![(1, ours.export_snapshot().unwrap())]);
+        assert!(!apply_updates(&ours, &mut inbox), "all of it is here already");
+        assert_eq!(inbox.cursor(), Some(1));
+
+        theirs.create_node(root, NodeKind::Chapter, "Lost on the way").unwrap();
+        let lost = theirs.doc.oplog_vv();
+        theirs.create_node(root, NodeKind::Chapter, "Builds on it").unwrap();
+        third.create_node(root, NodeKind::Chapter, "Stands alone").unwrap();
+        third.import_bytes(&theirs.export_snapshot().unwrap()).unwrap();
+        inbox.receive(vec![(2, third.doc.export(ExportMode::updates(&lost)).unwrap())]);
+        assert!(apply_updates(&ours, &mut inbox), "a part landed");
+        assert_eq!(ours.children(root).len(), 1);
+        assert_eq!(inbox.cursor(), None, "and has to be saved");
+        inbox.saved();
+        assert_eq!(inbox.cursor(), Some(1), "the rest is still missing");
     }
 
     #[test]
