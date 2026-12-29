@@ -1879,9 +1879,6 @@ impl ProseEditor {
 
     /// Open the inline editor for a comment's text.
     pub fn begin_comment_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
-            return;
-        }
         let Some(comments) = &self.comments else {
             return;
         };
