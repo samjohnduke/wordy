@@ -707,15 +707,24 @@ impl SettingsPanel {
                     if d.current {
                         row = row.child(div().text_xs().text_color(muted).child("this machine"));
                     } else {
-                        let id = d.id.clone();
+                        let (id, name) = (d.id.clone(), d.name.clone());
                         row = row.child(
                             Button::new(ElementId::Name(format!("cloud-remove-{i}").into()))
                                 .small()
-                                .label("Remove")
+                                .label("Remove…")
                                 .disabled(busy)
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |_, _, window, cx| {
                                     let id = id.clone();
-                                    this.sync.update(cx, |m, cx| m.remove_cloud_device(&id, cx));
+                                    super::confirm(
+                                        &format!("Remove “{name}” from your account?"),
+                                        "It stops syncing until you link it again. The projects on it stay there.",
+                                        "Remove machine",
+                                        window,
+                                        cx,
+                                        move |this, cx| {
+                                            this.sync.update(cx, |m, cx| m.remove_cloud_device(&id, cx));
+                                        },
+                                    );
                                 })),
                         );
                     }
@@ -724,6 +733,7 @@ impl SettingsPanel {
                 if !devices.is_empty() {
                     card = card.child(rows);
                 }
+                let unlink_message = format!("Unlink “{}” from {}?", acct.device_name, acct.email);
                 card = card.child(
                     h_flex()
                         .gap_2()
@@ -739,10 +749,19 @@ impl SettingsPanel {
                         .child(
                             Button::new("cloud-unlink")
                                 .small()
-                                .label("Unlink this machine")
+                                .label("Unlink this machine…")
                                 .disabled(busy)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.sync.update(cx, |m, cx| m.unlink_cloud(cx));
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    super::confirm(
+                                        &unlink_message,
+                                        "This machine stops syncing until you link it again. Your projects stay on it.",
+                                        "Unlink",
+                                        window,
+                                        cx,
+                                        |this, cx| {
+                                            this.sync.update(cx, |m, cx| m.unlink_cloud(cx));
+                                        },
+                                    );
                                 })),
                         ),
                 );

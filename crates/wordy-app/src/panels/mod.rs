@@ -64,6 +64,25 @@ pub fn human_size(n: usize) -> String {
     }
 }
 
+/// Ask before something that cannot be taken back, then run `f` on the view.
+/// `action` is the button that goes ahead.
+pub fn confirm<T: 'static>(
+    message: &str,
+    detail: &str,
+    action: &str,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    f: impl FnOnce(&mut T, &mut Context<T>) + 'static,
+) {
+    let rx = window.prompt(PromptLevel::Warning, message, Some(detail), &[action, "Cancel"], cx);
+    cx.spawn(async move |this, cx| {
+        if rx.await == Ok(0) {
+            this.update(cx, f).ok();
+        }
+    })
+    .detach();
+}
+
 /// Boilerplate shared by every dock panel.
 macro_rules! impl_panel_boilerplate {
     ($ty:ty, $name:literal) => {

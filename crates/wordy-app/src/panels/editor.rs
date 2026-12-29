@@ -385,6 +385,18 @@ impl EditorPanel {
         cx.notify();
     }
 
+    fn ask_to_delete_version(&mut self, v: &Version, window: &mut Window, cx: &mut Context<Self>) {
+        let id = v.id.clone();
+        super::confirm(
+            &format!("Delete the version “{}”?", v.label),
+            "Your current text stays as it is. You can't undo this.",
+            "Delete version",
+            window,
+            cx,
+            move |this, cx| this.delete_version(&id, cx),
+        );
+    }
+
     fn delete_version(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Err(e) = self.project.project.remove_version(id) {
             tracing::error!("remove version: {e:#}");
@@ -722,8 +734,10 @@ impl EditorPanel {
                                 w2.update(cx, |p, cx| p.restore_version(&v2, cx)).ok().unwrap_or(())
                             }))
                             .separator()
-                            .item(PopupMenuItem::new("Delete").on_click(move |_, _, cx| {
-                                w3.update(cx, |p, cx| p.delete_version(&v3.id, cx)).ok().unwrap_or(())
+                            .item(PopupMenuItem::new("Delete…").on_click(move |_, window, cx| {
+                                w3.update(cx, |p, cx| p.ask_to_delete_version(&v3, window, cx))
+                                    .ok()
+                                    .unwrap_or(())
                             }))
                         });
                     }

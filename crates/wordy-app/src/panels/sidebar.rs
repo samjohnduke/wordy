@@ -41,6 +41,19 @@ fn creation_anchor(project: &Project, selected: Option<TreeID>, space: Space) ->
     selected.filter(|id| project.is_descendant(*id, root)).unwrap_or(root)
 }
 
+/// What to say before `id` and everything inside it is deleted for good.
+fn delete_warning(project: &Project, id: TreeID) -> Option<(String, String)> {
+    let title = project.node(id).ok()?.title();
+    let mut inside = 0;
+    project.walk(id, &mut |_, _| inside += 1);
+    let detail = match inside {
+        0 => "You can't undo this.".to_string(),
+        1 => "The 1 item inside it goes too. You can't undo this.".to_string(),
+        n => format!("The {n} items inside it go too. You can't undo this."),
+    };
+    Some((format!("Delete “{title}” permanently?"), detail))
+}
+
 /// The dragged row's floating preview.
 #[derive(Clone)]
 struct DragNode {
@@ -761,6 +774,15 @@ impl SidebarPanel {
         self.changed(cx);
     }
 
+    fn ask_to_delete_forever(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((message, detail)) = delete_warning(&self.project.project, id) else {
+            return;
+        };
+        super::confirm(&message, &detail, "Delete permanently", window, cx, move |this, cx| {
+            this.delete_forever(id, cx)
+        });
+    }
+
     fn delete_forever(&mut self, id: TreeID, cx: &mut Context<Self>) {
         if let Err(e) = self.project.project.delete_node(id) {
             tracing::error!("delete: {e:#}");
@@ -820,9 +842,13 @@ impl SidebarPanel {
                     move |_, _, cx| this.update(cx, |s, cx| s.restore(id, cx)).ok().unwrap_or(())
                 }))
                 .separator()
-                .item(PopupMenuItem::new("Delete permanently").on_click({
+                .item(PopupMenuItem::new("Delete permanently…").on_click({
                     let this = this.clone();
-                    move |_, _, cx| this.update(cx, |s, cx| s.delete_forever(id, cx)).ok().unwrap_or(())
+                    move |_, window, cx| {
+                        this.update(cx, |s, cx| s.ask_to_delete_forever(id, window, cx))
+                            .ok()
+                            .unwrap_or(())
+                    }
                 }));
         }
 
@@ -1264,7 +1290,7 @@ impl Render for SidebarPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{creation_anchor, NodeKind, Project, Space};
+    use super::{creation_anchor, delete_warning, NodeKind, Project, Space};
 
     #[test]
     fn new_items_go_beside_a_live_selection_in_the_visible_space() {
@@ -1285,5 +1311,21 @@ mod tests {
         p.delete_node(chapter).unwrap();
         assert_eq!(anchor(Some(chapter), Space::Manuscript), root);
         assert_eq!(anchor(Some(scene), Space::Manuscript), root);
+    }
+
+    #[test]
+    fn deleting_names_the_item_and_counts_what_goes_with_it() {
+        let p = Project::new_in_memory("t").unwrap();
+        let chapter = p
+            .create_node(p.root(Space::Manuscript), NodeKind::Chapter, "One")
+            .unwrap();
+        let detail = || delete_warning(&p, chapter).unwrap().1;
+        assert_eq!(delete_warning(&p, chapter).unwrap().0, "Delete “One” permanently?");
+        assert_eq!(detail(), "You can't undo this.");
+        p.create_node(chapter, NodeKind::Scene, "Dawn").unwrap();
+        assert_eq!(detail(), "The 1 item inside it goes too. You can't undo this.");
+        p.create_node(chapter, NodeKind::Scene, "Dusk").unwrap();
+        p.trash_node(chapter).unwrap();
+        assert_eq!(detail(), "The 2 items inside it go too. You can't undo this.");
     }
 }
