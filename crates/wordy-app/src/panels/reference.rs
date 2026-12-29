@@ -20,6 +20,8 @@ pub enum ReferenceEvent {
     Pin(TreeID),
     /// Replace the node's body with this saved version.
     RestoreVersion(Version),
+    /// Something to tell the user.
+    Notice(String),
 }
 
 struct Pinned {
@@ -78,6 +80,7 @@ impl ReferencePanel {
             Ok(x) => x,
             Err(e) => {
                 tracing::error!("version view: {e:#}");
+                cx.emit(ReferenceEvent::Notice(super::editor::unreadable_version(&v)));
                 return;
             }
         };

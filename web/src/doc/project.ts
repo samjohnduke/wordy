@@ -568,7 +568,16 @@ export class Project {
   /** Throws when the history the version points at has been pruned. */
   versionBody(version: Version): { text: string; delta: BodyDelta } {
     const { body } = this.mustGet(version.node);
-    const past = this.doc.forkAt(decodeFrontiers(version.frontiers));
+    // Not `forkAt`: it refuses every version once the history is trimmed.
+    const past = this.doc.fork();
+    try {
+      past.checkout(decodeFrontiers(version.frontiers));
+    } catch (cause) {
+      throw new Error(
+        `“${version.label}” can't be opened: the edit history it needs is no longer in this project.`,
+        { cause },
+      );
+    }
     const text = body && asText(past.getContainerById(body.id));
     return { text: text?.toString() ?? "", delta: text?.toDelta() ?? [] };
   }

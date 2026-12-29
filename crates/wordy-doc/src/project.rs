@@ -271,6 +271,15 @@ impl Project {
         if age_days <= PRUNE_AFTER_DAYS || self.doc.len_changes() < 2 {
             return Ok(None);
         }
+        // The oldest version can be what keeps the history long.
+        let trimmed = self
+            .doc
+            .export(ExportMode::shallow_snapshot(&self.trim_point()?))
+            .map_err(|e| anyhow!("export: {e}"))?;
+        let kept_from = LoroDoc::decode_import_blob_meta(&trimmed, false)?.partial_start_vv;
+        if kept_from == self.doc.shallow_since_vv().to_vv() {
+            return Ok(None);
+        }
         let before = self.history_stats();
         let after = self.compact_history()?;
         tracing::info!(
@@ -300,9 +309,8 @@ impl Project {
         }
     }
 
-    /// Discard edit history before the current version. The full file is
-    /// backed up to `snapshots/` first. Saved versions and comments are
-    /// ordinary data and are kept; only the CRDT op log shrinks.
+    /// Discard edit history from before the oldest saved version, or before
+    /// now if there is none. The full file is backed up to `snapshots/` first.
     ///
     /// Sync note: another machine can still exchange changes after this as
     /// long as it already has everything this copy has now. Compact right
@@ -312,9 +320,25 @@ impl Project {
             storage::backup(dir)?;
         }
         self.commit_meta();
-        *self.shallow_root.borrow_mut() = Some(self.doc.oplog_frontiers());
+        *self.shallow_root.borrow_mut() = Some(self.trim_point()?);
         self.save()?;
         Ok(self.history_stats())
+    }
+
+    /// The newest point that every readable version comes after: a version is
+    /// only a place in the history, so it goes when that does.
+    fn trim_point(&self) -> Result<Frontiers> {
+        let mut keep = self.doc.oplog_vv();
+        for version in self.versions() {
+            let Some(vv) = version.frontiers().ok().and_then(|f| self.doc.frontiers_to_vv(&f)) else {
+                continue;
+            };
+            keep = keep
+                .iter()
+                .filter_map(|(peer, end)| Some((*peer, *end.min(vv.get(peer)?))))
+                .collect();
+        }
+        Ok(self.doc.vv_to_frontiers(&keep))
     }
 
     /// Import another copy of this project (e.g. from the other machine). Loro merges.
@@ -1106,6 +1130,9 @@ mod tests {
         doc.set_next_commit_timestamp(long_ago);
         doc.get_text("scratch").insert(0, "first draft").unwrap();
         doc.commit();
+        // Without a clock, what follows is as old as the last change.
+        doc.set_record_timestamp(false);
+        doc.set_next_commit_timestamp(long_ago + 3600);
         let p = Project {
             doc,
             dir: Some(dir.clone()),
@@ -1124,7 +1151,9 @@ mod tests {
             body.insert(body.len_unicode(), &format!("w{i} ")).unwrap();
             p.doc.commit();
         }
+        let version = p.save_version(sc, "Draft 1").unwrap();
         body.insert(body.len_unicode(), "end").unwrap();
+        p.doc.set_next_commit_timestamp(long_ago + 7200);
         p.doc.commit();
         p.save().unwrap();
         assert!(p.history_age_days().unwrap() >= 399, "{:?}", p.history_age_days());
@@ -1144,6 +1173,8 @@ mod tests {
         assert!(
             p2.node(sc).unwrap().plain_text().contains("w0 w1") && p2.node(sc).unwrap().plain_text().contains("end")
         );
+        assert!(p2.version_text(&version).unwrap().contains("w0 w1"));
+        assert!(p2.history_age_days().unwrap() >= 399, "kept for the version");
         assert_eq!(p2.prune_if_old().unwrap(), None);
         assert_eq!(storage::backups(&dir).len(), 1);
 

@@ -98,6 +98,36 @@ describe("records", () => {
     expect(project.node(scene)!.text).toBe("First.");
   });
 
+  test("a version still opens after the history before it is trimmed", () => {
+    const { project, scene } = book();
+    write(project, scene, "Long ago.\n");
+    const frontiers = project.doc.frontiers();
+    write(project, scene, "First.\n");
+    project.saveVersion(scene, "Before");
+    write(project, scene, "Second.\n");
+    const trimmed = new Project(newDoc());
+    trimmed.doc.import(project.doc.export({ mode: "shallow-snapshot", frontiers }));
+    expect(trimmed.doc.isShallow()).toBe(true);
+    const [version] = trimmed.versions(scene);
+    expect(trimmed.versionBody(version!).text).toBe("First.\n");
+    expect(trimmed.node(scene)!.text).toBe("Second.");
+    trimmed.restoreVersion(version!);
+    expect(trimmed.node(scene)!.text).toBe("First.");
+  });
+
+  test("a version whose history is gone says so instead of opening empty", () => {
+    const { project, scene } = book();
+    write(project, scene, "First.\n");
+    project.saveVersion(scene, "Before");
+    write(project, scene, "Second.\n");
+    const trimmed = new Project(newDoc());
+    trimmed.doc.import(
+      project.doc.export({ mode: "shallow-snapshot", frontiers: project.doc.frontiers() }),
+    );
+    const [version] = trimmed.versions(scene);
+    expect(() => trimmed.versionBody(version!)).toThrow("can't be opened");
+  });
+
   test("renaming in the text changes links to that entity only", () => {
     const { project, scene } = book();
     const mara = project.createNode(project.root("world")!, "entity", "Mara");

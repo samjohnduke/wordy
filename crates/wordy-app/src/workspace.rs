@@ -432,6 +432,10 @@ impl Workspace {
                 ReferenceEvent::Open(id) => this.open_node(*id, window, cx),
                 ReferenceEvent::Pin(id) => this.pin_reference(*id, window, cx),
                 ReferenceEvent::RestoreVersion(v) => this.restore_version(v.clone(), window, cx),
+                ReferenceEvent::Notice(text) => {
+                    this.set_notice(Some(text.clone()));
+                    cx.notify();
+                }
             },
         );
         let empty_sub = cx.subscribe_in(&empty, window, |this, _, ev: &EmptyCenterEvent, window, cx| match ev {
