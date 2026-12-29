@@ -19,6 +19,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::empty::{EmptyCenter, EmptyCenterEvent};
+use crate::side_panels::Side;
 
 const DRAG_PREVIEW_SIZE: Size<Pixels> = size(px(96.), px(30.));
 const MAX_TAB_WIDTH: Pixels = px(180.);
@@ -81,14 +82,14 @@ impl WordyTabs {
             return None;
         }
         let open = area.is_dock_open(placement);
-        let (icon, tooltip) = match (placement, open) {
-            (DockPlacement::Left, true) => (IconName::PanelLeft, "Hide the sidebar"),
-            (DockPlacement::Left, false) => (IconName::PanelLeftOpen, "Show the sidebar"),
-            (DockPlacement::Right, true) => (IconName::PanelRight, "Hide the reference pane"),
-            (DockPlacement::Right, false) => (IconName::PanelRightOpen, "Show the reference pane"),
+        let (side, icon, tooltip) = match (placement, open) {
+            (DockPlacement::Left, true) => (Side::Left, IconName::PanelLeft, "Hide the sidebar"),
+            (DockPlacement::Left, false) => (Side::Left, IconName::PanelLeftOpen, "Show the sidebar"),
+            (DockPlacement::Right, true) => (Side::Right, IconName::PanelRight, "Hide the reference pane"),
+            (DockPlacement::Right, false) => (Side::Right, IconName::PanelRightOpen, "Show the reference pane"),
             _ => return None,
         };
-        let area = self.area.clone();
+        let empty = self.empty.clone();
         Some(
             Button::new(SharedString::from(format!("toggle-dock:{placement:?}")))
                 .icon(icon)
@@ -96,9 +97,7 @@ impl WordyTabs {
                 .ghost()
                 .tab_stop(false)
                 .tooltip(tooltip)
-                .on_click(move |_, window, cx| {
-                    _ = area.update(cx, |area, cx| area.toggle_dock(placement, window, cx));
-                }),
+                .on_click(move |_, _, cx| empty.update(cx, |_, cx| cx.emit(EmptyCenterEvent::TogglePanel(side)))),
         )
     }
 }

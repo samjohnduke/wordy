@@ -21,6 +21,7 @@ use gpui_kit::*;
 use wordy_doc::{NodeKind, Project, Space, TreeID};
 
 use crate::app::SharedProject;
+use crate::side_panels::Side;
 use crate::workspace::match_rank;
 
 /// How many matches the empty centre lists.
@@ -34,6 +35,8 @@ pub enum EmptyCenterEvent {
     StartWriting,
     /// The tab this covers was clicked.
     Uncover,
+    /// A side panel's button in the tab bar was clicked.
+    TogglePanel(Side),
 }
 
 /// Where the empty centre is drawn, if anywhere.
