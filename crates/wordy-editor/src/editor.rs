@@ -152,6 +152,11 @@ impl RichFragment {
     }
 }
 
+/// One line short of the view, so a line stays on screen to read on from.
+fn page_distance(view_height: Pixels, line_height: Pixels) -> Pixels {
+    (view_height - line_height).max(line_height)
+}
+
 /// Put back the comments of a fragment just inserted at `at`. A comment that
 /// is already on some text stays there, so pasting twice does not share it.
 fn restore_comments(text: &LoroText, at: usize, frag: &RichFragment, exists: impl Fn(&str) -> bool) {
@@ -2015,12 +2020,13 @@ impl ProseEditor {
             .unwrap_or_else(|| self.paragraph_range_at(cp).end)
     }
 
-    fn vertical(&mut self, dir: i32) -> Option<usize> {
+    /// The offset `distance` below the caret, given the caret's line height.
+    fn vertical(&mut self, distance: impl FnOnce(Pixels) -> Pixels) -> Option<usize> {
         let frame = self.frame.borrow();
         let f = frame.as_ref()?;
         let (pt, lh) = f.point_for_cp(self.sel.head, &self.paras)?;
         let x = *self.goal_x.get_or_insert(pt.x);
-        let y = pt.y + lh * 0.5 + lh * dir as f32;
+        let y = pt.y + lh * 0.5 + distance(lh);
         Some(f.cp_for_point(point(x, y), &self.paras))
     }
 
@@ -2042,8 +2048,37 @@ impl ProseEditor {
     }
 
     fn move_vertical(&mut self, dir: i32, extend: bool, cx: &mut Context<Self>) {
+        self.move_down_by(dir, |line_height| line_height * dir as f32, extend, cx);
+    }
+
+    /// Move the caret and the view together by the height of the view.
+    fn move_page(&mut self, dir: i32, extend: bool, cx: &mut Context<Self>) {
+        let Some((view_height, max_scroll)) = self.frame.borrow().as_ref().map(|f| (f.view_height, f.max_scroll))
+        else {
+            return;
+        };
+        let mut distance = px(0.);
+        self.move_down_by(
+            dir,
+            |line_height| {
+                distance = page_distance(view_height, line_height) * dir as f32;
+                distance
+            },
+            extend,
+            cx,
+        );
+        self.scroll_y = (self.scroll_y + distance).max(px(0.)).min(max_scroll);
+    }
+
+    fn move_down_by(
+        &mut self,
+        dir: i32,
+        distance: impl FnOnce(Pixels) -> Pixels,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) {
         let goal = self.goal_x;
-        let target = match self.vertical(dir) {
+        let target = match self.vertical(distance) {
             Some(cp) => cp,
             None => {
                 if dir < 0 {
@@ -2655,6 +2690,10 @@ impl Render for ProseEditor {
             .on_action(cx.listener(|e, _: &MoveDown, _, cx| e.move_vertical(1, false, cx)))
             .on_action(cx.listener(|e, _: &SelectUp, _, cx| e.move_vertical(-1, true, cx)))
             .on_action(cx.listener(|e, _: &SelectDown, _, cx| e.move_vertical(1, true, cx)))
+            .on_action(cx.listener(|e, _: &MovePageUp, _, cx| e.move_page(-1, false, cx)))
+            .on_action(cx.listener(|e, _: &MovePageDown, _, cx| e.move_page(1, false, cx)))
+            .on_action(cx.listener(|e, _: &SelectPageUp, _, cx| e.move_page(-1, true, cx)))
+            .on_action(cx.listener(|e, _: &SelectPageDown, _, cx| e.move_page(1, true, cx)))
             .on_action(cx.listener(|e, _: &MoveWordLeft, _, cx| {
                 e.goal_x = None;
                 let cp = e.word_left(e.sel.head);
@@ -2749,7 +2788,8 @@ impl Render for ProseEditor {
 
 #[cfg(test)]
 mod tests {
-    use super::{restore_comments, FragmentPara, RichFragment};
+    use super::{page_distance, restore_comments, FragmentPara, RichFragment};
+    use gpui_kit::px;
     use wordy_doc::loro::{LoroDoc, LoroText};
     use wordy_doc::{Block, Marks, Paragraphs, Run};
 
@@ -2789,6 +2829,12 @@ mod tests {
                 para(vec![run("two", Some("c1")), run(" three", None)], false),
             ],
         }
+    }
+
+    #[test]
+    fn a_page_overlaps_by_a_line_and_always_moves() {
+        assert_eq!(page_distance(px(600.), px(30.)), px(570.));
+        assert_eq!(page_distance(px(40.), px(30.)), px(30.));
     }
 
     #[test]
