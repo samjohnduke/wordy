@@ -2369,7 +2369,7 @@ impl Render for Workspace {
             });
         let notice = self.notice.clone();
         let update = updates::ready(cx);
-        let sync_off = self.sync.read(cx).sync_off_reason();
+        let sync_problem = self.sync.read(cx).sync_problem();
         let focus_mode = self.focus_mode;
 
         v_flex()
@@ -2482,9 +2482,9 @@ impl Render for Workspace {
                                     .child(format!("Restart to update to {version}"))
                                     .on_click(|_, _, cx| updates::restart(cx))
                             }))
-                            .children(sync_off.map(|reason| {
+                            .children(sync_problem.map(|reason| {
                                 div()
-                                    .id("status-sync-off")
+                                    .id("status-sync-problem")
                                     .flex_shrink_0()
                                     .cursor_pointer()
                                     .text_color(cx.theme().danger)

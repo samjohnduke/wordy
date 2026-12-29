@@ -75,6 +75,12 @@ impl Inbox {
         self.unsaved = false;
     }
 
+    /// Some updates failed. Each was tried until nothing more would land, and
+    /// the room sends an edit after those it builds on, so waiting won't help.
+    pub fn stuck(&self) -> bool {
+        !self.held.is_empty()
+    }
+
     /// Everything delivered is in the saved project.
     pub fn settled(&self) -> bool {
         self.waiting.is_empty() && self.held.is_empty() && !self.unsaved
@@ -126,6 +132,7 @@ mod tests {
         assert_eq!(inbox.cursor(), Some(1), "stops just before the bad one");
         assert!(!inbox.has_waiting(), "nothing asks for another try by itself");
         assert!(!inbox.settled());
+        assert!(inbox.stuck());
 
         inbox.receive(vec![update(4)]);
         inbox.apply(|updates| {
@@ -134,7 +141,7 @@ mod tests {
         });
         inbox.saved();
         assert_eq!(inbox.cursor(), Some(4));
-        assert!(inbox.settled());
+        assert!(inbox.settled() && !inbox.stuck());
     }
 
     #[test]

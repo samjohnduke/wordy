@@ -50,6 +50,8 @@ pub enum CloudSyncStatus {
         pending: bool,
         /// Shared with this account as a reader: edits stay local.
         read_only: bool,
+        /// Changes came down that can't be applied here.
+        stuck: bool,
     },
     /// The socket is down; the room keeps retrying.
     Offline(String),
@@ -106,6 +108,7 @@ impl CloudSync {
             devices: self.presence.len().max(1),
             pending: !self.in_flight.is_empty() || !self.inbox.settled(),
             read_only: !self.writer(),
+            stuck: self.inbox.stuck(),
         }
     }
 
@@ -521,7 +524,7 @@ impl SyncManager {
     }
 
     /// A few words for the status bar; nothing when cloud sync is off or has
-    /// stopped (see `sync_off_reason`).
+    /// stopped (see `sync_problem`).
     pub fn cloud_sync_short(&self) -> Option<&'static str> {
         Some(match self.cloud_sync_status() {
             CloudSyncStatus::Off => return None,
@@ -534,9 +537,9 @@ impl SyncManager {
         })
     }
 
-    /// Why this project has stopped syncing, when the writer has to act.
-    pub fn sync_off_reason(&self) -> Option<&'static str> {
-        sync_off_reason(
+    /// What is wrong with syncing this project, when the writer has to act.
+    pub fn sync_problem(&self) -> Option<&'static str> {
+        sync_problem(
             self.cloud_enabled,
             self.config.cloud.is_some(),
             &self.cloud_sync_status(),
@@ -854,11 +857,12 @@ impl SyncManager {
     }
 }
 
-fn sync_off_reason(enabled: bool, signed_in: bool, status: &CloudSyncStatus) -> Option<&'static str> {
+fn sync_problem(enabled: bool, signed_in: bool, status: &CloudSyncStatus) -> Option<&'static str> {
     match status {
         _ if !enabled => None,
         _ if !signed_in => Some("Sync off: sign in again"),
         CloudSyncStatus::Failed(_) => Some("Sync off: no access to this project"),
+        CloudSyncStatus::Live { stuck: true, .. } => Some("Some changes from another computer can't be read"),
         _ => None,
     }
 }
@@ -903,7 +907,7 @@ impl EventEmitter<SyncEvent> for SyncManager {}
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_updates, sync_off_reason, unsent, CloudSyncStatus};
+    use super::{apply_updates, sync_problem, unsent, CloudSyncStatus};
     use wordy_doc::{NodeKind, Project, Space};
     use wordy_sync::cloud::Inbox;
     use wordy_sync::loro::{ExportMode, VersionVector};
@@ -1000,18 +1004,29 @@ mod tests {
     }
 
     #[test]
-    fn only_a_project_that_should_sync_says_it_stopped() {
+    fn only_a_project_that_should_sync_says_what_is_wrong() {
         let off = CloudSyncStatus::Off;
         let refused = CloudSyncStatus::Failed("no access (HTTP 403)".into());
-        assert_eq!(sync_off_reason(false, false, &off), None, "never signed in");
-        assert_eq!(sync_off_reason(false, true, &off), None, "not synced");
-        assert_eq!(sync_off_reason(true, false, &off), Some("Sync off: sign in again"));
+        assert_eq!(sync_problem(false, false, &off), None, "never signed in");
+        assert_eq!(sync_problem(false, true, &off), None, "not synced");
+        assert_eq!(sync_problem(true, false, &off), Some("Sync off: sign in again"));
         assert_eq!(
-            sync_off_reason(true, true, &refused),
+            sync_problem(true, true, &refused),
             Some("Sync off: no access to this project")
         );
         let offline = CloudSyncStatus::Offline("no network".into());
-        assert_eq!(sync_off_reason(true, true, &offline), None, "comes back by itself");
-        assert_eq!(sync_off_reason(true, true, &CloudSyncStatus::Connecting), None);
+        assert_eq!(sync_problem(true, true, &offline), None, "comes back by itself");
+        assert_eq!(sync_problem(true, true, &CloudSyncStatus::Connecting), None);
+        let live = |stuck| CloudSyncStatus::Live {
+            devices: 1,
+            pending: stuck,
+            read_only: false,
+            stuck,
+        };
+        assert_eq!(sync_problem(true, true, &live(false)), None);
+        assert_eq!(
+            sync_problem(true, true, &live(true)),
+            Some("Some changes from another computer can't be read")
+        );
     }
 }
