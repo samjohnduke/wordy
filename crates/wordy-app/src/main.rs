@@ -7,6 +7,7 @@ mod app;
 mod keys;
 mod layout;
 mod lock;
+mod menus;
 mod panels;
 mod prefs;
 mod projects;
@@ -35,6 +36,9 @@ fn main() {
         gpui_kit::init(cx);
         wordy_editor::init(cx);
         app::init(cx);
+        if cfg!(target_os = "macos") {
+            menus::init(cx);
+        }
         let notice = updates::init(cx);
         app::open_main_window(notice, cx);
     });

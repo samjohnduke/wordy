@@ -59,7 +59,11 @@ gpui_kit::actions!(
         SidebarActivate,
         SidebarBack,
         SidebarRename,
-        SidebarTrash
+        SidebarTrash,
+        ExportBook,
+        ShowShortcuts,
+        Minimize,
+        Zoom
     ]
 );
 

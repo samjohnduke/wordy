@@ -21,10 +21,10 @@ use wordy_doc::{storage, NodeKind, Project, Space, TreeID, Version, BULK_ORIGIN}
 use wordy_editor::SpellState;
 
 use crate::app::{
-    self, CloseQuickOpen, CloseTab, Find, FindNext, FindPrev, FocusSidebar, NewItem, NewProject, NextDocument, NextTab,
-    OpenProjectFolder, PrevDocument, PrevTab, QuickOpen, QuickOpenDown, QuickOpenUp, Replace, Save, SearchProject,
-    SharedProject, ShowHome, ShowSettings, SpaceManuscript, SpaceNotes, SpaceWorld, ToggleFocusMode, ToggleReference,
-    ToggleSpellcheck, ToggleTheme, ToggleTypewriter, QUICK_OPEN_CONTEXT,
+    self, CloseQuickOpen, CloseTab, ExportBook, Find, FindNext, FindPrev, FocusSidebar, Minimize, NewItem, NewProject,
+    NextDocument, NextTab, OpenProjectFolder, PrevDocument, PrevTab, QuickOpen, QuickOpenDown, QuickOpenUp, Replace,
+    Save, SearchProject, SharedProject, ShowHome, ShowSettings, ShowShortcuts, SpaceManuscript, SpaceNotes, SpaceWorld,
+    ToggleFocusMode, ToggleReference, ToggleSpellcheck, ToggleTheme, ToggleTypewriter, Zoom, QUICK_OPEN_CONTEXT,
 };
 use crate::keys::{shortcut, with_shortcut};
 use crate::layout::{Layout, ScenePosition};
@@ -2431,6 +2431,12 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::search_project))
             .on_action(cx.listener(Self::on_show_home))
             .on_action(cx.listener(Self::on_show_settings))
+            .on_action(
+                cx.listener(|this, _: &ExportBook, window, cx| this.show_settings(Some(Section::Export), window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
+                this.show_settings(Some(Section::Shortcuts), window, cx)
+            }))
             .on_action(cx.listener(Self::toggle_focus_mode))
             .on_action(cx.listener(Self::toggle_typewriter))
             .on_action(cx.listener(Self::toggle_spellcheck))
@@ -2449,6 +2455,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SpaceWorld, window, cx| this.space_shortcut(Space::World, window, cx)))
             .on_action(cx.listener(|this, _: &SpaceNotes, window, cx| this.space_shortcut(Space::Notes, window, cx)))
             .on_action(|_: &ToggleTheme, window, cx| app::toggle_theme(window, cx))
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &Zoom, window, _| window.zoom_window())
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(

@@ -22,6 +22,7 @@ use wordy_export::{SnippetOptions, SnippetSize};
 
 use crate::app::{CloseFind, CloseTab, Find, FindNext, FindPrev, Replace, SharedProject, EDITOR_PANEL_CONTEXT};
 use crate::layout::ScenePosition;
+use crate::menus;
 
 pub enum EditorPanelEvent {
     /// The body changed.
@@ -1172,7 +1173,7 @@ impl Panel for EditorPanel {
 impl Render for EditorPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.editor.clone() {
-            Some(editor) => v_flex()
+            Some(editor) => menus::edit_commands(v_flex(), editor.read(cx).is_read_only())
                 .id("editor-panel")
                 .key_context(EDITOR_PANEL_CONTEXT)
                 .size_full()

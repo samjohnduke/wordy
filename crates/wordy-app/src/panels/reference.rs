@@ -12,6 +12,7 @@ use wordy_doc::{diff, DiffStats, NodeKind, TreeID, Version};
 use wordy_editor::{EditorEvent, ProseEditor};
 
 use crate::app::SharedProject;
+use crate::menus;
 
 pub enum ReferenceEvent {
     /// Open the pinned node (or a node it links to) in an editor tab.
@@ -387,7 +388,7 @@ impl EventEmitter<ReferenceEvent> for ReferencePanel {}
 impl Render for ReferencePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match &self.pinned {
-            Some(p) => div()
+            Some(p) => menus::edit_commands(div(), true)
                 .size_full()
                 .track_focus(&self.focus)
                 .child(self.render_pinned(p, cx)),
