@@ -17,7 +17,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use wordy_doc::templates::{self, FieldSpec, Template};
-use wordy_doc::{storage, NodeKind, TreeID};
+use wordy_doc::{safe_to_open, storage, NodeKind, TreeID};
 use wordy_index::LinkKind;
 
 use crate::app::SharedProject;
@@ -359,7 +359,11 @@ impl EntitySheet {
 
     fn open_attachment(&self, a: &wordy_doc::Attachment, cx: &mut App) {
         if let Some(file) = self.assets_dir().and_then(|assets| a.file_in(&assets)) {
-            cx.open_with_system(&file);
+            if safe_to_open(&file) {
+                cx.open_with_system(&file);
+            } else {
+                cx.reveal_path(&file);
+            }
         }
     }
 
@@ -531,8 +535,11 @@ impl EntitySheet {
                         .on_click(cx.listener(|this, _, _, cx| this.add_attachments(cx))),
                 ),
         );
+        let assets = self.assets_dir();
         for (ix, a) in attachments.iter().enumerate() {
             let file = a.clone();
+            let on_disk = assets.as_ref().and_then(|assets| a.file_in(assets));
+            let name = on_disk.map_or_else(|| a.name.clone(), |f| a.shown_name(&f));
             section = section.child(
                 h_flex()
                     .gap_1()
@@ -548,7 +555,7 @@ impl EntitySheet {
                             .whitespace_nowrap()
                             .text_color(cx.theme().primary)
                             .cursor_pointer()
-                            .child(a.name.clone())
+                            .child(name)
                             .on_click(cx.listener(move |this, _, _, cx| this.open_attachment(&file, cx))),
                     )
                     .child(
@@ -654,6 +661,7 @@ impl EntitySheet {
         let mut row = h_flex().gap_2().items_end().w_full();
         for (n, (ix, a)) in images.into_iter().enumerate() {
             let path = a.file_in(&assets).unwrap_or_default();
+            let name = a.shown_name(&path);
             let file = a.clone();
             let size = if n == 0 { px(160.) } else { px(64.) };
             row = row.child(
@@ -668,7 +676,7 @@ impl EntitySheet {
                     .border_color(cx.theme().border)
                     .cursor_pointer()
                     .child(img(path).h(size).object_fit(ObjectFit::Cover))
-                    .tooltip(move |window, cx| Tooltip::new(a.name.clone()).build(window, cx))
+                    .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_attachment(&file, cx))),
             );
         }
