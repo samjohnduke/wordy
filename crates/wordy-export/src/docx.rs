@@ -98,8 +98,7 @@ pub fn render(c: &Compiled) -> Result<Vec<u8>> {
 fn header(c: &Compiled) -> Header {
     let mut lead = String::new();
     if !c.author.is_empty() {
-        let surname = c.author.rsplit(' ').next().unwrap_or(&c.author);
-        lead.push_str(surname);
+        lead.push_str(&surname(&c.author));
         lead.push_str(" / ");
     }
     lead.push_str(&short_title(&c.title));
@@ -117,6 +116,65 @@ fn header(c: &Compiled) -> Header {
                     .add_text("1")
                     .add_field_char(FieldCharType::End, false),
             ),
+    )
+}
+
+/// The name an editor files the manuscript under. "Le Guin, Ursula K." says it
+/// outright; otherwise it is the last word, with any particles before it.
+fn surname(author: &str) -> String {
+    let parts: Vec<Vec<&str>> = author
+        .split(',')
+        .map(|part| {
+            let mut words: Vec<&str> = part.split_whitespace().collect();
+            while words.last().is_some_and(|w| is_suffix(w)) {
+                words.pop();
+            }
+            words
+        })
+        .filter(|words| !words.is_empty())
+        .collect();
+    let Some(name) = parts.first() else {
+        return author.trim().to_string();
+    };
+    if parts.len() > 1 {
+        return name.join(" ");
+    }
+    let mut start = name.len() - 1;
+    // The first word is a given name even when it looks like a particle, as in
+    // "Van Morrison".
+    while start > 1 && is_particle(name[start - 1]) {
+        start -= 1;
+    }
+    name[start..].join(" ")
+}
+
+fn is_suffix(word: &str) -> bool {
+    let word = word.trim_end_matches('.').to_lowercase();
+    matches!(word.as_str(), "jr" | "sr" | "ii" | "iii" | "iv")
+}
+
+fn is_particle(word: &str) -> bool {
+    // Capitalised, these are more often given names: "Al", "Ben".
+    if matches!(word, "al" | "el" | "ben" | "bin" | "ibn") {
+        return true;
+    }
+    let word = word.trim_end_matches('.').to_lowercase();
+    matches!(
+        word.as_str(),
+        "da" | "de"
+            | "del"
+            | "della"
+            | "den"
+            | "der"
+            | "di"
+            | "dos"
+            | "du"
+            | "la"
+            | "le"
+            | "st"
+            | "ter"
+            | "van"
+            | "von"
     )
 }
 
@@ -262,6 +320,28 @@ pub(crate) mod tests {
         c.separator = Some("~".into());
         let doc = document_xml(&c);
         assert!(doc.contains(">~</w:t>") && !doc.contains(">#</w:t>"));
+    }
+
+    #[test]
+    fn surnames_for_the_running_header() {
+        for (author, expected) in [
+            ("Ada Example", "Example"),
+            ("Ursula K. Le Guin", "Le Guin"),
+            ("Le Guin, Ursula K.", "Le Guin"),
+            ("Vincent van Gogh", "van Gogh"),
+            ("Juana de la Cruz", "de la Cruz"),
+            ("Oliver St. John", "St. John"),
+            ("Martin Luther King, Jr.", "King"),
+            ("Martin Luther King Jr.", "King"),
+            ("King Jr., Martin Luther", "King"),
+            ("Oscar de la Renta III", "de la Renta"),
+            ("Van Morrison", "Morrison"),
+            ("Weird Al Yankovic", "Yankovic"),
+            ("  Homer ", "Homer"),
+            ("Jr.", "Jr."),
+        ] {
+            assert_eq!(surname(author), expected, "{author}");
+        }
     }
 
     #[test]
