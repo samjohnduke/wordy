@@ -356,7 +356,7 @@ mod tests {
         let ms = p.root(Space::Manuscript);
         let scene = p.create_node(ms, NodeKind::Scene, "Opening").unwrap();
         let body = p.node(scene).unwrap().body().unwrap();
-        body.insert(0, "Anna met Bram. Then anna left.\n").unwrap();
+        body.insert(0, "Anna met Bram. Then Anna left.\n").unwrap();
         // Explicit link on "Bram".
         body.mark(9..13, "link", bram.to_string()).unwrap();
         p.commit_meta();
