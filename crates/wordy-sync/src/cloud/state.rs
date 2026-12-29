@@ -41,10 +41,24 @@ impl CloudState {
             Err(_) => Self::default(),
         };
         if !state.replayed {
-            state.last_seq = 0;
-            state.pushed_vv.clear();
+            state.forget_room();
         }
         state
+    }
+
+    /// Hear the whole room from its start, as if this copy had just joined.
+    fn forget_room(&mut self) {
+        self.last_seq = 0;
+        self.pushed_vv.clear();
+        self.replayed = false;
+    }
+
+    /// The project on disk is older than this file: edits were pushed but
+    /// never saved, or it came back from a backup. The room has the rest.
+    pub fn match_project(&mut self, project: &VersionVector) {
+        if self.vv().iter().any(|(peer, end)| project.get(peer) < Some(end)) {
+            self.forget_room();
+        }
     }
 
     pub fn save(&self, project_dir: &Path) -> Result<()> {
@@ -131,6 +145,28 @@ mod tests {
         state.replayed = true;
         state.save(dir.path()).unwrap();
         assert_eq!(CloudState::load(dir.path()).last_seq, 50);
+    }
+
+    #[test]
+    fn a_project_older_than_its_state_hears_the_whole_room() {
+        let doc = LoroDoc::new();
+        doc.get_text("t").insert(0, "saved").unwrap();
+        doc.commit();
+        let on_disk = doc.oplog_vv();
+        let mut state = CloudState {
+            last_seq: 7,
+            replayed: true,
+            ..CloudState::default()
+        };
+        state.set_vv(&on_disk);
+        state.match_project(&on_disk);
+        assert_eq!(state.last_seq, 7);
+
+        doc.get_text("t").insert(0, "pushed, then lost ").unwrap();
+        doc.commit();
+        state.set_vv(&doc.oplog_vv());
+        state.match_project(&on_disk);
+        assert_eq!((state.last_seq, state.vv()), (0, VersionVector::new()));
     }
 
     #[test]

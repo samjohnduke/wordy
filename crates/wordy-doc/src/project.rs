@@ -8,7 +8,7 @@ use std::time::Instant;
 use anyhow::{anyhow, bail, Context, Result};
 use loro::{
     CommitOptions, ExportMode, Frontiers, LoroDoc, LoroMap, LoroTree, LoroValue, TreeID, TreeParentId,
-    ValueOrContainer, ID,
+    ValueOrContainer, VersionVector, ID,
 };
 
 use crate::comments::Comments;
@@ -35,6 +35,8 @@ pub struct Project {
     shallow_root: RefCell<Option<Frontiers>>,
     /// When `project.json` was last written; see [`MIRROR_INTERVAL`].
     last_mirror: Cell<Option<Instant>>,
+    /// What `project.loro` holds.
+    saved_vv: RefCell<VersionVector>,
 }
 
 /// `project.json` is rewritten at most this often by [`Project::save`].
@@ -80,6 +82,7 @@ impl Project {
             recovered_from: None,
             shallow_root: RefCell::new(None),
             last_mirror: Cell::new(None),
+            saved_vv: RefCell::default(),
         };
         project.init_schema(name)?;
         project.ensure_id()?;
@@ -134,21 +137,20 @@ impl Project {
                 doc
             }
         };
+        let saved_vv = RefCell::new(doc.oplog_vv());
         let p = Self {
             doc,
             dir: Some(dir.to_path_buf()),
             recovered_from,
             shallow_root: RefCell::new(None),
             last_mirror: Cell::new(None),
+            saved_vv,
         };
         p.ensure_roots()?;
-        if p.recovered_from.is_some() {
-            // Put a good main file back right away.
-            p.save()?;
-        }
-        if p.ensure_id()? {
-            // A project from before ids: write it down now so a copy made
-            // before the next edit carries the same id.
+        p.ensure_id()?;
+        // Put a good main file back right away, and write down a repair or a
+        // new id so a copy made before the next edit has it too.
+        if p.recovered_from.is_some() || !p.is_saved() {
             p.save()?;
         }
         Ok(p)
@@ -198,6 +200,11 @@ impl Project {
         self.save_inner(true)
     }
 
+    /// Whether every edit so far is in `project.loro`.
+    pub fn is_saved(&self) -> bool {
+        self.doc.get_pending_txn_len() == 0 && self.doc.oplog_vv() == *self.saved_vv.borrow()
+    }
+
     fn save_inner(&self, mirror: bool) -> Result<()> {
         let Some(dir) = &self.dir else { return Ok(()) };
         self.commit_meta();
@@ -212,6 +219,7 @@ impl Project {
                 .map_err(|e| anyhow!("export: {e}"))?,
         };
         storage::write_snapshot(dir, &bytes)?;
+        *self.saved_vv.borrow_mut() = self.doc.oplog_vv();
         if mirror {
             storage::write_json_mirror(&self.doc, dir)?;
             self.last_mirror.set(Some(Instant::now()));
@@ -815,6 +823,29 @@ mod tests {
     }
 
     #[test]
+    fn knows_whether_the_file_has_every_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Novel");
+        let p = Project::create(&dir, "Novel").unwrap();
+        assert!(p.is_saved());
+        let scene = p
+            .create_node(p.root(Space::Manuscript), NodeKind::Scene, "One")
+            .unwrap();
+        assert!(!p.is_saved());
+        p.save().unwrap();
+        assert!(p.is_saved());
+
+        let p = Project::open(&dir).unwrap();
+        assert!(p.is_saved());
+        p.node(scene).unwrap().body().unwrap().insert(0, "typed").unwrap();
+        assert!(!p.is_saved(), "not committed yet");
+        std::fs::remove_file(storage::snapshot_path(&dir)).unwrap();
+        std::fs::create_dir(storage::snapshot_path(&dir)).unwrap();
+        assert!(p.save().is_err());
+        assert!(!p.is_saved());
+    }
+
+    #[test]
     fn restore_goes_back_to_the_old_place() {
         let p = Project::new_in_memory("Trash").unwrap();
         let root = p.root(Space::Manuscript);
@@ -990,6 +1021,7 @@ mod tests {
             recovered_from: None,
             shallow_root: RefCell::new(None),
             last_mirror: Cell::new(None),
+            saved_vv: RefCell::default(),
         };
         q.ensure_roots().unwrap();
         assert_eq!(q.name(), "Round");
@@ -1080,6 +1112,7 @@ mod tests {
             recovered_from: None,
             shallow_root: RefCell::new(None),
             last_mirror: Cell::new(None),
+            saved_vv: RefCell::default(),
         };
         p.init_schema("Old").unwrap();
         p.ensure_id().unwrap();

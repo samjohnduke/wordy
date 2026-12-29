@@ -570,7 +570,8 @@ impl SyncManager {
         }
         let Some(acct) = self.config.cloud.clone() else { return };
         let Some(dir) = self.project.dir().cloned() else { return };
-        let state = CloudState::load(&dir);
+        let mut state = CloudState::load(&dir);
+        state.match_project(&self.project.project.doc.oplog_vv());
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<CloudMsg>();
         let room = RoomHandle::start(
             RoomOptions {
@@ -808,28 +809,20 @@ impl SyncManager {
         if !c.synced || c.inbox.has_waiting() || !c.writer() {
             return;
         }
-        let doc = &self.project.project.doc;
-        let now = doc.oplog_vv();
+        let project = &self.project.project;
         let from = c
             .in_flight
             .back()
             .map(|(vv, _, _)| vv.clone())
             .unwrap_or_else(|| c.state.vv());
-        if from >= now {
-            return;
-        }
-        let bytes = if from.is_empty() {
-            doc.export(ExportMode::Snapshot)
-        } else {
-            doc.export(ExportMode::updates(&from))
-        };
-        match bytes {
-            Ok(b) => {
+        match unsent(project, &from) {
+            Ok(Some(b)) => {
                 let len = b.len();
                 c.room.push(b);
-                c.in_flight.push_back((now, len, false));
+                c.in_flight.push_back((project.doc.oplog_vv(), len, false));
             }
-            Err(e) => tracing::error!("export for the cloud: {e}"),
+            Ok(None) => {}
+            Err(e) => tracing::error!("export for the cloud: {e:#}"),
         }
     }
 
@@ -845,7 +838,7 @@ impl SyncManager {
             return;
         }
         let p = &self.project.project;
-        if p.doc.oplog_vv() != c.state.vv() {
+        if !p.is_saved() || p.doc.oplog_vv() != c.state.vv() {
             return;
         }
         match p.export_snapshot() {
@@ -882,6 +875,20 @@ fn sync_off_reason(enabled: bool, signed_in: bool, status: &CloudSyncStatus) -> 
     }
 }
 
+/// What a room that has `from` still lacks. Nothing while some edits are not on
+/// disk: were they lost in a crash, the room would never send them back to us.
+fn unsent(project: &Project, from: &VersionVector) -> Result<Option<Vec<u8>>> {
+    if !project.is_saved() || *from >= project.doc.oplog_vv() {
+        return Ok(None);
+    }
+    let mode = if from.is_empty() {
+        ExportMode::Snapshot
+    } else {
+        ExportMode::updates(from)
+    };
+    Ok(Some(project.doc.export(mode)?))
+}
+
 /// Import what is in the inbox; whatever fails stays there.
 fn apply_updates(project: &Project, inbox: &mut Inbox) -> usize {
     inbox.apply(|updates| {
@@ -900,7 +907,34 @@ impl EventEmitter<SyncEvent> for SyncManager {}
 
 #[cfg(test)]
 mod tests {
-    use super::{sync_off_reason, CloudSyncStatus};
+    use super::{sync_off_reason, unsent, CloudSyncStatus};
+    use wordy_doc::{NodeKind, Project, Space};
+    use wordy_sync::loro::VersionVector;
+
+    #[test]
+    fn only_edits_on_disk_go_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Project::create(&tmp.path().join("Novel"), "Novel").unwrap();
+        let nothing = VersionVector::new();
+        let first = unsent(&p, &nothing).unwrap().expect("a new project goes up whole");
+        let theirs = tempfile::tempdir().unwrap();
+        std::fs::write(wordy_doc::storage::snapshot_path(theirs.path()), first).unwrap();
+        let theirs = Project::open(theirs.path()).unwrap();
+
+        let sent = p.doc.oplog_vv();
+        assert!(unsent(&p, &sent).unwrap().is_none());
+        let root = p.root(Space::Manuscript);
+        p.create_node(root, NodeKind::Chapter, "One").unwrap();
+        assert!(unsent(&p, &sent).unwrap().is_none());
+        assert!(
+            unsent(&p, &nothing).unwrap().is_none(),
+            "nor for a room that starts over"
+        );
+
+        p.save().unwrap();
+        theirs.import_bytes(&unsent(&p, &sent).unwrap().unwrap()).unwrap();
+        assert_eq!(theirs.children(root).len(), 1);
+    }
 
     #[test]
     fn only_a_project_that_should_sync_says_it_stopped() {
