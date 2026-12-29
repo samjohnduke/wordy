@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Build a release binary and wrap it in Wordy.app (unsigned) at target/release/Wordy.app.
+# Build a release binary and wrap it in Wordy.app (no Developer ID) at target/release/Wordy.app.
 # Needs macOS: uses sips and iconutil to make the .icns from packaging/macos/icon-1024.png.
 # Usage: packaging/macos/bundle.sh
 set -eu
@@ -26,4 +26,9 @@ done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/wordy.icns"
 rm -rf "$(dirname "$iconset")"
 
-echo "built $app (unsigned; run 'xattr -dr com.apple.quarantine' if Gatekeeper complains after copying)"
+# The linker signs only the program. Without a signature over the whole bundle,
+# macOS calls a downloaded copy damaged and offers no way to open it.
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"
+
+echo "built $app (ad-hoc signed, not notarised)"

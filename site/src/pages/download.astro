@@ -112,11 +112,13 @@ const platforms = (Object.keys(ASSETS) as Platform[]).map((p) => ({
             <summary>macOS</summary>
             <div>
               <p>
-                Unzip and drag <code>Wordy.app</code> to Applications. The build
-                is not signed or notarised, so Gatekeeper will refuse it the
-                first time. Either right-click the app and choose Open, or clear
-                the quarantine flag once:
+                Unzip, drag <code>Wordy.app</code> to Applications and open it.
+                Wordy is not registered with Apple, so macOS will refuse the
+                first time. Close the warning, open System Settings, choose
+                Privacy &amp; Security, scroll down to the message about Wordy
+                and click Open Anyway.
               </p>
+              <p>If you would rather use Terminal, this does the same:</p>
               <pre><code>xattr -dr com.apple.quarantine /Applications/Wordy.app</code></pre>
             </div>
           </details>

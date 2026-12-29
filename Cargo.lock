@@ -10847,7 +10847,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wordy-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -10871,7 +10871,7 @@ dependencies = [
 
 [[package]]
 name = "wordy-doc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -10890,7 +10890,7 @@ dependencies = [
 
 [[package]]
 name = "wordy-editor"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -10902,7 +10902,7 @@ dependencies = [
 
 [[package]]
 name = "wordy-export"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -10922,7 +10922,7 @@ dependencies = [
 
 [[package]]
 name = "wordy-index"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -10932,7 +10932,7 @@ dependencies = [
 
 [[package]]
 name = "wordy-sync"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -10951,7 +10951,7 @@ dependencies = [
 
 [[package]]
 name = "wordy-update"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "flate2",

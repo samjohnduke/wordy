@@ -73,6 +73,8 @@ jobs:
       - name: Package
         run: |
           ditto -c -k --keepParent target/release/Wordy.app Wordy-macos-arm64.zip
+          ditto -x -k Wordy-macos-arm64.zip unzipped
+          codesign --verify --strict unzipped/Wordy.app
           shasum -a 256 Wordy-macos-arm64.zip > Wordy-macos-arm64.zip.sha256
       - uses: actions/upload-artifact@v4
         with:

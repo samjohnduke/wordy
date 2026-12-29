@@ -80,7 +80,7 @@ command, the launcher entry and the icon under `~/.local`.
 packaging/linux/install.sh             # add --uninstall to remove it again
 ```
 
-macOS: builds `target/release/Wordy.app` (unsigned) from the same sources.
+macOS: builds `target/release/Wordy.app` (ad-hoc signed, not notarised) from the same sources.
 
 ```sh
 packaging/macos/bundle.sh
