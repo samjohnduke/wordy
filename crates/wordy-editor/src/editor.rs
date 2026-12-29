@@ -24,6 +24,7 @@ use wordy_doc::{EntityNames, Matcher, TreeID};
 use crate::element::{FrameLayout, ProseElement};
 use crate::hover::{Name, NameHover, Over};
 use crate::ime::{self, Composition};
+use crate::marks;
 use crate::scroll::PageScroll;
 use crate::search::find_matches;
 use crate::spell::{self, SpellState};
@@ -589,27 +590,20 @@ impl ProseEditor {
         }
         let id = entity.to_string();
         let want = from.trim().to_lowercase();
-        let spans: Vec<Range<usize>> = self
+        let edits: Vec<(Range<usize>, String)> = self
             .link_ranges()
             .into_iter()
             .filter(|(r, l)| *l == id && self.paras.slice_cp(r.clone()).trim().to_lowercase() == want)
-            .map(|(r, _)| r)
+            .map(|(r, _)| (r, to.to_string()))
             .collect();
-        if spans.is_empty() {
+        if edits.is_empty() {
             return 0;
         }
         self.begin_edit();
-        let n = to.chars().count();
-        for r in spans.iter().rev() {
-            self.delete_cp_range(r.clone());
-            self.insert_at(r.start, to);
-            if let Err(e) = self.text.mark(r.start..r.start + n, "link", id.as_str()) {
-                tracing::warn!("relink failed: {e}");
-            }
-        }
+        marks::replace(&self.text, &self.paras, &edits);
         self.sel = Selection::caret(self.sel.head.min(self.paras.max_cursor()));
         self.commit(cx);
-        spans.len()
+        edits.len()
     }
 
     /// The explicit link covering `cp`, with its range.
@@ -1168,80 +1162,6 @@ impl ProseEditor {
         }
     }
 
-    fn set_mark(&self, r: Range<usize>, key: &str, on: bool) {
-        if r.is_empty() {
-            return;
-        }
-        let res = if on {
-            self.text.mark(r, key, true)
-        } else {
-            self.text.unmark(r, key)
-        };
-        if let Err(e) = res {
-            tracing::warn!("mark {key} failed: {e}");
-        }
-    }
-
-    fn set_highlight_mark(&self, r: Range<usize>, h: Option<Highlight>) {
-        if r.is_empty() {
-            return;
-        }
-        let res = match h {
-            Some(h) => self.text.mark(r, "highlight", h.as_str()),
-            None => self.text.unmark(r, "highlight"),
-        };
-        if let Err(e) = res {
-            tracing::warn!("highlight mark failed: {e}");
-        }
-    }
-
-    /// Make the inline marks over `r` exactly `want` (links included, comments
-    /// left alone), by diffing against what the text currently carries.
-    fn apply_marks_in(&self, r: Range<usize>, want: &Marks) {
-        let paras = Paragraphs::from_text(&self.text);
-        let mut segments: Vec<(Range<usize>, Marks)> = Vec::new();
-        for p in paras.iter() {
-            if p.end_cp() <= r.start || p.start_cp >= r.end {
-                continue;
-            }
-            let mut cp = p.start_cp;
-            for run in &p.runs {
-                let n = run.text.chars().count();
-                let seg = cp.max(r.start)..(cp + n).min(r.end);
-                cp += n;
-                if !seg.is_empty() {
-                    segments.push((seg, run.marks.clone()));
-                }
-            }
-        }
-        for (seg, have) in segments {
-            let bools: [(&str, bool, bool); 5] = [
-                ("bold", want.bold, have.bold),
-                ("italic", want.italic, have.italic),
-                ("underline", want.underline, have.underline),
-                ("strike", want.strike, have.strike),
-                ("smallcaps", want.smallcaps, have.smallcaps),
-            ];
-            for (key, w, h) in bools {
-                if w != h {
-                    self.set_mark(seg.clone(), key, w);
-                }
-            }
-            if want.highlight != have.highlight {
-                self.set_highlight_mark(seg.clone(), want.highlight);
-            }
-            if want.link != have.link {
-                let res = match &want.link {
-                    Some(target) => self.text.mark(seg.clone(), "link", target.as_str()),
-                    None => self.text.unmark(seg.clone(), "link"),
-                };
-                if let Err(e) = res {
-                    tracing::warn!("link mark failed: {e}");
-                }
-            }
-        }
-    }
-
     // ----- editing ---------------------------------------------------------
 
     /// The text of the paragraph up to `cp`.
@@ -1285,7 +1205,7 @@ impl ProseEditor {
         self.insert_at(start, &insert);
         let end = start + insert.chars().count();
         if let Some(want) = self.pending.take() {
-            self.apply_marks_in(start..end, &want);
+            marks::apply(&self.text, &Paragraphs::from_text(&self.text), start..end, &want);
         }
         self.sel = Selection::caret(end);
         self.marked = None;
@@ -1510,7 +1430,7 @@ impl ProseEditor {
         }
         self.begin_edit();
         let has = self.range_has_mark(r.clone(), key);
-        self.set_mark(r, key, !has);
+        marks::set_mark(&self.text, r, key, !has);
         self.commit(cx);
     }
 
@@ -1593,7 +1513,7 @@ impl ProseEditor {
             return;
         }
         self.begin_edit();
-        self.set_highlight_mark(r, h);
+        marks::set_highlight(&self.text, r, h);
         self.commit(cx);
     }
 
@@ -1792,10 +1712,11 @@ impl ProseEditor {
         let plain = frag.plain_text();
         self.insert_at(r.start, &plain);
         let mut cp = r.start;
+        let now = Paragraphs::from_text(&self.text);
         for p in &frag.paras {
             for run in &p.runs {
                 let n = run.text.chars().count();
-                self.apply_marks_in(cp..cp + n, &run.marks);
+                marks::apply(&self.text, &now, cp..cp + n, &run.marks);
                 cp += n;
             }
             if p.terminated {
@@ -2090,9 +2011,8 @@ impl ProseEditor {
         if self.matches.contains(&r) {
             let with = self.replacement_at(r.start, with);
             self.begin_edit();
-            self.delete_cp_range(r.clone());
-            self.insert_at(r.start, &with);
             self.sel = Selection::caret(r.start + with.chars().count());
+            marks::replace(&self.text, &self.paras, &[(r, with)]);
             self.commit(cx);
         }
         self.search_step(1, true, cx);
@@ -2105,11 +2025,9 @@ impl ProseEditor {
         }
         let count = self.matches.len();
         self.begin_edit();
-        for m in self.matches.clone().into_iter().rev() {
-            let with = self.replacement_at(m.start, with);
-            self.delete_cp_range(m.clone());
-            self.insert_at(m.start, &with);
-        }
+        let edit = |m: &Range<usize>| (m.clone(), self.replacement_at(m.start, with));
+        let edits: Vec<_> = self.matches.iter().map(edit).collect();
+        marks::replace(&self.text, &self.paras, &edits);
         self.sel = Selection::caret(self.sel.head.min(self.paras.max_cursor()));
         self.commit(cx);
         self.replaced = Some(count);
@@ -2414,9 +2332,8 @@ impl ProseEditor {
         }
         let r = p.range;
         self.begin_edit();
-        self.delete_cp_range(r.clone());
-        self.insert_at(r.start, &with);
         self.sel = Selection::caret(r.start + with.chars().count());
+        marks::replace(&self.text, &self.paras, &[(r, with)]);
         self.commit(cx);
     }
 
