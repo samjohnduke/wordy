@@ -702,6 +702,12 @@ impl Workspace {
     /// Show `id` in the reference pane, opening the pane if it is hidden.
     fn pin_reference(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
         self.reference.update(cx, |r, cx| r.pin(id, cx));
+        self.reveal_reference(window, cx);
+    }
+
+    /// Bring the reference pane forward in the right dock, opening the dock
+    /// if it is hidden.
+    fn reveal_reference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pid = PanelId::from(self.reference.entity_id());
         self.dock.update(cx, |dock, cx| {
             if !dock.is_dock_open(DockPlacement::Right) {
@@ -813,12 +819,7 @@ impl Workspace {
     /// Show a saved version in the reference pane.
     fn view_version(&mut self, v: Version, window: &mut Window, cx: &mut Context<Self>) {
         self.reference.update(cx, |r, cx| r.pin_version(v, cx));
-        self.dock.update(cx, |dock, cx| {
-            if !dock.is_dock_open(DockPlacement::Right) {
-                dock.toggle_dock(DockPlacement::Right, window, cx);
-            }
-        });
-        cx.notify();
+        self.reveal_reference(window, cx);
     }
 
     /// Restore a version into its node, opening the node's tab first so the

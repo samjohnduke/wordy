@@ -9,7 +9,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Selectable
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use wordy_doc::loro::LoroText;
-use wordy_doc::{storage, Block, Highlight, NodeKind, Status, TreeID, Version};
+use wordy_doc::{storage, Block, Highlight, NodeKind, Project, Status, TreeID, Version};
 use wordy_editor::CursorMarks;
 use wordy_editor::{
     AddComment, ClearFormatting, EditorEvent, InsertLink, InsertSceneBreak, LinkTarget, ProseEditor, SetHeading1,
@@ -370,11 +370,17 @@ impl EditorPanel {
         cx.notify();
     }
 
-    /// Replace the body with a saved version, as an undoable edit of this editor.
+    /// Replace the body with a saved version, as an undoable edit of this
+    /// editor. What it replaces is kept as a version of its own.
     pub fn restore_version(&mut self, v: &Version, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.clone() else {
             return;
         };
+        if let Err(e) = keep_current_text(&self.project.project, v) {
+            tracing::error!("save before restoring: {e:#}");
+            self.notify_user("Nothing was restored: your current text could not be saved first", cx);
+            return;
+        }
         let origin = editor.read(cx).origin().to_string();
         if let Err(e) = self.project.project.restore_version(v, &origin) {
             tracing::error!("restore version: {e:#}");
@@ -1133,6 +1139,16 @@ impl Render for EditorPanel {
     }
 }
 
+/// Save the text `v` is about to replace as a version, unless it already
+/// reads the same as `v`, formatting included.
+fn keep_current_text(project: &Project, v: &Version) -> anyhow::Result<()> {
+    let (_doc, old) = project.version_doc(v)?;
+    if old.to_delta() != project.node(v.node)?.body()?.to_delta() {
+        project.save_version(v.node, &format!("Before restoring {}", v.label))?;
+    }
+    Ok(())
+}
+
 /// A toolbar click handler: hand focus back to the page so typing continues
 /// where it left off, then run `f`, which may move it on to a box it opens.
 fn run(
@@ -1193,4 +1209,40 @@ fn copy_png(png: Vec<u8>, cx: &mut App) {
         tracing::warn!("no wl-copy or xclip found; image left in gpui clipboard only");
     }
     cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, png)));
+}
+
+#[cfg(test)]
+mod tests {
+    use wordy_doc::{NodeKind, Project, Space};
+
+    use super::keep_current_text;
+
+    #[test]
+    fn restoring_keeps_the_current_text_once_and_only_if_it_differs() {
+        let p = Project::new_in_memory("t").unwrap();
+        let scene = p
+            .create_node(p.root(Space::Manuscript), NodeKind::Scene, "Dawn")
+            .unwrap();
+        let body = p.node(scene).unwrap().body().unwrap();
+        body.insert(0, "First draft").unwrap();
+        let v = p.save_version(scene, "Draft 1").unwrap();
+
+        keep_current_text(&p, &v).unwrap();
+        assert_eq!(p.versions_for(scene).len(), 1, "same text, nothing to keep");
+
+        body.mark(0..5, "bold", true).unwrap();
+        body.insert(11, ", more").unwrap();
+        let current = body.to_delta();
+        keep_current_text(&p, &v).unwrap();
+        p.restore_version(&v, "test").unwrap();
+        assert_eq!(body.to_string(), "First draft\n");
+
+        let kept = p.versions_for(scene);
+        let kept = kept.iter().find(|k| k.id != v.id).unwrap();
+        assert_eq!(kept.label, "Before restoring Draft 1");
+        assert_eq!(p.version_doc(kept).unwrap().1.to_delta(), current);
+
+        keep_current_text(&p, &v).unwrap();
+        assert_eq!(p.versions_for(scene).len(), 2);
+    }
 }
