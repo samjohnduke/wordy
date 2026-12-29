@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use loro::VersionVector;
+use loro::{LoroDoc, VersionVector, ID};
 use serde::{Deserialize, Serialize};
 
 pub const FILE_NAME: &str = "cloud.json";
@@ -25,6 +25,9 @@ pub struct CloudState {
     /// we got from it; empty means "push a snapshot first".
     #[serde(with = "hex_bytes")]
     pub pushed_vv: Vec<u8>,
+    /// The two above can be trusted. Wordy 0.1.1 could count an update as
+    /// received and lose it, so its copies hear the whole room once more.
+    pub replayed: bool,
 }
 
 impl CloudState {
@@ -33,10 +36,15 @@ impl CloudState {
     }
 
     pub fn load(project_dir: &Path) -> Self {
-        match std::fs::read(Self::path(project_dir)) {
+        let mut state: Self = match std::fs::read(Self::path(project_dir)) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
             Err(_) => Self::default(),
+        };
+        if !state.replayed {
+            state.last_seq = 0;
+            state.pushed_vv.clear();
         }
+        state
     }
 
     pub fn save(&self, project_dir: &Path) -> Result<()> {
@@ -87,7 +95,6 @@ mod hex_bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use loro::LoroDoc;
 
     #[test]
     fn round_trips_through_disk() {
@@ -101,6 +108,7 @@ mod tests {
             role: "reader".into(),
             last_seq: 42,
             pushed_vv: Vec::new(),
+            replayed: true,
         };
         st.set_vv(&doc.oplog_vv());
         st.save(dir.path()).unwrap();
@@ -108,6 +116,21 @@ mod tests {
         assert_eq!(back, st);
         assert_eq!(back.vv(), doc.oplog_vv());
         assert!(back.enabled && back.last_seq == 42);
+    }
+
+    #[test]
+    fn a_copy_from_an_older_wordy_hears_the_whole_room_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = r#"{"enabled":true,"role":"owner","last_seq":42,"pushed_vv":"0102"}"#;
+        std::fs::write(CloudState::path(dir.path()), old).unwrap();
+        let mut state = CloudState::load(dir.path());
+        assert!(state.enabled && state.role == "owner");
+        assert_eq!((state.last_seq, state.vv()), (0, VersionVector::new()));
+
+        state.last_seq = 50;
+        state.replayed = true;
+        state.save(dir.path()).unwrap();
+        assert_eq!(CloudState::load(dir.path()).last_seq, 50);
     }
 
     #[test]
@@ -120,6 +143,21 @@ mod tests {
     }
 }
 
+/// The room holds `update`, so `pushed` may count its ops, unless some of the
+/// same peer before them are not known to be there.
+pub fn note_in_room(pushed: &mut VersionVector, update: &[u8]) {
+    let Ok(meta) = LoroDoc::decode_import_blob_meta(update, true) else {
+        return;
+    };
+    for (peer, end) in meta.partial_end_vv.iter() {
+        let start = meta.partial_start_vv.get(peer).copied().unwrap_or(0);
+        let known = pushed.get(peer).copied().unwrap_or(0);
+        if *end > known && (start <= known || meta.mode.is_snapshot()) {
+            pushed.set_end(ID::new(*peer, *end));
+        }
+    }
+}
+
 /// Ops that `after` has beyond `before` arrived from the cloud, so `pushed`
 /// may skip ahead over them: per peer, as long as nothing of that peer was
 /// still waiting to go up (then it all goes up together, which is harmless).
@@ -128,7 +166,7 @@ pub fn absorb_remote(pushed: &mut VersionVector, before: &VersionVector, after: 
         let had = before.get(peer).copied().unwrap_or(0);
         let sent = pushed.get(peer).copied().unwrap_or(0);
         if *end > had && sent >= had {
-            pushed.set_end(loro::ID::new(*peer, *end));
+            pushed.set_end(ID::new(*peer, *end));
         }
     }
 }
@@ -136,7 +174,7 @@ pub fn absorb_remote(pushed: &mut VersionVector, before: &VersionVector, after: 
 #[cfg(test)]
 mod absorb_tests {
     use super::*;
-    use loro::ID;
+    use loro::ExportMode;
 
     fn vv(pairs: &[(u64, i32)]) -> VersionVector {
         let mut v = VersionVector::new();
@@ -144,6 +182,29 @@ mod absorb_tests {
             v.set_end(ID::new(*peer, *end));
         }
         v
+    }
+
+    #[test]
+    fn a_replay_tells_what_the_room_is_missing() {
+        let doc = LoroDoc::new();
+        doc.set_peer_id(1).unwrap();
+        let mut log = Vec::new();
+        for word in ["one", "two", "three"] {
+            let before = doc.oplog_vv();
+            doc.get_text("t").insert(0, word).unwrap();
+            log.push(doc.export(ExportMode::updates(&before)).unwrap());
+        }
+        let mut room = VersionVector::new();
+        note_in_room(&mut room, &log[0]);
+        note_in_room(&mut room, b"garbled");
+        note_in_room(&mut room, &log[2]);
+        assert_eq!(room, vv(&[(1, 3)]), "the second never arrived");
+
+        let trimmed = doc
+            .export(ExportMode::shallow_snapshot(&doc.oplog_frontiers()))
+            .unwrap();
+        note_in_room(&mut room, &trimmed);
+        assert_eq!(room, doc.oplog_vv());
     }
 
     #[test]

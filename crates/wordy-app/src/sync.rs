@@ -13,7 +13,7 @@ use anyhow::Result;
 use futures::StreamExt as _;
 use gpui_kit::*;
 use wordy_doc::{storage, Project};
-use wordy_sync::cloud::state::absorb_remote;
+use wordy_sync::cloud::state::{absorb_remote, note_in_room};
 use wordy_sync::cloud::{self, CloudAccount, CloudState, DeviceLink, Inbox, RoomEvent, RoomHandle, RoomOptions};
 use wordy_sync::loro::{ExportMode, VersionVector};
 use wordy_sync::SyncConfig;
@@ -82,6 +82,7 @@ impl CloudSync {
     fn save_state(&mut self) {
         if let Some(seq) = self.inbox.cursor() {
             self.state.last_seq = seq;
+            self.state.replayed |= self.synced;
         }
         if let Err(e) = self.state.save(&self.dir) {
             tracing::error!("save cloud state: {e:#}");
@@ -620,7 +621,19 @@ impl SyncManager {
                 c.error = None;
                 c.in_flight.clear();
             }
+            RoomEvent::Reset => {
+                tracing::warn!("cloud room was reset; sending what it lacks");
+                c.state.set_vv(&VersionVector::new());
+                c.inbox.restart();
+            }
             RoomEvent::Updates(batch) => {
+                if !c.synced {
+                    let mut pushed = c.state.vv();
+                    for (_, update) in &batch {
+                        note_in_room(&mut pushed, update);
+                    }
+                    c.state.set_vv(&pushed);
+                }
                 c.inbox.receive(batch);
                 self.schedule_apply(cx);
             }
@@ -628,19 +641,11 @@ impl SyncManager {
                 head,
                 log_count,
                 log_bytes,
-                reset,
             } => {
                 c.synced = true;
                 c.log_count = log_count;
                 c.log_bytes = log_bytes;
-                if reset {
-                    // The room was recreated: everything goes up again.
-                    tracing::warn!("cloud room was reset; sending a snapshot");
-                    c.state.set_vv(&VersionVector::new());
-                    c.inbox.restart_at(head);
-                } else {
-                    c.inbox.reached(head);
-                }
+                c.inbox.reached(head);
                 c.save_state();
                 self.push_cloud();
                 self.maybe_compact();
@@ -810,7 +815,7 @@ impl SyncManager {
             .back()
             .map(|(vv, _, _)| vv.clone())
             .unwrap_or_else(|| c.state.vv());
-        if from == now {
+        if from >= now {
             return;
         }
         let bytes = if from.is_empty() {

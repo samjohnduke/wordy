@@ -36,8 +36,8 @@ impl Inbox {
     }
 
     /// The room was recreated and counts from the start again.
-    pub fn restart_at(&mut self, head: u64) {
-        self.delivered = head;
+    pub fn restart(&mut self) {
+        self.delivered = 0;
     }
 
     pub fn delivered(&self) -> u64 {
@@ -152,7 +152,7 @@ mod tests {
     #[test]
     fn a_recreated_room_restarts_the_count() {
         let mut inbox = Inbox::new(90);
-        inbox.restart_at(2);
-        assert_eq!(inbox.cursor(), Some(2));
+        inbox.restart();
+        assert_eq!(inbox.cursor(), Some(0));
     }
 }

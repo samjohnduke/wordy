@@ -253,9 +253,9 @@ impl Events {
         })
     }
 
-    fn wait_synced(&self) -> (u64, bool) {
+    fn wait_synced(&self) -> u64 {
         self.wait("synced", |ev| match ev {
-            RoomEvent::Synced { head, reset, .. } => Some((head, reset)),
+            RoomEvent::Synced { head, .. } => Some(head),
             _ => None,
         })
     }
@@ -339,7 +339,7 @@ fn room_syncs_two_copies() {
         _ => None,
     });
     assert_eq!(role, "owner");
-    assert_eq!(ev_a.wait_synced(), (0, false));
+    assert_eq!(ev_a.wait_synced(), 0);
     room_a.push(doc_a.export(ExportMode::Snapshot).unwrap());
     assert_eq!(ev_a.wait_pushed(), 1);
     let mut vv_a = doc_a.oplog_vv();
@@ -365,7 +365,7 @@ fn room_syncs_two_copies() {
     assert_eq!(batch[0].0, 1);
     doc_b.import(&batch[0].1).unwrap();
     assert_eq!(text(&doc_b), "Hello");
-    assert_eq!(ev_b.wait_synced(), (1, false));
+    assert_eq!(ev_b.wait_synced(), 1);
     ev_b.wait("asset download", |ev| match ev {
         RoomEvent::Assets { downloaded, .. } if downloaded == ["img/pic.png"] => Some(()),
         _ => None,
@@ -428,14 +428,16 @@ fn room_syncs_two_copies() {
     let (room_b2, ev_b2) = room(&url, &b, &project_id, dir_b.path(), 1, &[]);
     let replay = ev_b2.wait_updates();
     assert_eq!(replay.iter().map(|(s, _)| *s).collect::<Vec<_>>(), vec![4]);
-    assert_eq!(ev_b2.wait_synced(), (4, false));
+    assert_eq!(ev_b2.wait_synced(), 4);
     drop(room_b2);
 
     // Up to date: nothing replayed. Ahead of the room: a reset.
     let (_room_b3, ev_b3) = room(&url, &b, &project_id, dir_b.path(), 4, &[]);
-    assert_eq!(ev_b3.wait_synced(), (4, false));
+    assert_eq!(ev_b3.wait_synced(), 4);
     let (_room_b4, ev_b4) = room(&url, &b, &project_id, dir_b.path(), 40, &[]);
-    assert_eq!(ev_b4.wait_synced(), (4, true));
+    ev_b4.wait("reset", |ev| (ev == RoomEvent::Reset).then_some(()));
+    assert_eq!(ev_b4.wait_updates()[0].0, 4);
+    assert_eq!(ev_b4.wait_synced(), 4);
 
     // A stranger's token is refused for good.
     let Some(stranger) = link_with_browser(&url, "Stranger") else {
@@ -480,7 +482,7 @@ fn fetch_project_copies_a_room() {
     std::fs::create_dir_all(dir_a.join("assets/img")).unwrap();
     std::fs::write(dir_a.join("assets/img/pic.png"), b"not really a png").unwrap();
     let (room_a, ev_a) = room(&url, &a, &id, &dir_a, 0, &[]);
-    assert_eq!(ev_a.wait_synced(), (0, false));
+    assert_eq!(ev_a.wait_synced(), 0);
     // The file was there before connecting, so the first reconcile sends it.
     ev_a.wait("asset upload", |ev| match ev {
         RoomEvent::Assets { uploaded, .. } if uploaded == ["img/pic.png"] => Some(()),

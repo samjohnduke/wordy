@@ -25,6 +25,14 @@ pub fn fetch_project(server: &str, token: &str, project_id: &str, project_name: 
     if dir.exists() && dir.read_dir()?.next().is_some() {
         bail!("{} already exists and is not empty", dir.display());
     }
+    let fetched = fetch_into(server, token, project_id, project_name, dir);
+    if fetched.is_err() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    fetched
+}
+
+fn fetch_into(server: &str, token: &str, project_id: &str, project_name: &str, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir.join("assets"))?;
     std::fs::create_dir_all(dir.join("snapshots"))?;
 
@@ -45,6 +53,7 @@ pub fn fetch_project(server: &str, token: &str, project_id: &str, project_name: 
     );
 
     let doc = LoroDoc::new();
+    let mut updates = Vec::new();
     let deadline = Instant::now() + FETCH_TIMEOUT;
     let outcome = loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -53,11 +62,7 @@ pub fn fetch_project(server: &str, token: &str, project_id: &str, project_name: 
             Err(_) => break Err(anyhow!("the server did not finish sending the project in time")),
         };
         match ev {
-            RoomEvent::Updates(batch) => {
-                for (seq, bytes) in batch {
-                    doc.import(&bytes).map_err(|e| anyhow!("importing update {seq}: {e}"))?;
-                }
-            }
+            RoomEvent::Updates(batch) => updates.extend(batch),
             RoomEvent::Synced { head, .. } => break Ok(head),
             RoomEvent::Disconnected { reason, fatal, .. } => {
                 if fatal {
@@ -71,15 +76,20 @@ pub fn fetch_project(server: &str, token: &str, project_id: &str, project_name: 
     };
     // Waits for the asset reconcile that follows the replay.
     room.finish();
-    let head = match outcome {
-        Ok(head) => head,
+    let head = outcome?;
+    let import = |(seq, bytes): &(u64, Vec<u8>)| match doc.import(bytes) {
+        Ok(status) => status.pending.is_none(),
         Err(e) => {
-            let _ = std::fs::remove_dir_all(dir);
-            return Err(e);
+            tracing::error!("fetching {project_id}: update {seq}: {e}");
+            false
         }
     };
+    // An update can come before one it builds on, so only a second try counts.
+    updates.retain(|update| !import(update));
+    if !updates.iter().all(import) {
+        bail!("some of its edits are missing or damaged on the server. Open it in the newest Wordy on the computer it came from, let it sync, then try again");
+    }
     if doc.get_map("project").is_empty() {
-        let _ = std::fs::remove_dir_all(dir);
         bail!("the server has no content for this project yet; sync it from the machine that has it first");
     }
 
@@ -90,6 +100,7 @@ pub fn fetch_project(server: &str, token: &str, project_id: &str, project_name: 
     let mut state = CloudState {
         enabled: true,
         last_seq: head,
+        replayed: true,
         ..CloudState::default()
     };
     state.set_vv(&doc.oplog_vv());
