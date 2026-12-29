@@ -5,6 +5,7 @@
 
 mod app;
 mod describe;
+mod icons;
 mod layout;
 mod panels;
 mod prefs;
@@ -27,7 +28,7 @@ fn main() {
         return;
     }
 
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
+    gpui_kit::application().with_assets(icons::WordyAssets).run(|cx| {
         load_fonts(cx);
         prefs::load_user_fonts(cx);
         gpui_kit::init(cx);

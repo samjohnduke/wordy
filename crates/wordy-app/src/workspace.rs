@@ -445,6 +445,7 @@ impl Workspace {
                     this.dirty_nodes.insert(id);
                     this.reference.update(cx, |r, cx| r.refresh_if(id, cx));
                 }
+                this.sidebar.update(cx, |_, cx| cx.notify());
                 let _ = sheet;
                 this.on_edited(cx);
             }

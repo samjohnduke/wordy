@@ -8,7 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::Panel;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use wordy_doc::{NodeKind, Project, Space, Status, TreeID};
@@ -18,6 +18,7 @@ use crate::app::{
     SidebarUp, SIDEBAR_CONTEXT,
 };
 use crate::panels::settings::{Section, SettingsPanel};
+use crate::{describe, icons};
 
 pub enum SidebarEvent {
     /// Open a node with a body in an editor tab.
@@ -959,7 +960,14 @@ impl SidebarPanel {
                 }))
                 .into_any_element()
         } else {
-            div().w(px(14.)).flex_shrink_0().into_any_element()
+            div()
+                .w(px(14.))
+                .flex_shrink_0()
+                .when(kind == NodeKind::Entity, |d| {
+                    let icon = icons::for_type(describe::template(&node).id);
+                    d.child(Icon::new(icon).xsmall().text_color(theme.muted_foreground))
+                })
+                .into_any_element()
         };
 
         let label: AnyElement = match renaming {

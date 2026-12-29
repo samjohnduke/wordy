@@ -2,8 +2,13 @@
 
 use std::collections::HashMap;
 
-use wordy_doc::{templates, Node, NodeKind, Project, Space, TreeID};
+use wordy_doc::templates::{self, Template};
+use wordy_doc::{Node, NodeKind, Project, Space, TreeID};
 use wordy_index::Backlink;
+
+pub fn template(node: &Node) -> Template {
+    node.template().map_or(templates::DEFAULT, |t| templates::by_id(&t))
+}
 
 /// "Scene", "Character", "Place"…
 pub fn type_label(node: &Node) -> &'static str {
@@ -13,11 +18,7 @@ pub fn type_label(node: &Node) -> &'static str {
         NodeKind::Scene => "Scene",
         NodeKind::Folder => "Folder",
         NodeKind::Note => "Note",
-        NodeKind::Entity => {
-            node.template()
-                .map_or(templates::DEFAULT, |t| templates::by_id(&t))
-                .label
-        }
+        NodeKind::Entity => template(node).label,
         NodeKind::Root | NodeKind::Trash => node.space().label(),
     }
 }
