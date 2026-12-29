@@ -90,6 +90,25 @@ impl SidePanels {
         self.wanted.set(side, open);
     }
 
+    /// Like `want`, for something the writer just asked to see: a place they
+    /// emptied earlier is free again.
+    pub fn offer(&mut self, side: Side) {
+        if self.place == Place::Closed {
+            self.place = Place::Usual;
+        }
+        self.want(side, true);
+    }
+
+    /// The writer dragged this panel's edge, so if both no longer fit it is
+    /// the other one that gives way.
+    pub fn resized(&mut self, side: Side) {
+        let opened = matches!(self.place, Place::Opened { side: opened, .. } if opened == side);
+        if self.shown.has(side) && !opened {
+            let over_other = self.shown.left && self.shown.right;
+            self.place = Place::Opened { side, over_other };
+        }
+    }
+
     pub fn open(&mut self, side: Side) {
         let over_other = !self.shown.has(side) && self.shown != Open::default();
         if !self.shown.has(side) {
@@ -221,6 +240,58 @@ mod tests {
         assert_eq!(panels.fit(at(900.)), LEFT);
         panels.want(Side::Right, true);
         assert_eq!(panels.fit(at(900.)), RIGHT);
+    }
+
+    #[test]
+    fn something_the_writer_opens_shows_after_a_panel_was_closed() {
+        let mut panels = SidePanels::new(BOTH);
+        panels.fit(at(900.));
+        panels.close(Side::Left);
+        assert_eq!(panels.fit(at(900.)), NONE);
+        panels.offer(Side::Right);
+        assert_eq!(panels.fit(at(900.)), RIGHT);
+
+        panels.open(Side::Left);
+        assert_eq!(panels.fit(at(900.)), LEFT);
+        panels.offer(Side::Right);
+        assert_eq!(panels.fit(at(900.)), LEFT, "without taking the other's place");
+    }
+
+    #[test]
+    fn dragging_a_panel_wider_puts_the_other_one_away() {
+        for (side, dragged, alone) in [
+            (
+                Side::Right,
+                Widths {
+                    right: 400.,
+                    ..at(1036.)
+                },
+                RIGHT,
+            ),
+            (
+                Side::Left,
+                Widths {
+                    left: 330.,
+                    ..at(1036.)
+                },
+                LEFT,
+            ),
+        ] {
+            let mut panels = SidePanels::new(BOTH);
+            assert_eq!(panels.fit(at(1036.)), BOTH);
+            panels.resized(side);
+            assert_eq!(panels.fit(dragged), alone);
+            assert_eq!(panels.wanted(), BOTH);
+            assert_eq!(panels.fit(at(1280.)), BOTH);
+        }
+    }
+
+    #[test]
+    fn a_panel_dragged_over_a_narrow_page_stays() {
+        let mut panels = SidePanels::new(LEFT);
+        panels.fit(at(720.));
+        panels.resized(Side::Left);
+        assert_eq!(panels.fit(Widths { left: 360., ..at(720.) }), LEFT);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::dock::PanelId;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dock::{panel_handle, DockArea, DockLayout, DockPlacement, DockSkin, PanelStyle};
+use gpui_kit::component::dock::{panel_handle, DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, PanelStyle};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::status_bar::StatusBar;
@@ -345,6 +345,8 @@ pub struct Workspace {
     /// paragraphs away from the caret dimmed.
     focus_mode: bool,
     panels: SidePanels,
+    /// The docks' widths when the panels were last fitted.
+    fitted_widths: (f32, f32),
     /// The side panels as they were when focus mode started, to restore on exit.
     panels_before_focus: Option<SidePanels>,
     tabs_hidden: Rc<Cell<bool>>,
@@ -522,6 +524,11 @@ impl Workspace {
         let access_sub = cx.observe(&sync, |this, _, cx| this.on_access_changed(cx));
 
         let dock_sub = cx.observe(&dock, |this, _, cx| this.layout_changed(cx));
+        let dock_resize_sub = cx.subscribe_in(&dock, window, |this, _, ev: &DockEvent, window, cx| {
+            if matches!(ev, DockEvent::LayoutChanged) {
+                this.on_dock_resized(window, cx);
+            }
+        });
         let resize_sub = cx.observe_window_bounds(window, Self::fit_panels);
         menus::show_for(read_only, cx);
         let front_sub = cx.observe_window_activation(window, |this, window, cx| {
@@ -557,6 +564,7 @@ impl Workspace {
             recent: Vec::new(),
             covered: false,
             focus_mode: false,
+            fitted_widths: Default::default(),
             panels: SidePanels::new(Open {
                 left: true,
                 right: false,
@@ -589,6 +597,7 @@ impl Workspace {
                 sync_sub,
                 access_sub,
                 dock_sub,
+                dock_resize_sub,
                 resize_sub,
                 quit_sub,
                 front_sub,
@@ -782,11 +791,11 @@ impl Workspace {
         let active = layout.active.as_deref().and_then(|s| TreeID::try_from(s).ok());
         for id in Layout::ids(&layout.tabs) {
             if self.project.project.is_live(id) {
-                self.open_node(id, window, cx);
+                self.show_node(id, window, cx);
             }
         }
         match active {
-            Some(id) if self.editors.contains_key(&id) => self.open_node(id, window, cx),
+            Some(id) if self.editors.contains_key(&id) => self.show_node(id, window, cx),
             _ if layout.settings_open && layout.settings_front => self.show_settings(None, window, cx),
             _ if layout.home_open => self.show_home(window, cx),
             _ if layout.settings_open => self.show_settings(None, window, cx),
@@ -945,7 +954,7 @@ impl Workspace {
         if let Some(home) = self.home.clone() {
             let pid = PanelId::from(home.entity_id());
             self.dock.update(cx, |dock, cx| dock.select_panel(pid, window, cx));
-            self.covered = false;
+            self.bring_fixed_to_front(Fixed::Home, window, cx);
             home.update(cx, |_, cx| cx.notify());
             self.layout_changed(cx);
             return;
@@ -993,7 +1002,7 @@ impl Workspace {
         if let Some(settings) = self.settings.clone() {
             let pid = PanelId::from(settings.entity_id());
             self.dock.update(cx, |dock, cx| dock.select_panel(pid, window, cx));
-            self.covered = false;
+            self.bring_fixed_to_front(Fixed::Settings, window, cx);
             settings.update(cx, |s, cx| {
                 if let Some(section) = section {
                     s.show_section(section, cx);
@@ -1173,14 +1182,31 @@ impl Workspace {
         self.fit_panels(window, cx);
     }
 
-    fn fit_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rail = if self.focus_mode { px(0.) } else { RAIL_WIDTH };
+    fn dock_widths(&self, cx: &App) -> (f32, f32) {
         let dock = self.dock.read(cx);
         let width = |placement| dock.dock_size(placement).map_or(0., f32::from);
+        (width(DockPlacement::Left), width(DockPlacement::Right))
+    }
+
+    /// The dock says so once, when a drag of a panel's edge ends.
+    fn on_dock_resized(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (was, now) = (self.fitted_widths, self.dock_widths(cx));
+        if was == now {
+            return;
+        }
+        let side = if was.0 != now.0 { Side::Left } else { Side::Right };
+        self.panels.resized(side);
+        self.fit_panels(window, cx);
+    }
+
+    fn fit_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rail = if self.focus_mode { px(0.) } else { RAIL_WIDTH };
+        let (left, right) = self.dock_widths(cx);
+        self.fitted_widths = (left, right);
         let open = self.panels.fit(Widths {
             room: f32::from(window.viewport_size().width - rail),
-            left: width(DockPlacement::Left),
-            right: width(DockPlacement::Right),
+            left,
+            right,
         });
         self.dock.update(cx, |dock, cx| {
             for (placement, open) in [(DockPlacement::Left, open.left), (DockPlacement::Right, open.right)] {
@@ -1228,21 +1254,29 @@ impl Workspace {
         let pid = PanelId::from(self.reference.entity_id());
         self.reference.update(cx, |r, cx| r.pin(id, cx));
         if !self.focus_mode {
-            self.panels.want(Side::Right, true);
+            self.panels.offer(Side::Right);
             self.fit_panels(window, cx);
         }
         self.dock.update(cx, |dock, cx| dock.select_panel(pid, window, cx));
     }
 
-    /// Show the editor tab for `id`, creating it on first open.
+    /// Open something the writer picked, with its sheet beside it if it has one.
     fn open_node(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_node(id, window, cx);
+        self.reveal_sheet(id, window, cx);
+    }
+
+    /// Show the editor tab for `id`, creating it on first open.
+    fn show_node(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(panel) = self.editors.get(&id).cloned() {
             let pid = PanelId::from(panel.entity_id());
             self.dock.update(cx, |dock, cx| dock.select_panel(pid, window, cx));
             panel.update(cx, |p, cx| p.focus_editor(window, cx));
             self.bring_to_front(Some(id));
+            if !self.restoring {
+                self.sidebar.update(cx, |s, cx| s.follow(id, cx));
+            }
             self.layout_changed(cx);
-            self.reveal_sheet(id, window, cx);
             cx.notify();
             return;
         }
@@ -1340,7 +1374,6 @@ impl Workspace {
         panel.update(cx, |p, cx| p.focus_editor(window, cx));
         self.bring_to_front(Some(id));
         self.layout_changed(cx);
-        self.reveal_sheet(id, window, cx);
         cx.notify();
     }
 
@@ -1510,11 +1543,19 @@ impl Workspace {
         }
     }
 
+    /// Selecting a tab that already shows in its own split sends no event, so
+    /// this cannot wait for one.
+    fn bring_fixed_to_front(&mut self, page: Fixed, window: &mut Window, cx: &mut Context<Self>) {
+        self.bring_to_front(None);
+        self.front = page;
+        self.focus_active(window, cx);
+    }
+
     fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         match tab {
             Tab::Home => self.show_home(window, cx),
             Tab::Settings => self.show_settings(None, window, cx),
-            Tab::Node(id) => self.open_node(id, window, cx),
+            Tab::Node(id) => self.show_node(id, window, cx),
         }
     }
 
@@ -1629,7 +1670,7 @@ impl Workspace {
             return;
         }
         if let Some(id) = last_page(&self.project.project, &self.recent, space) {
-            self.open_node(id, window, cx);
+            self.show_node(id, window, cx);
             return;
         }
         self.covered = self.fixed_in_front().is_some();
