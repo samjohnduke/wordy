@@ -575,21 +575,18 @@ impl Project {
     /// Bring a trashed node back to the end of its space's root.
     pub fn restore_node(&self, id: TreeID) -> Result<()> {
         let space = self.node(id)?.space();
-        self.tree().mov(id, self.root(space))?;
-        Ok(())
+        self.keeping_todays_words(|| Ok(self.tree().mov(id, self.root(space))?))
     }
 
     /// Soft delete: move to the space's trash.
     pub fn trash_node(&self, id: TreeID) -> Result<()> {
         let space = self.node(id)?.space();
-        self.tree().mov(id, self.trash(space))?;
-        Ok(())
+        self.keeping_todays_words(|| Ok(self.tree().mov(id, self.trash(space))?))
     }
 
     /// Hard delete from the tree (history still keeps it).
     pub fn delete_node(&self, id: TreeID) -> Result<()> {
-        self.tree().delete(id)?;
-        Ok(())
+        self.keeping_todays_words(|| Ok(self.tree().delete(id)?))
     }
 
     /// All live nodes of a kind, any space, in tree order.

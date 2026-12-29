@@ -396,6 +396,32 @@ impl Project {
         Ok(Self::read_session(date, &m))
     }
 
+    /// `date`'s session; a new day starts where the last recorded one ended.
+    pub fn begin_day(&self, date: NaiveDate, words: i64) -> Result<Session> {
+        if let Some(s) = self.session(date) {
+            return Ok(s);
+        }
+        let start = self.sessions().last().map(|s| s.words_end).unwrap_or(words);
+        self.begin_session(date, start)
+    }
+
+    /// Run a `change` that moves whole scenes in or out of the manuscript, then
+    /// shift today's session by the same amount: that is not writing.
+    pub(crate) fn keeping_todays_words(&self, change: impl FnOnce() -> Result<()>) -> Result<()> {
+        let before = self.manuscript_word_count();
+        change()?;
+        let moved = self.manuscript_word_count() - before;
+        if moved == 0 {
+            return Ok(());
+        }
+        let day = today();
+        let session = self.begin_day(day, before)?;
+        let m = child_map(&self.sessions_map(), &date_str(day)).ok_or_else(|| anyhow!("session vanished"))?;
+        m.insert(keys::WORDS_START, session.words_start + moved)?;
+        m.insert(keys::WORDS_END, session.words_end + moved)?;
+        Ok(())
+    }
+
     /// Record the current word count and add active seconds to `date`'s session.
     pub fn update_session(&self, date: NaiveDate, words: i64, add_seconds: i64) -> Result<Session> {
         self.begin_session(date, words)?;
@@ -680,6 +706,68 @@ mod tests {
         assert_eq!(p.streak(d("2026-03-04")), 0);
         // begin_session is idempotent within a day.
         assert_eq!(p.begin_session(d("2026-03-01"), 999).unwrap().words_start, 100);
+    }
+
+    fn scene(p: &Project, parent: TreeID, words: usize) -> TreeID {
+        let id = p.create_node(parent, NodeKind::Scene, "S").unwrap();
+        let body = p.node(id).unwrap().body().unwrap();
+        body.insert(0, &"word ".repeat(words)).unwrap();
+        p.doc.commit();
+        id
+    }
+
+    #[test]
+    fn trashing_scenes_is_not_writing() {
+        let p = Project::new_in_memory("T").unwrap();
+        let root = p.root(Space::Manuscript);
+        let chapter = p.create_node(root, NodeKind::Chapter, "One").unwrap();
+        scene(&p, chapter, 300);
+        let loose = scene(&p, root, 200);
+        let (day, yesterday) = (today(), today().pred_opt().unwrap());
+        p.begin_session(yesterday, 0).unwrap();
+        p.update_session(yesterday, 500, 0).unwrap();
+        p.begin_day(day, 500).unwrap();
+        scene(&p, root, 40);
+        let save = || p.update_session(day, p.manuscript_word_count(), 0).unwrap();
+        assert_eq!(save().words(), 40);
+
+        p.trash_node(chapter).unwrap();
+        assert_eq!(p.words_on(day), 40);
+        assert_eq!(save().words(), 40);
+        p.trash_node(loose).unwrap();
+        assert_eq!(save().words(), 40);
+        p.restore_node(chapter).unwrap();
+        assert_eq!(save().words(), 40);
+        p.delete_node(loose).unwrap();
+        p.delete_node(chapter).unwrap();
+        assert_eq!(save().words(), 40);
+        assert_eq!(p.streak(day), 2);
+        assert_eq!(p.words_on(yesterday), 500);
+    }
+
+    #[test]
+    fn trashing_first_thing_in_the_day_starts_from_yesterday() {
+        let p = Project::new_in_memory("T").unwrap();
+        let old = scene(&p, p.root(Space::Manuscript), 500);
+        let (day, yesterday) = (today(), today().pred_opt().unwrap());
+        p.begin_session(yesterday, 0).unwrap();
+        p.update_session(yesterday, 500, 0).unwrap();
+        p.trash_node(old).unwrap();
+        assert_eq!(p.words_on(day), 0);
+        scene(&p, p.root(Space::Manuscript), 25);
+        let s = p.update_session(day, p.manuscript_word_count(), 0).unwrap();
+        assert_eq!(s.words(), 25);
+    }
+
+    #[test]
+    fn deleting_text_still_counts_against_today() {
+        let p = Project::new_in_memory("T").unwrap();
+        let id = scene(&p, p.root(Space::Manuscript), 100);
+        p.begin_day(today(), p.manuscript_word_count()).unwrap();
+        p.node(id).unwrap().body().unwrap().delete(0, 50).unwrap();
+        p.doc.commit();
+        let s = p.update_session(today(), p.manuscript_word_count(), 0).unwrap();
+        assert_eq!(s.words(), -10);
     }
 
     #[test]

@@ -1890,12 +1890,8 @@ impl Workspace {
         let p = &self.project.project;
         let day = today();
         let words = p.manuscript_word_count();
-        if p.session(day).is_none() {
-            // A new day: yesterday's end count is where today starts.
-            let start = p.sessions().last().map(|s| s.words_end).unwrap_or(words);
-            if let Err(e) = p.begin_session(day, start) {
-                tracing::error!("begin session: {e:#}");
-            }
+        if let Err(e) = p.begin_day(day, words) {
+            tracing::error!("begin session: {e:#}");
         }
         let secs = self.session_seconds.round() as i64;
         self.session_seconds = 0.;
