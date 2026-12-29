@@ -103,6 +103,12 @@ fn name_beside(names: &[MentionSpan], cp: usize) -> Option<&MentionSpan> {
     after.or_else(|| names.iter().find(|n| n.range.end == cp))
 }
 
+/// Whether `r` overlaps one of `sorted`, which are in order and apart.
+fn overlaps_any(sorted: &[Range<usize>], r: &Range<usize>) -> bool {
+    let next = sorted.partition_point(|s| s.end <= r.start);
+    sorted.get(next).is_some_and(|s| s.start < r.end)
+}
+
 /// The right-click menu over a misspelled word.
 struct SpellPopup {
     range: Range<usize>,
@@ -539,14 +545,12 @@ impl ProseEditor {
             return;
         }
         let cp_at_byte = self.byte_to_cp_table();
-        let links = self.link_ranges();
+        let links: Vec<Range<usize>> = self.link_ranges().into_iter().map(|(r, _)| r).collect();
         let mentions: Vec<Range<usize>> = self.mentions.iter().map(|m| m.range.clone()).collect();
         let plain = std::mem::take(&mut self.plain);
         for (br, word) in spell::checkable_words(&plain) {
             let r = cp_at_byte[br.start]..cp_at_byte[br.end];
-            if links.iter().any(|(l, _)| l.start < r.end && r.start < l.end)
-                || mentions.iter().any(|m| m.start < r.end && r.start < m.end)
-            {
+            if overlaps_any(&links, &r) || overlaps_any(&mentions, &r) {
                 continue;
             }
             if SpellState::check(cx, word) == Some(false) {
@@ -571,9 +575,10 @@ impl ProseEditor {
                 candidates: vec![id],
             })
         }));
+        let links: Vec<Range<usize>> = links.into_iter().map(|(r, _)| r).collect();
         for m in self.matcher.scan_excluding(&self.plain, self.self_id) {
             let r = cp_at_byte[m.range.start]..cp_at_byte[m.range.end];
-            if links.iter().any(|(l, _)| l.start < r.end && r.start < l.end) {
+            if overlaps_any(&links, &r) {
                 continue;
             }
             self.mentions.push(MentionSpan {
@@ -3010,8 +3015,8 @@ impl Render for ProseEditor {
 #[cfg(test)]
 mod tests {
     use super::{
-        backspace_demotes, is_empty_quote, name_beside, note_place, page_distance, restore_comments, FragmentPara,
-        MentionSpan, NotePlace, RichFragment,
+        backspace_demotes, is_empty_quote, name_beside, note_place, overlaps_any, page_distance, restore_comments,
+        FragmentPara, MentionSpan, NotePlace, RichFragment,
     };
     use gpui_kit::px;
     use wordy_doc::loro::{LoroDoc, LoroText};
@@ -3065,6 +3070,17 @@ mod tests {
         let of = |f: fn(&Paragraph) -> bool| paras.iter().map(f).collect::<Vec<_>>();
         assert_eq!(of(is_empty_quote), [false, true, false, false, false]);
         assert_eq!(of(backspace_demotes), [true, true, false, false, true]);
+    }
+
+    #[test]
+    fn overlap_is_found_among_sorted_ranges() {
+        let taken = [4..8, 8..12, 20..24];
+        let hits: Vec<bool> = [0..4, 3..5, 9..10, 12..20, 11..21, 23..30, 24..30]
+            .iter()
+            .map(|r| overlaps_any(&taken, r))
+            .collect();
+        assert_eq!(hits, [false, true, true, false, true, true, false]);
+        assert!(!overlaps_any(&[], &(0..9)));
     }
 
     #[test]
