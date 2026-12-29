@@ -3,6 +3,8 @@
 
 use std::ops::Range;
 
+use wordy_doc::is_letter;
+
 /// Where `query` occurs in `text`, in code points, left to right without
 /// overlaps. With `whole_words`, a match may not start or end inside a word.
 pub fn find_matches(text: &str, query: &str, whole_words: bool) -> Vec<Range<usize>> {
@@ -17,8 +19,8 @@ pub fn find_matches(text: &str, query: &str, whole_words: bool) -> Vec<Range<usi
     if needle.is_empty() {
         return out;
     }
-    let guard_start = whole_words && needle[0].is_alphanumeric();
-    let guard_end = whole_words && needle[needle.len() - 1].is_alphanumeric();
+    let guard_start = whole_words && is_letter(needle[0]);
+    let guard_end = whole_words && is_letter(needle[needle.len() - 1]);
     let splits_char = |i: usize| i > 0 && i < origin.len() && origin[i - 1] == origin[i];
     let mut i = 0;
     while i + needle.len() <= hay.len() {
@@ -41,7 +43,7 @@ pub fn find_matches(text: &str, query: &str, whole_words: bool) -> Vec<Range<usi
 /// Whether position `i` falls inside a word. An apostrophe joins its letters
 /// into one word ("can't"), except before the `s` of "Will's".
 fn inside_word(hay: &[char], i: usize) -> bool {
-    let word = |i: Option<usize>| i.and_then(|i| hay.get(i)).is_some_and(|c| c.is_alphanumeric());
+    let word = |i: Option<usize>| i.and_then(|i| hay.get(i)).is_some_and(|c| is_letter(*c));
     let apostrophe = |i: Option<usize>| i.and_then(|i| hay.get(i)) == Some(&'\'');
     let (before, after) = (i.checked_sub(1), Some(i));
     let (before2, after2) = (i.checked_sub(2), Some(i + 1));
@@ -93,6 +95,8 @@ mod tests {
         assert_eq!(words("Ann and Anna, ANN.", "ann"), [0..3, 14..17]);
         assert_eq!(words("Jo-Ann_e", "ann"), [3..6]);
         assert!(words("Élan", "lan").is_empty());
+        assert_eq!(words("Zoe\u{308} and Zoe", "zoe"), [9..12]);
+        assert_eq!(words("Zoe\u{308}s, Zoe\u{308}", "zoe\u{308}"), [7..11]);
         assert_eq!(words("the old man, old maniac", "old man"), [4..11]);
     }
 

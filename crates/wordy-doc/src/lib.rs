@@ -19,7 +19,7 @@ pub use comments::{Comment, Comments};
 pub use diff::{Diff, DiffSpan, DiffStats};
 pub use loro;
 pub use loro::TreeID;
-pub use mentions::{EntityNames, Matcher, Mention};
+pub use mentions::{is_letter, EntityNames, Matcher, Mention};
 pub use momentum::{Goals, Placeholder, Session, Version};
 pub use node::{safe_to_open, Attachment, Node, NodeKind, Relation, Space, Status};
 pub use paragraphs::{count_words, Block, Highlight, Marks, Paragraph, Paragraphs, Run};

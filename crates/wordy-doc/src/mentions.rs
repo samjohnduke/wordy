@@ -42,8 +42,13 @@ pub struct Matcher {
     owners: Vec<Vec<(TreeID, String)>>,
 }
 
+/// A letter, a digit, or an accent typed as its own character after a letter.
+pub fn is_letter(c: char) -> bool {
+    c.is_alphanumeric() || ('\u{300}'..='\u{36f}').contains(&c)
+}
+
 fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    is_letter(c) || c == '_'
 }
 
 /// Lowercase without moving any byte: a letter whose lowercase form has a
@@ -217,6 +222,16 @@ mod tests {
             ranges,
             vec![(0..4, vec![tid(1)]), (9..16, vec![tid(2)]), (18..29, vec![tid(1)])]
         );
+    }
+
+    #[test]
+    fn a_separate_accent_is_part_of_the_word() {
+        let m = Matcher::new(&[entity(1, &["Zoe"]), entity(2, &["Rene\u{301}"])]);
+        assert_eq!(
+            found(&m, "Zoe\u{308} met Zoe. Rene\u{301}’s hat"),
+            ["Zoe", "Rene\u{301}"]
+        );
+        assert_eq!(m.scan("Zoe\u{308} met Zoe")[0].range, 10..13);
     }
 
     #[test]
