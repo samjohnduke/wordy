@@ -39,6 +39,18 @@ pub fn create(dir: &Path, name: &str) -> Result<Opened> {
     Ok(Opened { project, lock })
 }
 
+/// What to tell the writer as a project opens: `notice`, and whether nothing
+/// keeps another copy of Wordy from opening it too.
+pub fn opening_notice(notice: Option<String>, locked: bool) -> Option<String> {
+    let unlocked = (!locked).then(|| {
+        "Wordy could not reserve this project. Do not open it in another copy of Wordy at the same time.".to_string()
+    });
+    match (notice, unlocked) {
+        (Some(notice), Some(unlocked)) => Some(format!("{unlocked} {notice}")),
+        (notice, unlocked) => notice.or(unlocked),
+    }
+}
+
 /// The display name of the project in `dir` without opening it: the
 /// mirror's name, else the folder name.
 pub fn project_name(dir: &Path) -> String {
@@ -56,7 +68,7 @@ pub fn known_projects(cx: &App) -> Vec<KnownProject> {
     let mut dirs: Vec<PathBuf> = Prefs::global(cx)
         .recent_projects
         .iter()
-        .filter(|d| storage::snapshot_path(d).exists())
+        .filter(|d| storage::holds_project(d))
         .cloned()
         .collect();
     for dir in storage::list_projects(&storage::projects_root()) {
@@ -89,7 +101,7 @@ pub fn create_project(name: &str) -> Result<Opened> {
 /// named after it, so "Open a folder" also works for keeping a project
 /// outside the projects root.
 pub fn open_or_create_in(dir: &Path) -> Result<Opened> {
-    if storage::snapshot_path(dir).exists() {
+    if storage::holds_project(dir) {
         return open(dir);
     }
     if !storage::is_vacant(dir)? {
@@ -101,4 +113,19 @@ pub fn open_or_create_in(dir: &Path) -> Result<Opened> {
     }
     let name = project_name(dir);
     create(dir, &name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unlocked_project_opens_with_a_warning() {
+        assert_eq!(opening_notice(None, true), None);
+        assert_eq!(opening_notice(Some("Recovered.".into()), true).unwrap(), "Recovered.");
+        assert!(opening_notice(None, false).unwrap().contains("another copy of Wordy"));
+        assert!(opening_notice(Some("Recovered.".into()), false)
+            .unwrap()
+            .ends_with(" Recovered."));
+    }
 }

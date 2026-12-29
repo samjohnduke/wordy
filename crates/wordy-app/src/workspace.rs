@@ -2010,7 +2010,7 @@ impl Workspace {
         if self.show_if_open(&dir, cx) {
             return;
         }
-        if !storage::snapshot_path(&dir).exists() {
+        if !storage::holds_project(&dir) {
             Prefs::forget_project(&dir, cx);
             self.notice = Some(format!(
                 "{} is no longer a project folder; removed from the list",

@@ -408,11 +408,16 @@ export class Project {
   }
 
   trashNode(id: NodeId) {
-    this.tree.move(id, this.trash(this.mustGet(id).space));
+    const node = this.mustGet(id);
+    // The desktop app would restore to the place of an earlier trashing.
+    node.unset("trashed_from");
+    this.tree.move(id, this.trash(node.space));
     this.commit();
   }
   restoreNode(id: NodeId) {
-    this.tree.move(id, this.root(this.mustGet(id).space));
+    const node = this.mustGet(id);
+    node.unset("trashed_from");
+    this.tree.move(id, this.root(node.space));
     this.commit();
   }
   deleteNode(id: NodeId) {

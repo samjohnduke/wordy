@@ -28,7 +28,7 @@ impl Startup {
     /// written most recently, else a new "My Novel".
     pub fn choose(arg: Option<PathBuf>, recent: &[PathBuf], root: &Path) -> Self {
         if let Some(dir) = arg {
-            if holds_project(&dir) {
+            if storage::holds_project(&dir) {
                 return Self::Open(dir);
             }
             let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("My Novel");
@@ -36,7 +36,7 @@ impl Startup {
             return Self::Create { dir, name };
         }
         // A folder that was moved or deleted since is skipped, not an error.
-        let last = recent.iter().find(|d| holds_project(d)).cloned();
+        let last = recent.iter().find(|d| storage::holds_project(d)).cloned();
         match last.or_else(|| storage::most_recent_project(root)) {
             Some(dir) => Self::Open(dir),
             None => Self::Create {
@@ -94,11 +94,6 @@ impl Startup {
     }
 }
 
-/// A project whose main file is missing can still be opened from a backup.
-fn holds_project(dir: &Path) -> bool {
-    storage::snapshot_path(dir).exists() || !storage::backups(dir).is_empty()
-}
-
 #[derive(Debug, PartialEq, Eq)]
 struct Explanation {
     title: String,
@@ -133,7 +128,7 @@ impl ProblemWindow {
             Ok(()) => window.remove_window(),
             Err(e) => {
                 tracing::error!("could not open a project: {e:#}");
-                if holds_project(startup.dir()) {
+                if storage::holds_project(startup.dir()) {
                     self.startup = startup;
                 }
                 self.error = e;
@@ -357,7 +352,9 @@ mod tests {
         storage::backup(&dir).unwrap();
         std::fs::remove_file(storage::snapshot_path(&dir)).unwrap();
         let startup = Startup::choose(Some(dir.clone()), &[], tmp.path());
-        assert_eq!(startup, Startup::Open(dir));
-        assert!(startup.open().unwrap().project.recovered_from().is_some());
+        assert_eq!(startup, Startup::Open(dir.clone()));
+        assert_eq!(storage::list_projects(tmp.path()), std::slice::from_ref(&dir));
+        let opened = crate::projects::open_or_create_in(&dir).unwrap();
+        assert!(opened.project.recovered_from().is_some());
     }
 }

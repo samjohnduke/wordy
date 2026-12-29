@@ -486,6 +486,7 @@ impl SettingsPanel {
             .child(
                 Checkbox::new("export-scene-titles")
                     .checked(scene_titles)
+                    .disabled(self.project.read_only())
                     .label("Show scene titles (otherwise scenes are separated by #)")
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         if let Err(e) = this

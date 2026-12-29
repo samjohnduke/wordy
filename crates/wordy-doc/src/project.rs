@@ -221,7 +221,9 @@ impl Project {
         storage::write_snapshot(dir, &bytes)?;
         *self.saved_vv.borrow_mut() = self.doc.oplog_vv();
         if mirror {
-            storage::write_json_mirror(&self.doc, dir)?;
+            if let Err(e) = storage::write_json_mirror(&self.doc, dir) {
+                tracing::warn!("project.json not updated: {e:#}");
+            }
             self.last_mirror.set(Some(Instant::now()));
         }
         Ok(())
@@ -895,6 +897,18 @@ mod tests {
         std::fs::create_dir(storage::snapshot_path(&dir)).unwrap();
         assert!(p.save().is_err());
         assert!(!p.is_saved());
+    }
+
+    #[test]
+    fn the_readable_copy_cannot_fail_a_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Project::create(tmp.path(), "Book").unwrap();
+        std::fs::remove_file(storage::json_path(tmp.path())).unwrap();
+        std::fs::create_dir(storage::json_path(tmp.path())).unwrap();
+        p.create_node(p.root(Space::Manuscript), NodeKind::Scene, "One")
+            .unwrap();
+        p.save_and_mirror().unwrap();
+        assert!(p.is_saved());
     }
 
     #[test]

@@ -80,13 +80,18 @@ pub fn is_vacant(dir: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// List project folders under the root (anything containing project.loro).
+/// A project whose main file is missing can still be opened from a backup.
+pub fn holds_project(dir: &Path) -> bool {
+    snapshot_path(dir).exists() || !backups(dir).is_empty()
+}
+
+/// List project folders under the root.
 pub fn list_projects(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Ok(rd) = std::fs::read_dir(root) {
         for e in rd.flatten() {
             let p = e.path();
-            if p.is_dir() && snapshot_path(&p).exists() {
+            if p.is_dir() && holds_project(&p) {
                 out.push(p);
             }
         }

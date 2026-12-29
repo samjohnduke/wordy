@@ -76,6 +76,19 @@ describe("the tree", () => {
     expect(project.node(scene)).toBeUndefined();
   });
 
+  test("a place the desktop app noted for restoring does not outlive its use", () => {
+    const { project, manuscript, chapter } = book();
+    const place = () => project.doc.getTree("nodes").getNodeByID(chapter)!.data.get("trashed_from");
+    const noted = () =>
+      project.edit(chapter, (node) => node.set("trashed_from", [manuscript, "", ""]));
+    noted();
+    project.trashNode(chapter);
+    expect(place()).toBeUndefined();
+    noted();
+    project.restoreNode(chapter);
+    expect(place()).toBeUndefined();
+  });
+
   test("two people adding the project's roots end up with one set", () => {
     const { project } = book();
     const other = new Project(newDoc());
