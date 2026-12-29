@@ -422,7 +422,13 @@ impl Workspace {
         let sub = cx.subscribe_in(&sidebar, window, |this, _, ev: &SidebarEvent, window, cx| match ev {
             SidebarEvent::Open(id) => this.open_node(*id, window, cx),
             SidebarEvent::Changed => this.on_tree_changed(cx),
-            SidebarEvent::Removed(id) => this.close_node(*id, window, cx),
+            SidebarEvent::Removed(id) => {
+                let was_in_front = this.active == Some(*id);
+                this.close_node(*id, window, cx);
+                if was_in_front && !this.editors.is_empty() {
+                    this.sidebar.update(cx, |s, _| s.hold_still());
+                }
+            }
             SidebarEvent::FocusEditor => this.focus_active(window, cx),
             SidebarEvent::LayoutChanged => this.layout_changed(cx),
             SidebarEvent::Renamed { id, from, to } => this.on_renamed(*id, from.clone(), to.clone(), window, cx),
@@ -1158,7 +1164,7 @@ impl Workspace {
                 EditorPanelEvent::ViewVersion(v) => this.view_version(v.clone(), window, cx),
                 EditorPanelEvent::Activated => {
                     this.active = Some(id);
-                    this.sidebar.update(cx, |s, cx| s.select(Some(id), cx));
+                    this.sidebar.update(cx, |s, cx| s.follow(id, cx));
                     this.layout_changed(cx);
                     cx.notify();
                 }
@@ -1414,7 +1420,7 @@ impl Workspace {
         };
         let id = docs[next];
         self.open_node(id, window, cx);
-        self.sidebar.update(cx, |s, cx| s.select(Some(id), cx));
+        self.sidebar.update(cx, |s, cx| s.follow(id, cx));
     }
 
     fn next_document(&mut self, _: &NextDocument, window: &mut Window, cx: &mut Context<Self>) {
@@ -1604,7 +1610,7 @@ impl Workspace {
     /// it in the sidebar.
     fn jump_to(&mut self, id: TreeID, space: Space, has_body: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.set_space(space, cx);
-        self.sidebar.update(cx, |s, cx| s.select(Some(id), cx));
+        self.sidebar.update(cx, |s, cx| s.reveal(id, cx));
         if has_body {
             self.open_node(id, window, cx);
         } else {

@@ -43,6 +43,27 @@ fn creation_anchor(project: &Project, selected: Option<TreeID>, space: Space) ->
     selected.filter(|id| project.is_descendant(*id, root)).unwrap_or(root)
 }
 
+/// The rows under `parent`, top to bottom, leaving out what is folded away.
+fn unfolded_rows(project: &Project, parent: TreeID, collapsed: &HashSet<TreeID>, out: &mut Vec<TreeID>) {
+    for child in project.children(parent) {
+        out.push(child);
+        if !collapsed.contains(&child) {
+            unfolded_rows(project, child, collapsed, out);
+        }
+    }
+}
+
+/// Unfold `id` and everything it sits in; true when something was folded.
+fn unfold_to(project: &Project, id: TreeID, collapsed: &mut HashSet<TreeID>) -> bool {
+    let mut changed = false;
+    let mut cur = Some(id);
+    while let Some(id) = cur {
+        changed |= collapsed.remove(&id);
+        cur = project.node(id).ok().and_then(|n| n.parent());
+    }
+    changed
+}
+
 /// The name something new in World starts with, until the writer types one.
 fn new_title(template: Template) -> String {
     if template == templates::CUSTOM {
@@ -115,6 +136,11 @@ pub struct SidebarPanel {
     /// Only show scenes mentioning this entity (and their chapters).
     mention_filter: Option<(TreeID, String)>,
     filter_ids: HashSet<TreeID>,
+    scroll: ScrollHandle,
+    /// Item to scroll to once its row is on show.
+    scroll_to: Option<TreeID>,
+    /// Trashing the open item brings another tab forward; don't scroll to that one.
+    hold_still: bool,
     /// Set while the Settings tab is in front: the sidebar then lists its
     /// sections instead of the tree, and the tab reads "Settings".
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
@@ -144,6 +170,9 @@ impl SidebarPanel {
             query: String::new(),
             mention_filter: None,
             filter_ids: HashSet::new(),
+            scroll: ScrollHandle::new(),
+            scroll_to: None,
+            hold_still: false,
             settings: None,
             weak: cx.weak_entity(),
             focus: cx.focus_handle(),
@@ -251,7 +280,7 @@ impl SidebarPanel {
                     .hover(|s| s.bg(cx.theme().secondary))
                     .child(div().text_sm().font_semibold().child(node.title()))
                     .child(div().text_xs().text_color(muted).child(tags))
-                    .on_click(cx.listener(move |this, _, _, cx| this.activate(id, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_result(id, cx)))
                     .into_any_element()
             })
             .collect()
@@ -293,7 +322,7 @@ impl SidebarPanel {
                             .child(div().text_xs().text_color(muted).child(hit.space)),
                     )
                     .child(div().text_xs().text_color(muted).child(snippet))
-                    .on_click(cx.listener(move |this, _, _, cx| this.activate(id, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_result(id, cx)))
                     .into_any_element()
             })
             .collect()
@@ -346,20 +375,36 @@ impl SidebarPanel {
         }
     }
 
+    /// Select `id` and scroll to it, leaving folded items folded.
     pub fn select(&mut self, id: Option<TreeID>, cx: &mut Context<Self>) {
         self.selected = id;
+        self.scroll_to = id;
         cx.notify();
     }
 
-    /// Select `id`, unfold it and every ancestor so the row and its children show.
-    pub fn reveal(&mut self, id: TreeID, cx: &mut Context<Self>) {
-        let mut changed = self.collapsed.remove(&id);
-        let mut cur = self.project.project.node(id).ok().and_then(|n| n.parent());
-        while let Some(p) = cur {
-            changed |= self.collapsed.remove(&p);
-            cur = self.project.project.node(p).ok().and_then(|n| n.parent());
+    /// The open item is now `id`. A row clicked here is already selected, so
+    /// the list only moves when the change came from elsewhere.
+    pub fn follow(&mut self, id: TreeID, cx: &mut Context<Self>) {
+        let hold_still = std::mem::take(&mut self.hold_still);
+        if self.selected == Some(id) {
+            return;
         }
-        if changed {
+        if hold_still {
+            self.selected = Some(id);
+            cx.notify();
+        } else {
+            self.reveal(id, cx);
+        }
+    }
+
+    pub fn hold_still(&mut self) {
+        self.hold_still = true;
+    }
+
+    /// Select `id`, unfold it and every ancestor so the row and its children
+    /// show, and scroll to it.
+    pub fn reveal(&mut self, id: TreeID, cx: &mut Context<Self>) {
+        if unfold_to(&self.project.project, id, &mut self.collapsed) {
             cx.emit(SidebarEvent::LayoutChanged);
         }
         self.select(Some(id), cx);
@@ -407,19 +452,29 @@ impl SidebarPanel {
     fn visible_rows(&self) -> Vec<TreeID> {
         let p = &self.project.project;
         let mut out = Vec::new();
-        self.collect_visible(p.root(self.space), &mut out);
+        unfolded_rows(p, p.root(self.space), &self.collapsed, &mut out);
         if self.show_trash {
-            self.collect_visible(p.trash(self.space), &mut out);
+            unfolded_rows(p, p.trash(self.space), &self.collapsed, &mut out);
         }
         out
     }
 
-    fn collect_visible(&self, parent: TreeID, out: &mut Vec<TreeID>) {
-        for child in self.project.project.children(parent) {
-            out.push(child);
-            if !self.collapsed.contains(&child) {
-                self.collect_visible(child, out);
-            }
+    /// Scroll to the item waiting for it, if the tree shows its row.
+    fn scroll_to_waiting(&mut self) {
+        let Some(id) = self.scroll_to else { return };
+        let filtering = self.mention_filter.is_some();
+        if !self.query.is_empty() && !filtering {
+            return;
+        }
+        let p = &self.project.project;
+        let mut rows = Vec::new();
+        unfolded_rows(p, p.root(self.space), &self.collapsed, &mut rows);
+        if filtering {
+            rows.retain(|id| self.filter_ids.contains(id));
+        }
+        if let Some(ix) = rows.iter().position(|r| *r == id) {
+            self.scroll.scroll_to_item(ix);
+            self.scroll_to = None;
         }
     }
 
@@ -850,6 +905,12 @@ impl SidebarPanel {
         self.changed(cx);
     }
 
+    /// Open a search result, ready to be seen in the tree once the search is cleared.
+    fn open_result(&mut self, id: TreeID, cx: &mut Context<Self>) {
+        self.reveal(id, cx);
+        self.activate(id, cx);
+    }
+
     fn activate(&mut self, id: TreeID, cx: &mut Context<Self>) {
         self.selected = Some(id);
         if let Ok(node) = self.project.project.node(id) {
@@ -1161,6 +1222,7 @@ impl Render for SidebarPanel {
         if self.drop_hint.is_some() && !cx.has_active_drag() {
             self.drop_hint = None;
         }
+        self.scroll_to_waiting();
         let root = self.project.project.root(self.space);
         let trash = self.project.project.trash(self.space);
         let (leaf, container) = self.kinds();
@@ -1297,6 +1359,7 @@ impl Render for SidebarPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .when(searching && !filtering, |d| d.children(self.render_search_results(cx)))
                     .when(!searching && items.is_empty(), |d| {
                         if filtering {
@@ -1348,7 +1411,10 @@ impl Render for SidebarPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{creation_anchor, delete_warning, new_title, templates, NodeKind, Project, Space};
+    use super::{
+        creation_anchor, delete_warning, new_title, templates, unfold_to, unfolded_rows, HashSet, NodeKind, Project,
+        Space,
+    };
 
     #[test]
     fn new_items_go_beside_a_live_selection_in_the_visible_space() {
@@ -1369,6 +1435,30 @@ mod tests {
         p.delete_node(chapter).unwrap();
         assert_eq!(anchor(Some(chapter), Space::Manuscript), root);
         assert_eq!(anchor(Some(scene), Space::Manuscript), root);
+    }
+
+    #[test]
+    fn showing_an_item_unfolds_only_what_it_sits_in() {
+        let p = Project::new_in_memory("t").unwrap();
+        let root = p.root(Space::Manuscript);
+        let one = p.create_node(root, NodeKind::Chapter, "One").unwrap();
+        let dawn = p.create_node(one, NodeKind::Scene, "Dawn").unwrap();
+        let two = p.create_node(root, NodeKind::Chapter, "Two").unwrap();
+        let dusk = p.create_node(two, NodeKind::Scene, "Dusk").unwrap();
+        let rows = |collapsed: &HashSet<_>| {
+            let mut out = Vec::new();
+            unfolded_rows(&p, root, collapsed, &mut out);
+            out
+        };
+
+        let mut collapsed = HashSet::from([one, two]);
+        assert_eq!(rows(&collapsed), [one, two]);
+        assert!(unfold_to(&p, dusk, &mut collapsed));
+        assert_eq!(rows(&collapsed), [one, two, dusk]);
+        assert!(!unfold_to(&p, dusk, &mut collapsed));
+
+        collapsed.clear();
+        assert_eq!(rows(&collapsed), [one, dawn, two, dusk]);
     }
 
     #[test]
