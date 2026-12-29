@@ -871,6 +871,7 @@ impl EditorPanel {
         let Some(editor) = self.editor.clone() else {
             return;
         };
+        let searched_with_replace = self.find.as_ref().map(|b| b.show_replace);
         if self.find.is_none() {
             let seed = {
                 let e = editor.read(cx);
@@ -881,36 +882,20 @@ impl EditorPanel {
                     String::new()
                 }
             };
-            let find = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .default_value(seed.clone())
-                    .placeholder("Find")
+            let find = cx.new(|cx| InputState::new(window, cx).default_value(seed).placeholder("Find"));
+            let replace = cx.new(|cx| InputState::new(window, cx).placeholder("Replace whole words"));
+            let s1 = cx.subscribe_in(&find, window, move |this, _, ev: &InputEvent, _window, cx| match ev {
+                InputEvent::Change => this.search(cx),
+                InputEvent::PressEnter { shift, .. } => {
+                    this.step(if *shift { -1 } else { 1 }, cx);
+                }
+                _ => {}
             });
-            let replace = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
-            let ed = editor.clone();
-            let s1 = cx.subscribe_in(
-                &find,
-                window,
-                move |this, input, ev: &InputEvent, _window, cx| match ev {
-                    InputEvent::Change => {
-                        let q = input.read(cx).value().to_string();
-                        ed.update(cx, |e, cx| e.set_search(Some(q), cx));
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { shift, .. } => {
-                        this.step(if *shift { -1 } else { 1 }, cx);
-                    }
-                    _ => {}
-                },
-            );
             let s2 = cx.subscribe_in(&replace, window, move |this, _, ev: &InputEvent, _window, cx| {
                 if let InputEvent::PressEnter { .. } = ev {
                     this.replace_current(cx);
                 }
             });
-            if !seed.is_empty() {
-                editor.update(cx, |e, cx| e.set_search(Some(seed), cx));
-            }
             self.find = Some(FindBar {
                 find,
                 replace,
@@ -920,6 +905,7 @@ impl EditorPanel {
         }
         let bar = self.find.as_mut().unwrap();
         bar.show_replace |= with_replace;
+        let search_changed = searched_with_replace != Some(bar.show_replace);
         let target = if with_replace {
             bar.replace.clone()
         } else {
@@ -929,13 +915,25 @@ impl EditorPanel {
             s.focus(window, cx);
             s.select_all(window, cx);
         });
+        if search_changed {
+            self.search(cx);
+        }
+        cx.notify();
+    }
+
+    fn search(&mut self, cx: &mut Context<Self>) {
+        if let (Some(bar), Some(editor)) = (&self.find, &self.editor) {
+            let query = bar.find.read(cx).value().to_string();
+            let whole_words = bar.show_replace;
+            editor.update(cx, |e, cx| e.set_search(Some(query), whole_words, cx));
+        }
         cx.notify();
     }
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.take().is_some() {
             if let Some(editor) = &self.editor {
-                editor.update(cx, |e, cx| e.set_search(None, cx));
+                editor.update(cx, |e, cx| e.set_search(None, false, cx));
             }
             self.focus_editor(window, cx);
             cx.notify();
@@ -976,11 +974,13 @@ impl EditorPanel {
         let bar = self.find.as_ref()?;
         let editor = self.editor.as_ref()?;
         let (ix, n) = editor.read(cx).search_status();
-        let status = match (ix, n) {
-            (_, 0) if editor.read(cx).search_query().is_none() => String::new(),
-            (_, 0) => "No matches".to_string(),
-            (Some(i), n) => format!("{} of {n}", i + 1),
-            (None, n) => format!("{n} matches"),
+        let replaced = editor.read(cx).replaced();
+        let status = match (replaced, ix, n) {
+            (Some(count), ..) => format!("Replaced {count}"),
+            (_, _, 0) if editor.read(cx).search_query().is_none() => String::new(),
+            (_, _, 0) => "No matches".to_string(),
+            (_, Some(i), n) => format!("{} of {n}", i + 1),
+            (_, None, n) => format!("{n} matches"),
         };
         let row = |children: Vec<AnyElement>| h_flex().gap_1().items_center().children(children);
         let mut rows = v_flex()

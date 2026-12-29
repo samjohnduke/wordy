@@ -208,6 +208,8 @@ pub struct ProseEditor {
     comment_edit: Option<CommentEdit>,
     pub(crate) show_resolved: bool,
     search: Option<String>,
+    search_whole_words: bool,
+    replaced: Option<usize>,
     pub(crate) matches: Vec<Range<usize>>,
     pub(crate) match_ix: Option<usize>,
     link_targets: Vec<LinkTarget>,
@@ -307,6 +309,8 @@ impl ProseEditor {
             comment_edit: None,
             show_resolved: false,
             search: None,
+            search_whole_words: false,
+            replaced: None,
             matches: Vec::new(),
             match_ix: None,
             link_targets: Vec::new(),
@@ -844,6 +848,11 @@ impl ProseEditor {
     /// (index of the current match, number of matches).
     pub fn search_status(&self) -> (Option<usize>, usize) {
         (self.match_ix, self.matches.len())
+    }
+
+    /// How many matches Replace all changed, until the text or search moves on.
+    pub fn replaced(&self) -> Option<usize> {
+        self.replaced
     }
 
     pub fn selected_text(&self) -> String {
@@ -1755,8 +1764,11 @@ impl ProseEditor {
     // ----- find / replace --------------------------------------------------
 
     /// Set (or clear) the search query; matching ignores case and quote style.
-    pub fn set_search(&mut self, query: Option<String>, cx: &mut Context<Self>) {
+    /// Ask for `whole_words` whenever replacing is on offer, so that what is
+    /// marked and counted is exactly what would be replaced.
+    pub fn set_search(&mut self, query: Option<String>, whole_words: bool, cx: &mut Context<Self>) {
         self.search = query.filter(|q| !q.is_empty());
+        self.search_whole_words = whole_words;
         self.recompute_matches();
         if self.match_ix.is_none() && !self.matches.is_empty() {
             // Jump to the first match at or after the caret.
@@ -1767,12 +1779,13 @@ impl ProseEditor {
     }
 
     fn recompute_matches(&mut self) {
+        self.replaced = None;
         self.matches.clear();
         let Some(q) = &self.search else {
             self.match_ix = None;
             return;
         };
-        self.matches = find_matches(&self.plain, q);
+        self.matches = find_matches(&self.plain, q, self.search_whole_words);
         let sel = self.sel.range();
         self.match_ix = self.matches.iter().position(|m| *m == sel);
     }
@@ -1780,6 +1793,7 @@ impl ProseEditor {
     /// Select the next (`dir > 0`) or previous match relative to the caret.
     /// With `inclusive`, a match starting at the caret counts as "next".
     pub fn search_step(&mut self, dir: i32, inclusive: bool, cx: &mut Context<Self>) {
+        self.replaced = None;
         if self.matches.is_empty() {
             cx.notify();
             return;
@@ -1831,10 +1845,12 @@ impl ProseEditor {
         self.search_step(1, true, cx);
     }
 
+    /// Replace every match, leaving the count in `replaced`.
     pub fn replace_all(&mut self, with: &str, cx: &mut Context<Self>) {
         if self.read_only || self.matches.is_empty() {
             return;
         }
+        let count = self.matches.len();
         self.begin_edit();
         for m in self.matches.clone().into_iter().rev() {
             let with = self.replacement_at(m.start, with);
@@ -1843,6 +1859,7 @@ impl ProseEditor {
         }
         self.sel = Selection::caret(self.sel.head.min(self.paras.max_cursor()));
         self.commit(cx);
+        self.replaced = Some(count);
     }
 
     // ----- movement --------------------------------------------------------
