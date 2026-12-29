@@ -20,10 +20,11 @@ use tungstenite::client::IntoClientRequest;
 use tungstenite::http::HeaderValue;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
+use wordy_doc::storage::safe_relative;
 
 use super::protocol::{split_frame, AssetEntry, ClientMsg, ServerMsg, MAX_INLINE, PROTOCOL_VERSION};
 use super::{is_unauthorized, Client};
-use crate::util::{safe_relative, sha256_hex};
+use crate::util::sha256_hex;
 
 /// How long a read waits before the thread checks for commands.
 const READ_TICK: Duration = Duration::from_millis(250);

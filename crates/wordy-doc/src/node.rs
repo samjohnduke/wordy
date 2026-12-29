@@ -2,11 +2,13 @@
 
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use loro::{LoroList, LoroMap, LoroText, LoroTree, LoroValue, TreeID, ValueOrContainer};
 use serde::{Deserialize, Serialize};
 
 use crate::schema::meta;
+use crate::storage::safe_relative;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -161,6 +163,19 @@ pub struct Attachment {
     /// Path relative to `assets/`.
     pub path: String,
     pub mime: String,
+}
+
+impl Attachment {
+    /// The file itself, if it exists inside `assets`. `path` is shared text
+    /// that anyone on the project can write, so it must not lead elsewhere.
+    pub fn file_in(&self, assets: &Path) -> Option<PathBuf> {
+        if !safe_relative(&self.path) {
+            return None;
+        }
+        let assets = assets.canonicalize().ok()?;
+        let file = assets.join(&self.path).canonicalize().ok()?;
+        (file.starts_with(&assets) && file.is_file()).then_some(file)
+    }
 }
 
 /// A handle to one node. Cheap to clone; reads go straight to Loro.
@@ -542,5 +557,53 @@ impl Node {
 
     pub fn children(&self) -> Vec<TreeID> {
         self.tree.children(self.id).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(path: &str) -> Attachment {
+        Attachment {
+            name: "x".into(),
+            path: path.into(),
+            mime: "image/png".into(),
+        }
+    }
+
+    #[test]
+    fn an_attachment_only_leads_to_files_inside_assets() {
+        let root = tempfile::tempdir().unwrap();
+        let assets = root.path().join("assets");
+        std::fs::create_dir_all(assets.join("a")).unwrap();
+        let outside = root.path().join("x");
+        std::fs::write(&outside, b"x").unwrap();
+        std::fs::write(assets.join("abc.png"), b"x").unwrap();
+        std::fs::write(assets.join("a/b.png"), b"x").unwrap();
+
+        for path in ["abc.png", "a/b.png"] {
+            let file = at(path).file_in(&assets).unwrap();
+            assert_eq!(file, assets.join(path).canonicalize().unwrap());
+        }
+        let abs = outside.to_str().unwrap();
+        for path in ["", "../x", "a/../../x", abs, "a\\b.png", "missing.png", "a"] {
+            assert_eq!(at(path).file_in(&assets), None, "{path:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_attachment_does_not_follow_a_symlink_out_of_assets() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let assets = root.path().join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(root.path().join("x"), b"x").unwrap();
+        symlink(root.path().join("x"), assets.join("file")).unwrap();
+        symlink(root.path(), assets.join("dir")).unwrap();
+        assert_eq!(at("file").file_in(&assets), None);
+        assert_eq!(at("dir/x").file_in(&assets), None);
     }
 }

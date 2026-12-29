@@ -357,9 +357,9 @@ impl EntitySheet {
         Ok(())
     }
 
-    fn open_attachment(&self, rel: &str, cx: &mut App) {
-        if let Some(assets) = self.assets_dir() {
-            cx.open_with_system(&assets.join(rel));
+    fn open_attachment(&self, a: &wordy_doc::Attachment, cx: &mut App) {
+        if let Some(file) = self.assets_dir().and_then(|assets| a.file_in(&assets)) {
+            cx.open_with_system(&file);
         }
     }
 
@@ -532,7 +532,7 @@ impl EntitySheet {
                 ),
         );
         for (ix, a) in attachments.iter().enumerate() {
-            let rel = a.path.clone();
+            let file = a.clone();
             section = section.child(
                 h_flex()
                     .gap_1()
@@ -549,7 +549,7 @@ impl EntitySheet {
                             .text_color(cx.theme().primary)
                             .cursor_pointer()
                             .child(a.name.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_attachment(&rel, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_attachment(&file, cx))),
                     )
                     .child(
                         div()
@@ -653,8 +653,8 @@ impl EntitySheet {
         }
         let mut row = h_flex().gap_2().items_end().w_full();
         for (n, (ix, a)) in images.into_iter().enumerate() {
-            let path = assets.join(&a.path);
-            let rel = a.path.clone();
+            let path = a.file_in(&assets).unwrap_or_default();
+            let file = a.clone();
             let size = if n == 0 { px(160.) } else { px(64.) };
             row = row.child(
                 div()
@@ -669,7 +669,7 @@ impl EntitySheet {
                     .cursor_pointer()
                     .child(img(path).h(size).object_fit(ObjectFit::Cover))
                     .tooltip(move |window, cx| Tooltip::new(a.name.clone()).build(window, cx))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_attachment(&rel, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_attachment(&file, cx))),
             );
         }
         Some(row.into_any_element())

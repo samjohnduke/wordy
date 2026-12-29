@@ -132,8 +132,7 @@ impl NameCard {
                 let portrait = images
                     .iter()
                     .find(|a| a.mime.starts_with("image/"))
-                    .and_then(|a| Some(assets.as_ref()?.join(&a.path)))
-                    .filter(|p| p.is_file());
+                    .and_then(|a| a.file_in(assets.as_ref()?));
                 Some(Entry { id, facts, portrait })
             })
             .collect();
