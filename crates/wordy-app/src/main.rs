@@ -8,6 +8,7 @@ mod layout;
 mod panels;
 mod prefs;
 mod projects;
+mod startup;
 mod sync;
 mod updates;
 mod workspace;

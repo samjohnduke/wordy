@@ -12,6 +12,7 @@ use wordy_editor::LinkTarget;
 use wordy_index::{Backlink, Index, SearchHit};
 
 use crate::prefs::{Appearance, Prefs};
+use crate::startup::{ProblemWindow, Startup};
 use crate::updates;
 use crate::workspace::Workspace;
 
@@ -60,6 +61,7 @@ gpui_kit::actions!(
     ]
 );
 
+pub const APP_ID: &str = "dev.sam.wordy";
 pub const EDITOR_PANEL_CONTEXT: &str = "EditorPanel";
 pub const QUICK_OPEN_CONTEXT: &str = "QuickOpen";
 pub const SIDEBAR_CONTEXT: &str = "Sidebar";
@@ -275,51 +277,18 @@ pub fn init(cx: &mut App) {
     crate::prefs::watch_user_themes(cx);
 }
 
-/// Open the project folder given on the command line (`wordy <dir>`,
-/// created if it does not exist yet), else the project opened last on this
-/// machine (`recent`, from prefs), else the project under `~/Wordy` whose
-/// file was written most recently, else create "My Novel".
-pub fn open_or_create_default_project(recent: &[PathBuf]) -> Result<Project> {
-    if let Some(arg) = std::env::args_os().nth(1) {
-        let dir = PathBuf::from(arg);
-        if storage::snapshot_path(&dir).exists() {
-            tracing::info!("opening {}", dir.display());
-            return Project::open(&dir);
-        }
-        let name = dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("My Novel")
-            .to_string();
-        tracing::info!("creating {}", dir.display());
-        return Project::create(&dir, &name);
+pub fn open_main_window(notice: Option<String>, cx: &mut App) {
+    let arg = std::env::args_os().nth(1).map(PathBuf::from);
+    let startup = Startup::choose(arg, &Prefs::global(cx).recent_projects, &storage::projects_root());
+    let opened = startup.open().and_then(|p| open_first_window(p, notice, cx));
+    if let Err(e) = opened.or_else(|e| ProblemWindow::show(startup, e, cx)) {
+        tracing::error!("open window: {e:#}");
+        cx.quit();
     }
-    // A folder that was moved or deleted since is skipped, not an error.
-    if let Some(dir) = recent.iter().find(|d| storage::snapshot_path(d).exists()) {
-        tracing::info!("opening last project {}", dir.display());
-        return Project::open(dir);
-    }
-    let root = storage::projects_root();
-    std::fs::create_dir_all(&root)?;
-    if let Some(dir) = storage::most_recent_project(&root) {
-        tracing::info!("opening {}", dir.display());
-        return Project::open(&dir);
-    }
-    let dir = root.join("My Novel");
-    tracing::info!("creating {}", dir.display());
-    Project::create(&dir, "My Novel")
 }
 
-pub fn open_main_window(notice: Option<String>, cx: &mut App) {
-    let recent = Prefs::global(cx).recent_projects.clone();
-    let project = match open_or_create_default_project(&recent) {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::error!("could not open a project: {e:#}");
-            cx.quit();
-            return;
-        }
-    };
+/// Open the project the app starts with.
+pub fn open_first_window(project: Project, notice: Option<String>, cx: &mut App) -> Result<()> {
     // Startup housekeeping: a project with more than a year of edit history
     // gets backed up and compacted so it never needs manual attention.
     let compacted = match project.prune_if_old() {
@@ -335,12 +304,11 @@ pub fn open_main_window(notice: Option<String>, cx: &mut App) {
             None
         }
     };
-    open_project_window(project, notice.or(compacted), cx);
+    open_project_window_at(project, notice.or(compacted), None, cx)
 }
 
-/// Open `project` in its own window. The first call is the main window;
-/// later ones (a copy fetched from the account) sit beside it. A window
-/// that will not open is fatal: there is nothing else to show.
+/// Open `project` (a copy fetched from the account) in its own window
+/// beside the others.
 pub fn open_project_window(project: Project, notice: Option<String>, cx: &mut App) {
     if let Err(e) = open_project_window_at(project, notice, None, cx) {
         tracing::error!("open window: {e:#}");
@@ -368,7 +336,7 @@ pub fn open_project_window_at(
     let options = WindowOptions {
         window_bounds: Some(bounds),
         window_min_size: Some(size(px(720.), px(480.))),
-        app_id: Some("dev.sam.wordy".into()),
+        app_id: Some(APP_ID.into()),
         ..TitleBar::window_options()
     };
 
