@@ -1,6 +1,4 @@
-//! Small helpers shared by the cloud code: hashing and path checks.
-
-use std::path::{Component, Path};
+//! Small helpers shared by the cloud code.
 
 /// Lower-case hex of `bytes`.
 pub fn hex(bytes: &[u8]) -> String {
@@ -18,14 +16,6 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-/// Relative, no parent components, forward slashes only.
-pub fn safe_relative(path: &str) -> bool {
-    if path.is_empty() || path.contains('\\') || path.contains('\0') {
-        return false;
-    }
-    Path::new(path).components().all(|c| matches!(c, Component::Normal(_)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -37,14 +27,5 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-    }
-
-    #[test]
-    fn safe_paths() {
-        assert!(safe_relative("a/b.png"));
-        assert!(!safe_relative(""));
-        assert!(!safe_relative("../x"));
-        assert!(!safe_relative("/abs"));
-        assert!(!safe_relative("a\\b"));
     }
 }

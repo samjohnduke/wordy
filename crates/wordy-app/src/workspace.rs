@@ -2,6 +2,7 @@
 //! Owns the open editor tabs, the autosave timer, focus mode, the quick-open
 //! palette and keyboard navigation between tabs and documents.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -21,10 +22,11 @@ use wordy_doc::{storage, NodeKind, Project, Space, TreeID, Version, BULK_ORIGIN}
 use wordy_editor::SpellState;
 
 use crate::app::{
-    self, CloseQuickOpen, CloseTab, ExportBook, Find, FindNext, FindPrev, FocusSidebar, Minimize, NewItem, NewProject,
-    NextDocument, NextTab, OpenProjectFolder, PrevDocument, PrevTab, QuickOpen, QuickOpenDown, QuickOpenUp, Replace,
-    Save, SearchProject, SharedProject, ShowHome, ShowSettings, ShowShortcuts, SpaceManuscript, SpaceNotes, SpaceWorld,
-    ToggleFocusMode, ToggleReference, ToggleSpellcheck, ToggleTheme, ToggleTypewriter, Zoom, QUICK_OPEN_CONTEXT,
+    self, CloseQuickOpen, CloseTab, ExportBook, Find, FindNext, FindPrev, FocusSidebar, LeaveFocusMode, Minimize,
+    NewItem, NewProject, NextDocument, NextTab, OpenProjectFolder, PrevDocument, PrevTab, QuickOpen, QuickOpenDown,
+    QuickOpenUp, Replace, Save, SearchProject, SharedProject, ShowHome, ShowSettings, ShowShortcuts, SpaceManuscript,
+    SpaceNotes, SpaceWorld, ToggleFocusMode, ToggleReference, ToggleSpellcheck, ToggleTheme, ToggleTypewriter, Zoom,
+    QUICK_OPEN_CONTEXT,
 };
 use crate::describe;
 use crate::keys::{shortcut, with_shortcut};
@@ -35,7 +37,7 @@ use crate::panels::empty::{self, EmptyCenter, EmptyCenterEvent, Shown, WordyDock
 use crate::panels::home::{HomeEvent, HomePanel};
 use crate::panels::reference::{ReferenceEvent, ReferencePanel};
 use crate::panels::settings::{Section, SettingsEvent, SettingsPanel};
-use crate::panels::sheet::{SheetEvent, SheetPanel};
+use crate::panels::sheet::SheetEvent;
 use crate::panels::sidebar::{SidebarEvent, SidebarPanel};
 use crate::prefs::Prefs;
 use crate::projects::{self, KnownProject, Opened};
@@ -191,6 +193,11 @@ fn palette_actions(has_editor: bool) -> Vec<(&'static str, &'static str, Box<dyn
                 "Show / hide resolved comments",
                 Box::new(ToggleResolvedComments),
             ),
+            (
+                "Notes",
+                "Show the card for the name at the cursor",
+                Box::new(ShowNameCard),
+            ),
             ("Notes", "Insert link", Box::new(InsertLink)),
             ("Notes", "Remove link", Box::new(RemoveLink)),
         ]);
@@ -292,8 +299,6 @@ pub struct Workspace {
     dock: Entity<DockArea>,
     sidebar: Entity<SidebarPanel>,
     reference: Entity<ReferencePanel>,
-    /// Right-dock tab: the sheet of the entity in the active editor.
-    sheet: Entity<SheetPanel>,
     /// Fills the centre while no tab is open.
     empty: Entity<EmptyCenter>,
     home: Option<Entity<HomePanel>>,
@@ -317,6 +322,7 @@ pub struct Workspace {
     focus_mode: bool,
     /// Which docks were open when focus mode started, to restore on exit.
     docks_before_focus: (bool, bool),
+    tabs_hidden: Rc<Cell<bool>>,
     /// The right dock was open when Settings came to the front; it hides
     /// while the tab is in front and comes back when another tab is.
     right_parked: bool,
@@ -352,6 +358,7 @@ impl Workspace {
     pub fn new(project: SharedProject, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let empty = cx.new(|cx| EmptyCenter::new(project.clone(), window, cx));
         let mut skin = None;
+        let tabs_hidden = Rc::new(Cell::new(false));
         let dock = cx.new(|cx| {
             let this = DockSkin::new(cx);
             skin = Some(this.clone());
@@ -359,6 +366,7 @@ impl Workspace {
                 this,
                 empty.clone(),
                 cx.weak_entity(),
+                tabs_hidden.clone(),
             )))
         });
         let skin = skin.expect("DockSkin::new ran inside the constructor");
@@ -367,7 +375,6 @@ impl Workspace {
 
         let sidebar = cx.new(|cx| SidebarPanel::new(project.clone(), Space::Manuscript, window, cx));
         let reference = cx.new(|cx| ReferencePanel::new(project.clone(), cx));
-        let sheet = cx.new(|cx| SheetPanel::new(project.clone(), cx));
 
         dock.update(cx, |dock, cx| {
             dock.set_dock(
@@ -380,9 +387,7 @@ impl Workspace {
             dock.set_center(DockLayout::tabs(), window, cx);
             dock.set_dock(
                 DockPlacement::Right,
-                DockLayout::tabs()
-                    .panel_view(panel_handle(reference.clone()), cx)
-                    .panel_view(panel_handle(sheet.clone()), cx),
+                DockLayout::tabs().panel_view(panel_handle(reference.clone()), cx),
                 window,
                 cx,
             );
@@ -438,7 +443,6 @@ impl Workspace {
             window,
             |this, _, ev: &ReferenceEvent, window, cx| match ev {
                 ReferenceEvent::Open(id) => this.open_node(*id, window, cx),
-                ReferenceEvent::Pin(id) => this.pin_reference(*id, window, cx),
                 ReferenceEvent::RestoreVersion(v) => this.restore_version(v.clone(), window, cx),
                 ReferenceEvent::Notice(text) => {
                     this.set_notice(Some(text.clone()));
@@ -456,19 +460,15 @@ impl Workspace {
                 cx.notify();
             }
         });
-        let sheet_sub = cx.subscribe_in(&sheet, window, |this, sheet, ev: &SheetEvent, window, cx| match ev {
-            SheetEvent::Changed => {
-                if let Some(id) = this.active {
-                    this.dirty_nodes.insert(id);
-                    this.reference.update(cx, |r, cx| r.refresh_if(id, cx));
-                }
-                this.sidebar.update(cx, |_, cx| cx.notify());
-                let _ = sheet;
+        let sheet_sub = cx.subscribe_in(&reference, window, |this, _, ev: &SheetEvent, window, cx| match ev {
+            SheetEvent::Changed(id) => {
+                this.dirty_nodes.insert(*id);
                 this.on_edited(cx);
             }
             SheetEvent::NamesChanged => this.on_tree_changed(cx),
-            SheetEvent::Open(id) => this.follow_link(*id, true, window, cx),
-            SheetEvent::Pin(id) => this.follow_link(*id, false, window, cx),
+            SheetEvent::Open(id) => this.open_node(*id, window, cx),
+            SheetEvent::Pin(id) => this.pin_reference(*id, window, cx),
+            SheetEvent::Close => {}
             SheetEvent::FilterMentions(id) => this.filter_mentions(*id, cx),
         });
 
@@ -506,7 +506,6 @@ impl Workspace {
             dock,
             sidebar,
             reference,
-            sheet,
             empty,
             home: None,
             settings: None,
@@ -520,6 +519,7 @@ impl Workspace {
             covered: false,
             focus_mode: false,
             docks_before_focus: (true, false),
+            tabs_hidden,
             right_parked: false,
             window_handle: window.window_handle(),
             typewriter: false,
@@ -564,6 +564,11 @@ impl Workspace {
     fn capture_layout(&self, cx: &App) -> Layout {
         let dock = self.dock.read(cx);
         let sidebar = self.sidebar.read(cx);
+        let open = (
+            dock.is_dock_open(DockPlacement::Left),
+            dock.is_dock_open(DockPlacement::Right),
+        );
+        let (sidebar_open, reference_open) = docks_to_store(self.focus_mode, open, self.docks_before_focus);
         Layout {
             space: self.space.as_str().to_string(),
             tabs: self.tab_order.iter().map(|id| id.to_string()).collect(),
@@ -575,9 +580,9 @@ impl Workspace {
                 .as_ref()
                 .map(|s| s.read(cx).section_shown().label().to_lowercase()),
             settings_front: self.front == Fixed::Settings,
-            reference_open: dock.is_dock_open(DockPlacement::Right) || self.right_parked,
+            reference_open: reference_open || self.right_parked,
             reference_pinned: self.reference.read(cx).pinned_id().map(|id| id.to_string()),
-            sidebar_open: dock.is_dock_open(DockPlacement::Left),
+            sidebar_open,
             sidebar_width: dock.dock_size(DockPlacement::Left).map(f32::from),
             reference_width: dock.dock_size(DockPlacement::Right).map(f32::from),
             typewriter: self.typewriter,
@@ -610,11 +615,13 @@ impl Workspace {
 
     /// Something layout-ish changed: write `layout.json` after a short pause.
     fn layout_changed(&mut self, cx: &mut Context<Self>) {
-        // Every change of the active tab lands here; the Sheet tab follows it,
+        // Every change of the active tab lands here; the reference pane follows it,
         // the sidebar swaps to the Settings sections while that tab is in
         // front, and the empty-centre view appears once the last tab is gone.
-        let active = self.active;
-        self.sheet.update(cx, |s, cx| s.show(active, cx));
+        if !self.restoring {
+            let active = self.active;
+            self.reference.update(cx, |r, cx| r.follow(active, cx));
+        }
         let settings = (self.current_tab() == Some(Tab::Settings))
             .then(|| self.settings.clone())
             .flatten();
@@ -755,7 +762,7 @@ impl Workspace {
         }
         self.sidebar.update(cx, |s, cx| s.select(self.active, cx));
         let active = self.active;
-        self.sheet.update(cx, |s, cx| s.show(active, cx));
+        self.reference.update(cx, |r, cx| r.follow_from(active, cx));
         cx.notify();
     }
 
@@ -766,25 +773,18 @@ impl Workspace {
     }
 
     /// Bring the reference pane forward in the right dock, opening the dock
-    /// if it is hidden.
+    /// if it is hidden. Focus mode keeps it closed.
     fn reveal_reference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pid = PanelId::from(self.reference.entity_id());
+        let may_open = !self.focus_mode;
         self.dock.update(cx, |dock, cx| {
-            if !dock.is_dock_open(DockPlacement::Right) {
+            if may_open && !dock.is_dock_open(DockPlacement::Right) {
                 dock.toggle_dock(DockPlacement::Right, window, cx);
             }
             dock.select_panel(pid, window, cx);
         });
         self.layout_changed(cx);
         cx.notify();
-    }
-
-    fn follow_link(&mut self, id: TreeID, navigate: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if navigate {
-            self.open_node(id, window, cx);
-        } else {
-            self.pin_reference(id, window, cx);
-        }
     }
 
     /// Show only the Manuscript scenes that mention `entity` in the sidebar.
@@ -840,7 +840,7 @@ impl Workspace {
             return;
         }
         p.commit_meta();
-        self.sheet.update(cx, |s, cx| s.names_changed(id, window, cx));
+        self.reference.update(cx, |r, cx| r.names_changed(id, window, cx));
         self.on_tree_changed(cx);
     }
 
@@ -1055,11 +1055,10 @@ impl Workspace {
                     p.rescan_spelling(cx);
                 });
             }
-            self.sheet.update(cx, |s, cx| s.refresh_if(id, cx));
         }
         self.reference.update(cx, |r, cx| {
+            r.reload(cx);
             r.set_link_targets(targets, cx);
-            cx.notify();
         });
         self.sidebar.update(cx, |s, cx| {
             s.refresh_filter();
@@ -1096,8 +1095,7 @@ impl Workspace {
             panel.update(cx, |p, cx| p.set_read_only(read_only, cx));
         }
         self.sidebar.update(cx, |_, cx| cx.notify());
-        self.sheet.update(cx, |s, cx| s.redraw(cx));
-        self.reference.update(cx, |_, cx| cx.notify());
+        self.reference.update(cx, |r, cx| r.redraw(cx));
         if let Some(home) = &self.home {
             home.update(cx, |_, cx| cx.notify());
         }
@@ -1151,8 +1149,8 @@ impl Workspace {
         self.sidebar.update(cx, |s, cx| s.reveal(id, cx));
     }
 
-    /// Bring the Sheet tab forward in the right dock, opening the dock if
-    /// it is hidden. Layout restore skips this so a closed dock stays closed.
+    /// Show the sheet of an entry that was just opened. Layout restore skips
+    /// this so a closed dock stays closed.
     fn reveal_sheet(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
         let is_entity = self
             .project
@@ -1163,13 +1161,7 @@ impl Workspace {
         if self.restoring || !is_entity {
             return;
         }
-        let pid = PanelId::from(self.sheet.entity_id());
-        self.dock.update(cx, |dock, cx| {
-            if !dock.is_dock_open(DockPlacement::Right) {
-                dock.toggle_dock(DockPlacement::Right, window, cx);
-            }
-            dock.select_panel(pid, window, cx);
-        });
+        self.pin_reference(id, window, cx);
     }
 
     /// Show the editor tab for `id`, creating it on first open.
@@ -1229,7 +1221,8 @@ impl Workspace {
                     this.reference.update(cx, |r, cx| r.refresh_if(id, cx));
                     this.on_edited(cx);
                 }
-                EditorPanelEvent::OpenLink { id, navigate } => this.follow_link(*id, *navigate, window, cx),
+                EditorPanelEvent::OpenLink(id) => this.open_node(*id, window, cx),
+                EditorPanelEvent::KeepOpen(id) => this.pin_reference(*id, window, cx),
                 EditorPanelEvent::DictionaryChanged(w) => this.on_dictionary_changed(w, cx),
                 EditorPanelEvent::MetaChanged => {
                     this.dirty_nodes.insert(id);
@@ -1315,11 +1308,27 @@ impl Workspace {
         self.set_focus_mode(on, window, cx);
     }
 
+    /// Esc, once nothing nearer the text wanted it.
+    fn leave_focus_mode(&mut self, _: &LeaveFocusMode, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus_mode {
+            cx.propagate();
+            return;
+        }
+        let editors: Vec<_> = self.editors.values().cloned().collect();
+        let closed_card = editors
+            .iter()
+            .any(|panel| panel.update(cx, |p, cx| p.dismiss_name_card(cx)));
+        if !closed_card {
+            self.set_focus_mode(false, window, cx);
+        }
+    }
+
     fn set_focus_mode(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus_mode == on {
             return;
         }
         self.focus_mode = on;
+        self.tabs_hidden.set(on);
         let (left, right) = {
             let d = self.dock.read(cx);
             (
@@ -1340,6 +1349,7 @@ impl Workspace {
             if right != want_right {
                 dock.toggle_dock(DockPlacement::Right, window, cx);
             }
+            cx.notify();
         });
         for panel in self.editors.values() {
             panel.update(cx, |p, cx| p.set_focus_mode(on, cx));
@@ -2461,6 +2471,16 @@ impl Focusable for Workspace {
     }
 }
 
+/// Which side docks (left, right) to remember for the next launch. Focus mode
+/// hides both, so it remembers the ones leaving it will bring back.
+fn docks_to_store(focus_mode: bool, open: (bool, bool), before_focus: (bool, bool)) -> (bool, bool) {
+    if focus_mode {
+        before_focus
+    } else {
+        open
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self.project.project.name();
@@ -2505,6 +2525,7 @@ impl Render for Workspace {
                 this.show_settings(Some(Section::Shortcuts), window, cx)
             }))
             .on_action(cx.listener(Self::toggle_focus_mode))
+            .on_action(cx.listener(Self::leave_focus_mode))
             .on_action(cx.listener(Self::toggle_typewriter))
             .on_action(cx.listener(Self::toggle_spellcheck))
             .on_action(cx.listener(Self::quick_open))
@@ -2527,20 +2548,40 @@ impl Render for Workspace {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
-                TitleBar::new()
-                    // Linux draws its own close button, which skips `on_window_should_close`.
-                    .on_close_window(cx.listener(|this, _, window, cx| this.leave(Leave::Close, window, cx)))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap_1()
-                            .px_2()
-                            .child(div().text_sm().child("Wordy"))
-                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child("—"))
-                            .child(self.render_project_menu(name, cx))
-                            .children(self.render_new_project(cx)),
-                    ),
+                div().flex_shrink_0().group("top-edge").child(
+                    TitleBar::new()
+                        // Linux draws its own close button, which skips `on_window_should_close`.
+                        .on_close_window(cx.listener(|this, _, window, cx| this.leave(Leave::Close, window, cx)))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_1()
+                                .px_2()
+                                .child(div().text_sm().child("Wordy"))
+                                .child(div().text_sm().text_color(cx.theme().muted_foreground).child("—"))
+                                .child(self.render_project_menu(name, cx))
+                                .children(self.render_new_project(cx))
+                                .when(focus_mode, |d| {
+                                    d.child(div().flex_1()).child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .invisible()
+                                            .group_hover("top-edge", |s| s.visible())
+                                            .child(
+                                                Button::new("leave-focus")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .label("Leave focus (Esc)")
+                                                    .tab_stop(false)
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.set_focus_mode(false, window, cx)
+                                                    })),
+                                            ),
+                                    )
+                                }),
+                        ),
+                ),
             )
             .children(self.save_problem.map(|problem| {
                 div()
@@ -2694,7 +2735,9 @@ mod tests {
     use anyhow::Context as _;
     use std::io::{Error, ErrorKind};
 
-    use super::{best_name, last_page, rename_offer, step, NodeKind, Project, RenameAnswer, SaveProblem, Space};
+    use super::{
+        best_name, docks_to_store, last_page, rename_offer, step, NodeKind, Project, RenameAnswer, SaveProblem, Space,
+    };
 
     #[test]
     fn a_space_remembers_its_own_last_page() {
@@ -2751,6 +2794,12 @@ mod tests {
             };
             assert_eq!(offer.answers.last().unwrap().1, nothing);
         }
+    }
+
+    #[test]
+    fn focus_mode_remembers_the_docks_it_hid() {
+        assert_eq!(docks_to_store(true, (false, false), (true, false)), (true, false));
+        assert_eq!(docks_to_store(false, (false, true), (true, false)), (false, true));
     }
 
     #[test]

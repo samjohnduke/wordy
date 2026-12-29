@@ -2,11 +2,13 @@
 
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use loro::{LoroList, LoroMap, LoroText, LoroTree, LoroValue, TreeID, ValueOrContainer};
 use serde::{Deserialize, Serialize};
 
 use crate::schema::meta;
+use crate::storage::safe_relative;
 
 /// A position in the tree, by neighbours rather than index so it survives
 /// other changes around it.
@@ -169,6 +171,49 @@ pub struct Attachment {
     /// Path relative to `assets/`.
     pub path: String,
     pub mime: String,
+}
+
+/// File types that only show or play something. Anything else could run, so
+/// web pages, SVG, shortcuts, archives and documents that can carry macros
+/// (old Office and OpenDocument included) are left out.
+const VIEWABLE: [&str; 33] = [
+    "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp", "avif", "mp3", "m4a", "wav", "flac",
+    "ogg", "aac", "aiff", "mp4", "m4v", "mov", "webm", "mkv", "txt", "md", "rtf", "csv", "pdf", "epub", "docx", "xlsx",
+    "pptx", "pages",
+];
+
+fn extension(name: &Path) -> String {
+    let ext = name.extension().map(|e| e.to_string_lossy());
+    ext.unwrap_or_default().to_lowercase()
+}
+
+/// Whether the system may open `file` straight away. Goes by the file on
+/// disk: an attachment's name and type are whatever its sender wrote.
+pub fn safe_to_open(file: &Path) -> bool {
+    VIEWABLE.contains(&extension(file).as_str())
+}
+
+impl Attachment {
+    /// The name to show for the attachment stored as `file`: its own, unless
+    /// that claims to be another type of file.
+    pub fn shown_name(&self, file: &Path) -> String {
+        if extension(Path::new(&self.name)) == extension(file) {
+            return self.name.clone();
+        }
+        let real = file.file_name().map(|n| n.to_string_lossy().into_owned());
+        real.unwrap_or_else(|| self.name.clone())
+    }
+
+    /// The file itself, if it exists inside `assets`. `path` is shared text
+    /// that anyone on the project can write, so it must not lead elsewhere.
+    pub fn file_in(&self, assets: &Path) -> Option<PathBuf> {
+        if !safe_relative(&self.path) {
+            return None;
+        }
+        let assets = assets.canonicalize().ok()?;
+        let file = assets.join(&self.path).canonicalize().ok()?;
+        (file.starts_with(&assets) && file.is_file()).then_some(file)
+    }
 }
 
 /// A handle to one node. Cheap to clone; reads go straight to Loro.
@@ -578,5 +623,98 @@ impl Node {
 
     pub fn children(&self) -> Vec<TreeID> {
         self.tree.children(self.id).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(path: &str) -> Attachment {
+        Attachment {
+            name: "x".into(),
+            path: path.into(),
+            mime: "image/png".into(),
+        }
+    }
+
+    #[test]
+    fn an_attachment_only_leads_to_files_inside_assets() {
+        let root = tempfile::tempdir().unwrap();
+        let assets = root.path().join("assets");
+        std::fs::create_dir_all(assets.join("a")).unwrap();
+        let outside = root.path().join("x");
+        std::fs::write(&outside, b"x").unwrap();
+        std::fs::write(assets.join("abc.png"), b"x").unwrap();
+        std::fs::write(assets.join("a/b.png"), b"x").unwrap();
+
+        for path in ["abc.png", "a/b.png"] {
+            let file = at(path).file_in(&assets).unwrap();
+            assert_eq!(file, assets.join(path).canonicalize().unwrap());
+        }
+        let abs = outside.to_str().unwrap();
+        for path in ["", "../x", "a/../../x", abs, "a\\b.png", "missing.png", "a"] {
+            assert_eq!(at(path).file_in(&assets), None, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn only_files_that_cannot_run_open_straight_away() {
+        for name in ["map.png", "MAP.PNG", "v1.2 notes.docx", "theme.mp3", "map.exe.png"] {
+            assert!(safe_to_open(Path::new(name)), "{name:?}");
+        }
+        let refused = [
+            "map.exe",
+            "map.png.exe",
+            "map.png.EXE",
+            "map.exe.",
+            "map.png.",
+            "map.png ",
+            "map.exe ",
+            "map",
+            ".png",
+            "",
+            "run.command",
+            "page.html",
+            "map.svg",
+            "site.webloc",
+            "book.docm",
+            "all.zip",
+        ];
+        for name in refused {
+            assert!(!safe_to_open(Path::new(name)), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_hides_the_file_type_is_not_shown() {
+        let shown = |name: &str, file: &str| {
+            let a = Attachment {
+                name: name.into(),
+                ..at(file)
+            };
+            a.shown_name(&Path::new("/assets").join(file))
+        };
+        assert_eq!(shown("Map.PNG", "1f.png"), "Map.PNG");
+        assert_eq!(shown("LICENSE", "1f"), "LICENSE");
+        assert_eq!(shown("map.png", "1f.exe"), "1f.exe");
+        assert_eq!(shown("map.png ", "1f.exe"), "1f.exe");
+        assert_eq!(shown("map", "1f.exe"), "1f.exe");
+        assert_eq!(shown("map.png", "1f"), "1f");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_attachment_does_not_follow_a_symlink_out_of_assets() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let assets = root.path().join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(root.path().join("x"), b"x").unwrap();
+        symlink(root.path().join("x"), assets.join("file")).unwrap();
+        symlink(root.path(), assets.join("dir")).unwrap();
+        assert_eq!(at("file").file_in(&assets), None);
+        assert_eq!(at("dir/x").file_in(&assets), None);
     }
 }

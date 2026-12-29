@@ -7,7 +7,9 @@
 
 mod editor;
 mod element;
+mod hover;
 pub mod ime;
+mod scroll;
 mod search;
 pub mod spell;
 mod style;
@@ -73,6 +75,7 @@ gpui_kit::actions!(
         AddComment,
         InsertLink,
         RemoveLink,
+        ShowNameCard,
         EditCommentAtCaret,
         ToggleResolvedComments,
         Cancel,
@@ -128,6 +131,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", Cancel, c),
         KeyBinding::new("secondary-k", InsertLink, c),
         KeyBinding::new("secondary-shift-l", RemoveLink, c),
+        KeyBinding::new("secondary-j", ShowNameCard, c),
         KeyBinding::new("secondary-alt-0", SetParagraph, c),
         KeyBinding::new("secondary-alt-1", SetHeading1, c),
         KeyBinding::new("secondary-alt-2", SetHeading2, c),

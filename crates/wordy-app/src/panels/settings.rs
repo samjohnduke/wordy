@@ -1404,11 +1404,24 @@ impl SettingsPanel {
                 vec![
                     (
                         k(&[&app::ToggleFocusMode]),
-                        "Focus mode: just the page, other paragraphs dimmed",
+                        "Focus mode: just the page, other paragraphs dimmed (Esc leaves)",
                     ),
                     (
                         k(&[&app::ToggleTypewriter]),
                         "Typewriter scrolling: the caret line stays centred",
+                    ),
+                    (
+                        k(&[&wordy_editor::ShowNameCard]),
+                        "Show the card for the name at the cursor (or rest the pointer on a name)",
+                    ),
+                    (
+                        if cfg!(target_os = "macos") {
+                            "⌘click"
+                        } else {
+                            "Ctrl+click"
+                        }
+                        .to_string(),
+                        "Open the full sheet for a name",
                     ),
                     (k(&[&app::NewItem]), "New scene / entity / note next to the selection"),
                     (k(&[&app::Save]), "Save now and write a backup to snapshots/"),

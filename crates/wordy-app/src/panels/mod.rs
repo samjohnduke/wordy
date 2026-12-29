@@ -1,3 +1,5 @@
+pub mod bar;
+pub mod card;
 pub mod editor;
 pub mod empty;
 pub mod home;

@@ -1,13 +1,14 @@
 //! `ProseEditor`: editing state and behavior for one rich-text body.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex, v_flex, ActiveTheme as _, Sizable as _,
@@ -21,7 +22,9 @@ use wordy_doc::{Block, Comments, Highlight, Marks, Paragraph, Paragraphs, Run, B
 use wordy_doc::{EntityNames, Matcher, TreeID};
 
 use crate::element::{FrameLayout, ProseElement};
+use crate::hover::{Name, NameHover, Over};
 use crate::ime::{self, Composition};
+use crate::scroll::PageScroll;
 use crate::search::find_matches;
 use crate::spell::{self, SpellState};
 use crate::style::EditorStyle;
@@ -62,12 +65,11 @@ pub enum EditorEvent {
     /// The text changed (and was committed to the Loro doc).
     Edited,
     SelectionChanged,
-    /// A link or unique mention was clicked. `navigate` (secondary-click)
-    /// asks for the target to open in the editor rather than the reference pane.
-    OpenLink {
-        id: TreeID,
-        navigate: bool,
-    },
+    /// A name was Cmd-clicked (Ctrl elsewhere): open its sheet.
+    OpenLink(TreeID),
+    /// The card about a name opened, moved to another name, or closed; see
+    /// [`ProseEditor::name_card`].
+    NameCardChanged,
     /// A word was added to the custom dictionary; persist it and re-check other editors.
     DictionaryChanged(String),
 }
@@ -80,7 +82,7 @@ pub struct LinkTarget {
     pub aliases: Vec<String>,
 }
 
-/// An auto-detected entity mention, in code points.
+/// A name in the text and what it may stand for, in code points.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MentionSpan {
     pub range: Range<usize>,
@@ -91,6 +93,12 @@ impl MentionSpan {
     pub fn is_ambiguous(&self) -> bool {
         self.candidates.len() > 1
     }
+}
+
+/// The name the caret is in or touching, preferring the one it is before.
+fn name_beside(names: &[MentionSpan], cp: usize) -> Option<&MentionSpan> {
+    let after = names.iter().find(|n| n.range.contains(&cp));
+    after.or_else(|| names.iter().find(|n| n.range.end == cp))
 }
 
 /// The right-click menu over a misspelled word.
@@ -218,8 +226,8 @@ pub struct CommentAnchor {
 
 struct CommentEdit {
     id: String,
-    input: Entity<InputState>,
-    _sub: Subscription,
+    /// `None` in a read-only editor, which only shows the note.
+    input: Option<(Entity<TextareaState>, Subscription)>,
 }
 
 pub struct ProseEditor {
@@ -238,8 +246,10 @@ pub struct ProseEditor {
     marked: Option<Range<usize>>,
     pub focus: FocusHandle,
     pub style: EditorStyle,
-    pub(crate) scroll_y: Pixels,
+    pub(crate) scroll_y: Rc<Cell<Pixels>>,
     pub(crate) scroll_to_cursor: bool,
+    /// The page last moved to follow the caret, not by the mouse.
+    following_caret: bool,
     /// Keep the caret's line vertically centred (typewriter scrolling).
     pub typewriter: bool,
     /// Paint every paragraph but the caret's in the muted colour (focus mode).
@@ -270,6 +280,14 @@ pub struct ProseEditor {
     /// The node this body belongs to; its own mentions are not decorated.
     self_id: Option<TreeID>,
     pub(crate) mentions: Vec<MentionSpan>,
+    /// Mentions and explicit links together, in document order.
+    names: Vec<MentionSpan>,
+    /// Open a card about a name the pointer rests on. The owner draws it.
+    pub name_cards: bool,
+    hover: NameHover,
+    _hover_timer: Option<Task<()>>,
+    /// Where the owner last drew the card, in window space.
+    card_bounds: Cell<Option<Bounds<Pixels>>>,
     link_picker: Option<LinkPicker>,
     /// Misspelled words, in code points.
     pub(crate) misspellings: Vec<Range<usize>>,
@@ -344,8 +362,9 @@ impl ProseEditor {
             marked: None,
             focus: cx.focus_handle(),
             style: cx.try_global::<EditorStyle>().cloned().unwrap_or_default(),
-            scroll_y: px(0.),
+            scroll_y: Rc::new(Cell::new(px(0.))),
             scroll_to_cursor: false,
+            following_caret: false,
             typewriter: false,
             dim_inactive: false,
             frame: Rc::new(RefCell::new(None)),
@@ -370,6 +389,11 @@ impl ProseEditor {
             matcher: Matcher::empty(),
             self_id: None,
             mentions: Vec::new(),
+            names: Vec::new(),
+            name_cards: false,
+            hover: NameHover::default(),
+            _hover_timer: None,
+            card_bounds: Cell::new(None),
             link_picker: None,
             misspellings: Vec::new(),
             spell_popup: None,
@@ -414,6 +438,9 @@ impl ProseEditor {
         self.link_targets = targets;
         self.rescan_mentions();
         self.rescan_spelling(cx);
+        if self.hover.open().is_some() && self.name_card().is_none() {
+            self.dismiss_name_card(cx);
+        }
         cx.notify();
     }
 
@@ -522,11 +549,19 @@ impl ProseEditor {
 
     fn rescan_mentions(&mut self) {
         self.mentions.clear();
+        self.names.clear();
         if self.matcher.is_empty() {
             return;
         }
         let cp_at_byte = self.byte_to_cp_table();
         let links = self.link_ranges();
+        self.names.extend(links.iter().filter_map(|(range, id)| {
+            let id = TreeID::try_from(id.as_str()).ok()?;
+            self.link_targets.iter().any(|t| t.id == id).then(|| MentionSpan {
+                range: range.clone(),
+                candidates: vec![id],
+            })
+        }));
         for m in self.matcher.scan_excluding(&self.plain, self.self_id) {
             let r = cp_at_byte[m.range.start]..cp_at_byte[m.range.end];
             if links.iter().any(|(l, _)| l.start < r.end && r.start < l.end) {
@@ -537,6 +572,8 @@ impl ProseEditor {
                 candidates: m.candidates,
             });
         }
+        self.names.extend(self.mentions.iter().cloned());
+        self.names.sort_by_key(|n| n.range.start);
     }
 
     /// Code point ranges of every explicit link run.
@@ -583,8 +620,111 @@ impl ProseEditor {
             .and_then(|(r, id)| TreeID::try_from(id.as_str()).ok().map(|t| (r, t)))
     }
 
-    pub fn mention_at(&self, cp: usize) -> Option<&MentionSpan> {
-        self.mentions.iter().find(|m| m.range.start <= cp && cp < m.range.end)
+    // ----- name card ---------------------------------------------------------
+
+    fn update_hover(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut NameHover, Instant)) {
+        let shown = self.hover.open().cloned();
+        let due = self.hover.deadline();
+        f(&mut self.hover, Instant::now());
+        if self.hover.open() != shown.as_ref() {
+            self.card_bounds.set(None);
+            cx.emit(EditorEvent::NameCardChanged);
+            cx.notify();
+        }
+        if self.hover.deadline() != due {
+            self.schedule_hover(cx);
+        }
+    }
+
+    fn schedule_hover(&mut self, cx: &mut Context<Self>) {
+        self._hover_timer = self.hover.deadline().map(|at| {
+            cx.spawn(async move |this, cx| {
+                let wait = at.saturating_duration_since(Instant::now());
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |e, cx| e.update_hover(cx, |h, now| h.tick(now.max(at))))
+                    .ok();
+            })
+        });
+    }
+
+    pub(crate) fn on_pointer(&mut self, at: Point<Pixels>, over_text: bool, blocked: bool, cx: &mut Context<Self>) {
+        self.following_caret = false;
+        if !self.name_cards {
+            return;
+        }
+        let over = if self.card_bounds.get().is_some_and(|b| b.contains(&at)) {
+            Over::Card
+        } else {
+            let name = over_text.then(|| self.name_at_point(at)).flatten();
+            name.map_or(Over::Elsewhere, Over::Name)
+        };
+        let blocked = blocked || self.marked.is_some() || self.link_picker.is_some() || self.spell_popup.is_some();
+        self.update_hover(cx, |h, now| h.pointer(at, over, blocked, now));
+    }
+
+    pub(crate) fn on_pointer_left(&mut self, cx: &mut Context<Self>) {
+        self.update_hover(cx, |h, now| h.pointer_left(now));
+    }
+
+    fn name_at_point(&self, at: Point<Pixels>) -> Option<Name> {
+        let frame = self.frame.borrow();
+        let f = frame.as_ref()?;
+        if f.cards.iter().any(|c| c.bounds.contains(&at)) {
+            return None;
+        }
+        f.name_at_point(at, &self.names, &self.paras)
+    }
+
+    /// Open the card for the name at the caret, or close it again.
+    pub fn toggle_name_card(&mut self, cx: &mut Context<Self>) {
+        if self.name_card().is_some() {
+            self.dismiss_name_card(cx);
+            return;
+        }
+        let cp = self.sel.head;
+        let Some(range) = name_beside(&self.names, cp).map(|n| n.range.clone()) else {
+            return;
+        };
+        let row = self.frame.borrow().as_ref().and_then(|f| {
+            let (caret, _) = f.point_for_cp(cp, &self.paras)?;
+            let rects = f.name_rects(&range, &self.paras);
+            rects.iter().find(|(_, r)| r.top() == caret.y).map(|(row, _)| *row)
+        });
+        self.scroll_to_cursor = true;
+        self.update_hover(cx, |h, _| {
+            h.open_at(Name {
+                range,
+                row: row.unwrap_or(0),
+            })
+        });
+    }
+
+    /// The name whose card is open.
+    pub fn name_card(&self) -> Option<&MentionSpan> {
+        let open = self.hover.open()?;
+        self.names.iter().find(|n| n.range == open.range)
+    }
+
+    /// The part of the open card's name it hangs from, in window space.
+    pub fn name_card_anchor(&self) -> Option<Bounds<Pixels>> {
+        let open = self.hover.open()?;
+        let frame = self.frame.borrow();
+        let rects = frame.as_ref()?.name_rects(&open.range, &self.paras);
+        let on_row = rects.iter().find(|(row, _)| *row == open.row);
+        on_row.or(rects.last()).map(|(_, rect)| *rect)
+    }
+
+    pub fn set_name_card_bounds(&self, bounds: Bounds<Pixels>) {
+        self.card_bounds.set(Some(bounds));
+    }
+
+    /// The open card now shows something else in the same place.
+    pub fn name_card_replaced(&mut self, cx: &mut Context<Self>) {
+        self.update_hover(cx, |h, _| h.card_replaced());
+    }
+
+    pub fn dismiss_name_card(&mut self, cx: &mut Context<Self>) {
+        self.update_hover(cx, |h, _| h.dismiss());
     }
 
     pub fn is_picking_link(&self) -> bool {
@@ -623,6 +763,7 @@ impl ProseEditor {
         cx: &mut Context<Self>,
     ) {
         self.comment_edit = None;
+        self.dismiss_name_card(cx);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Link to…"));
         input.update(cx, |s, cx| s.focus(window, cx));
         let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
@@ -744,22 +885,19 @@ impl ProseEditor {
         self.commit(cx);
     }
 
-    /// Clicking a link opens it; clicking a unique mention opens it too, and an
-    /// ambiguous mention asks which entity it means.
-    fn follow_at(&mut self, cp: usize, navigate: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, id)) = self.link_at(cp) {
-            cx.emit(EditorEvent::OpenLink { id, navigate });
+    /// Open the sheet of the name at `at`, asking which one it means when
+    /// several share it.
+    fn follow_at(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hit) = self.name_at_point(at) else {
             return;
-        }
-        if let Some(m) = self.mention_at(cp).cloned() {
-            if m.is_ambiguous() {
-                self.pin_mention(m.range, m.candidates, window, cx);
-            } else {
-                cx.emit(EditorEvent::OpenLink {
-                    id: m.candidates[0],
-                    navigate,
-                });
-            }
+        };
+        let Some(name) = self.names.iter().find(|n| n.range == hit.range).cloned() else {
+            return;
+        };
+        if name.is_ambiguous() {
+            self.pin_mention(name.range, name.candidates, window, cx);
+        } else {
+            cx.emit(EditorEvent::OpenLink(name.candidates[0]));
         }
     }
 
@@ -774,14 +912,14 @@ impl ProseEditor {
 
     /// The caret, in code points, and how far the page is scrolled.
     pub fn view_position(&self) -> (usize, Pixels) {
-        (self.sel.head, self.scroll_y)
+        (self.sel.head, self.scroll_y.get())
     }
 
     /// Go back to an earlier `view_position`. The caret is clamped here, the
     /// scroll at the next layout.
     pub fn set_view_position(&mut self, caret: usize, scroll: Pixels, cx: &mut Context<Self>) {
         self.set_selection(Selection::caret(caret), cx);
-        self.scroll_y = scroll;
+        self.scroll_y.set(scroll);
         self.scroll_to_cursor = false;
     }
 
@@ -789,6 +927,7 @@ impl ProseEditor {
     pub fn set_typewriter(&mut self, on: bool, cx: &mut Context<Self>) {
         self.typewriter = on;
         self.scroll_to_cursor = true;
+        self.update_hover(cx, |h, _| h.text_moved());
         cx.notify();
     }
 
@@ -951,6 +1090,7 @@ impl ProseEditor {
         self.pending = None;
         self.recompute_matches();
         self.rescan_mentions();
+        self.update_hover(cx, |h, _| h.text_moved());
         self.rescan_spelling(cx);
         self.scroll_to_cursor = true;
         self.restart_blink(cx);
@@ -969,6 +1109,7 @@ impl ProseEditor {
             self.match_ix = self.matches.iter().position(|m| *m == sel.range());
             cx.emit(EditorEvent::SelectionChanged);
         }
+        self.dismiss_name_card(cx);
         self.scroll_to_cursor = true;
         self.restart_blink(cx);
         cx.notify();
@@ -1756,6 +1897,14 @@ impl ProseEditor {
         self.begin_comment_edit(&id, window, cx);
     }
 
+    pub(crate) fn toggle_comment(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.comment_edit.as_ref().is_some_and(|e| e.id == id) {
+            self.end_comment_edit(window, cx);
+        } else {
+            self.begin_comment_edit(id, window, cx);
+        }
+    }
+
     /// Open the inline editor for a comment's text.
     pub fn begin_comment_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only {
@@ -1764,9 +1913,20 @@ impl ProseEditor {
         let Some(comments) = &self.comments else {
             return;
         };
+        if self.read_only {
+            window.focus(&self.focus, cx);
+            self.comment_edit = Some(CommentEdit {
+                id: id.to_string(),
+                input: None,
+            });
+            cx.notify();
+            return;
+        }
         let text = comments.get(id).map(|c| c.text).unwrap_or_default();
         let input = cx.new(|cx| {
-            InputState::new(window, cx)
+            TextareaState::new(window, cx)
+                .auto_grow(1, 8)
+                .submit_on_enter(true)
                 .default_value(text)
                 .placeholder("Add a note…")
         });
@@ -1785,14 +1945,13 @@ impl ProseEditor {
                     }
                     this.commit_meta(cx);
                 }
-                InputEvent::PressEnter { .. } => this.end_comment_edit(window, cx),
+                InputEvent::PressEnter { shift: false, .. } => this.end_comment_edit(window, cx),
                 _ => {}
             },
         );
         self.comment_edit = Some(CommentEdit {
             id: id.to_string(),
-            input,
-            _sub: sub,
+            input: Some((input, sub)),
         });
         cx.notify();
     }
@@ -2101,7 +2260,8 @@ impl ProseEditor {
             extend,
             cx,
         );
-        self.scroll_y = (self.scroll_y + distance).max(px(0.)).min(max_scroll);
+        self.scroll_y
+            .set((self.scroll_y.get() + distance).max(px(0.)).min(max_scroll));
     }
 
     fn move_down_by(
@@ -2169,13 +2329,16 @@ impl ProseEditor {
         self.link_picker = None;
         self.spell_popup = None;
         self.goal_x = None;
+        self.dismiss_name_card(cx);
         match ev.click_count {
             1 => {
                 if ev.modifiers.shift {
                     self.move_to(cp, true, cx);
                 } else {
                     self.set_selection(Selection::caret(cp), cx);
-                    self.follow_at(cp, ev.modifiers.secondary(), window, cx);
+                    if ev.modifiers.secondary() {
+                        self.follow_at(ev.position, window, cx);
+                    }
                 }
                 self.selecting = true;
             }
@@ -2206,6 +2369,7 @@ impl ProseEditor {
     /// Right click: open the spelling menu when over a misspelled word.
     pub(crate) fn on_secondary_click(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
         self.spell_popup = None;
+        self.dismiss_name_card(cx);
         let Some(cp) = self.cp_for_window_point(ev.position) else {
             return;
         };
@@ -2359,10 +2523,12 @@ impl ProseEditor {
 
     pub(crate) fn on_scroll(&mut self, delta_y: Pixels, cx: &mut Context<Self>) {
         let max = self.frame.borrow().as_ref().map(|f| f.max_scroll).unwrap_or(px(0.));
-        let new = (self.scroll_y - delta_y).max(px(0.)).min(max);
-        if new != self.scroll_y {
-            self.scroll_y = new;
+        let new = (self.scroll_y.get() - delta_y).max(px(0.)).min(max);
+        if new != self.scroll_y.get() {
+            self.scroll_y.set(new);
             self.scroll_to_cursor = false;
+            self.following_caret = false;
+            self.update_hover(cx, |h, _| h.text_moved());
             cx.notify();
         }
     }
@@ -2523,6 +2689,23 @@ impl EntityInputHandler for ProseEditor {
     }
 }
 
+/// An edge of an open note, measured from the same edge of the page.
+#[derive(Debug, PartialEq)]
+enum NotePlace {
+    Top(Pixels),
+    Bottom(Pixels),
+}
+
+/// Under the line it is about, or above it near the foot of the page.
+fn note_place(line_top: Pixels, line_height: Pixels, view_height: Pixels) -> NotePlace {
+    let below = view_height - (line_top + line_height);
+    if below < px(200.) && line_top > below {
+        NotePlace::Bottom(view_height - line_top + px(4.))
+    } else {
+        NotePlace::Top(line_top + line_height + px(4.))
+    }
+}
+
 impl ProseEditor {
     /// The floating editor for the active comment, positioned over its margin card.
     fn render_comment_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2531,10 +2714,10 @@ impl ProseEditor {
         let f = frame.as_ref()?;
         // Over the margin card when there is one; otherwise just under the
         // anchored text (narrow windows have no margin).
-        let (left, top, width, resolved) = match f.cards.iter().find(|c| c.id == edit.id) {
+        let (left, place, width, resolved) = match f.cards.iter().find(|c| c.id == edit.id && !c.is_marker()) {
             Some(card) => (
                 card.bounds.origin.x - f.bounds_origin.x,
-                card.bounds.origin.y - f.bounds_origin.y,
+                NotePlace::Top(card.bounds.origin.y - f.bounds_origin.y),
                 card.bounds.size.width,
                 card.resolved,
             ),
@@ -2545,7 +2728,7 @@ impl ProseEditor {
                 let left = (pt.x - f.bounds_origin.x).min(f.origin.x + f.wrap_width - width - f.bounds_origin.x);
                 (
                     left.max(px(0.)),
-                    pt.y + lh + px(4.) - f.bounds_origin.y,
+                    note_place(pt.y - f.bounds_origin.y, lh, f.view_height),
                     width,
                     anchor.resolved,
                 )
@@ -2556,6 +2739,11 @@ impl ProseEditor {
         let (bg, border, muted) = (theme.popover, theme.border, theme.muted_foreground);
         let id_resolve = id.clone();
         let id_delete = id.clone();
+        let read_only_text = edit.input.is_none().then(|| {
+            let text = self.comments.as_ref().and_then(|c| c.get(&id)).map(|c| c.text);
+            text.filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| "This note is empty.".into())
+        });
         Some(
             v_flex()
                 .id("comment-overlay")
@@ -2564,7 +2752,10 @@ impl ProseEditor {
                 .on_action(|_: &NewParagraph, _, _| {})
                 .absolute()
                 .left(left)
-                .top(top)
+                .map(|d| match place {
+                    NotePlace::Top(y) => d.top(y),
+                    NotePlace::Bottom(y) => d.bottom(y),
+                })
                 .w(width)
                 .p_2()
                 .gap_1()
@@ -2573,35 +2764,45 @@ impl ProseEditor {
                 .border_1()
                 .border_color(border)
                 .shadow_md()
-                .child(Input::new(&edit.input).small())
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .justify_between()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(if resolved { "Resolved" } else { "" })
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .child(
-                                    Button::new("comment-resolve")
-                                        .ghost()
-                                        .xsmall()
-                                        .label(if resolved { "Reopen" } else { "Resolve" })
-                                        .on_click(cx.listener(move |e, _, _, cx| {
-                                            e.set_comment_resolved(&id_resolve, !resolved, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new("comment-delete")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("Delete")
-                                        .on_click(cx.listener(move |e, _, _, cx| e.delete_comment(&id_delete, cx))),
-                                ),
-                        ),
-                )
+                .children(edit.input.as_ref().map(|(input, _)| Textarea::new(input).small()))
+                .children(read_only_text.map(|text| {
+                    div()
+                        .id("comment-text")
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .text_sm()
+                        .child(text)
+                }))
+                .when(edit.input.is_some(), |d| {
+                    d.child(
+                        h_flex()
+                            .gap_1()
+                            .justify_between()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(if resolved { "Resolved" } else { "" })
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("comment-resolve")
+                                            .ghost()
+                                            .xsmall()
+                                            .label(if resolved { "Reopen" } else { "Resolve" })
+                                            .on_click(cx.listener(move |e, _, _, cx| {
+                                                e.set_comment_resolved(&id_resolve, !resolved, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("comment-delete")
+                                            .ghost()
+                                            .xsmall()
+                                            .label("Delete")
+                                            .on_click(cx.listener(move |e, _, _, cx| e.delete_comment(&id_delete, cx))),
+                                    ),
+                            ),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -2705,6 +2906,19 @@ impl Render for ProseEditor {
         let overlay = self.render_comment_overlay(cx);
         let picker = self.render_link_picker(cx);
         let spell_popup = self.render_spell_popup(cx);
+        self.following_caret |= self.scroll_to_cursor;
+        // Otherwise focus mode would flash the bar at every new line.
+        let hide_scrollbar = self.dim_inactive && self.following_caret;
+        let scroll = PageScroll {
+            y: self.scroll_y.clone(),
+            frame: self.frame.clone(),
+        };
+        // Only focus mode dims the page; `Hover` also shows the bar during a scroll.
+        let scrollbar = if self.dim_inactive {
+            ScrollbarMode::Hover
+        } else {
+            ScrollbarMode::Always
+        };
         div()
             .id("prose-editor")
             .key_context(KEY_CONTEXT)
@@ -2790,7 +3004,9 @@ impl Render for ProseEditor {
             .on_action(cx.listener(|e, _: &AddComment, window, cx| e.add_comment(window, cx)))
             .on_action(cx.listener(|e, _: &ToggleResolvedComments, _, cx| e.toggle_show_resolved(cx)))
             .on_action(cx.listener(|e, _: &Cancel, window, cx| {
-                if e.spell_popup.is_some() {
+                if e.name_card().is_some() {
+                    e.dismiss_name_card(cx);
+                } else if e.spell_popup.is_some() {
                     e.close_spell_popup(cx);
                 } else if e.link_picker.is_some() {
                     e.close_link_picker(window, cx);
@@ -2800,6 +3016,9 @@ impl Render for ProseEditor {
                     cx.propagate();
                 }
             }))
+            .when(self.name_cards, |d| {
+                d.on_action(cx.listener(|e, _: &ShowNameCard, _, cx| e.toggle_name_card(cx)))
+            })
             .on_action(cx.listener(|e, _: &InsertLink, window, cx| e.open_link_picker(window, cx)))
             .on_action(cx.listener(|e, _: &RemoveLink, _, cx| e.remove_link(cx)))
             .on_action(cx.listener(|e, _: &EditCommentAtCaret, window, cx| {
@@ -2814,6 +3033,12 @@ impl Render for ProseEditor {
             .on_action(cx.listener(|e, _: &SetQuote, _, cx| e.set_block(Block::Quote, cx)))
             .on_action(cx.listener(|e, _: &InsertSceneBreak, _, cx| e.insert_scene_break(cx)))
             .child(ProseElement::new(cx.entity().clone()))
+            .child(
+                Scrollbar::vertical(&scroll)
+                    .id("page-scrollbar")
+                    .mode(scrollbar)
+                    .when(hide_scrollbar, |s| s.styles(|s| s.thumb(|t| t.bg(transparent_black())))),
+            )
             .children(overlay)
             .children(picker)
             .children(spell_popup)
@@ -2822,7 +3047,10 @@ impl Render for ProseEditor {
 
 #[cfg(test)]
 mod tests {
-    use super::{backspace_demotes, is_empty_quote, page_distance, restore_comments, FragmentPara, RichFragment};
+    use super::{
+        backspace_demotes, is_empty_quote, name_beside, note_place, page_distance, restore_comments, FragmentPara,
+        MentionSpan, NotePlace, RichFragment,
+    };
     use gpui_kit::px;
     use wordy_doc::loro::{LoroDoc, LoroText};
     use wordy_doc::{Block, Marks, Paragraph, Paragraphs, Run};
@@ -2878,6 +3106,24 @@ mod tests {
     }
 
     #[test]
+    fn the_caret_finds_the_name_it_is_in_or_touching() {
+        let names: Vec<MentionSpan> = [4..8, 8..12, 20..24]
+            .into_iter()
+            .map(|range| MentionSpan {
+                range,
+                candidates: Vec::new(),
+            })
+            .collect();
+        let at = |cp| name_beside(&names, cp).map(|n| n.range.clone());
+        assert_eq!(at(3), None);
+        assert_eq!(at(4), Some(4..8));
+        assert_eq!(at(8), Some(8..12));
+        assert_eq!(at(12), Some(8..12));
+        assert_eq!(at(13), None);
+        assert_eq!(at(24), Some(20..24));
+    }
+
+    #[test]
     fn a_page_overlaps_by_a_line_and_always_moves() {
         assert_eq!(page_distance(px(600.), px(30.)), px(570.));
         assert_eq!(page_distance(px(40.), px(30.)), px(30.));
@@ -2909,5 +3155,14 @@ mod tests {
         restore_comments(&t, 0, &frag, |_| false);
         restore_comments(&t, 0, &frag.without_comments(), |_| true);
         assert!(commented(&t).is_empty());
+    }
+
+    #[test]
+    fn an_open_note_stays_on_the_page() {
+        let place = |top: f32| note_place(px(top), px(24.), px(600.));
+        assert_eq!(place(40.), NotePlace::Top(px(68.)));
+        assert_eq!(place(560.), NotePlace::Bottom(px(44.)));
+        let short_page = note_place(px(20.), px(24.), px(120.));
+        assert_eq!(short_page, NotePlace::Top(px(48.)), "no room above either");
     }
 }

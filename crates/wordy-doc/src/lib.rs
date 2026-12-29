@@ -21,7 +21,7 @@ pub use loro;
 pub use loro::TreeID;
 pub use mentions::{EntityNames, Matcher, Mention};
 pub use momentum::{Goals, Placeholder, Session, Version};
-pub use node::{Attachment, Node, NodeKind, Relation, Space, Status};
+pub use node::{safe_to_open, Attachment, Node, NodeKind, Relation, Space, Status};
 pub use paragraphs::{count_words, Block, Highlight, Marks, Paragraph, Paragraphs, Run};
 pub use project::Project;
 pub use project::{BULK_ORIGIN, META_ORIGIN};

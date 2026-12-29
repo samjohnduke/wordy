@@ -9,7 +9,7 @@
 //!   index.sqlite      derived, safe to delete
 //! ```
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 use loro::LoroDoc;
@@ -25,6 +25,15 @@ pub fn snapshot_path(dir: &Path) -> PathBuf {
 }
 pub fn json_path(dir: &Path) -> PathBuf {
     dir.join(JSON_FILE)
+}
+
+/// Relative, no parent components, forward slashes only. Paths that arrive
+/// from other people's copies of a project must pass this before use.
+pub fn safe_relative(path: &str) -> bool {
+    if path.is_empty() || path.contains('\\') || path.contains('\0') {
+        return false;
+    }
+    Path::new(path).components().all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// Default projects folder: `~/Wordy`.
@@ -259,6 +268,14 @@ mod tests {
         let f = std::fs::File::options().write(true).open(&path).unwrap();
         f.set_modified(SystemTime::now() - age).unwrap();
         dir
+    }
+
+    #[test]
+    fn safe_paths() {
+        assert!(safe_relative("a/b.png"));
+        for path in ["", "../x", "a/../../x", "/abs", "a\\b", "a\0b"] {
+            assert!(!safe_relative(path), "{path:?}");
+        }
     }
 
     #[test]

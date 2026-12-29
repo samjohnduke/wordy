@@ -4,6 +4,7 @@
 //! draws it in the empty centre, or in place of Home or Settings after a move
 //! to a space with no page open.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -333,11 +334,22 @@ pub struct WordyDockRenderer {
     skin: Rc<DockSkin>,
     empty: Entity<EmptyCenter>,
     area: WeakEntity<DockArea>,
+    tabs_hidden: Rc<Cell<bool>>,
 }
 
 impl WordyDockRenderer {
-    pub fn new(skin: Rc<DockSkin>, empty: Entity<EmptyCenter>, area: WeakEntity<DockArea>) -> Self {
-        Self { skin, empty, area }
+    pub fn new(
+        skin: Rc<DockSkin>,
+        empty: Entity<EmptyCenter>,
+        area: WeakEntity<DockArea>,
+        tabs_hidden: Rc<Cell<bool>>,
+    ) -> Self {
+        Self {
+            skin,
+            empty,
+            area,
+            tabs_hidden,
+        }
     }
 }
 
@@ -384,6 +396,7 @@ impl DockAreaRenderer for WordyDockRenderer {
             self.skin.tab_group_renderer(),
             self.area.clone(),
             self.empty.clone(),
+            self.tabs_hidden.clone(),
         ))
     }
 }

@@ -20,10 +20,11 @@ use tungstenite::client::IntoClientRequest;
 use tungstenite::http::HeaderValue;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
+use wordy_doc::storage::safe_relative;
 
 use super::protocol::{split_frame, AssetEntry, ClientMsg, ServerMsg, MAX_INLINE, PROTOCOL_VERSION};
 use super::{is_unauthorized, Client};
-use crate::util::{safe_relative, sha256_hex};
+use crate::util::sha256_hex;
 
 /// How long a read waits before the thread checks for commands.
 const READ_TICK: Duration = Duration::from_millis(250);
@@ -758,6 +759,40 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
         path.extension().and_then(|e| e.to_str()).unwrap_or("bin")
     ));
     std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
+    #[cfg(target_os = "macos")]
+    mark_downloaded(&tmp);
     std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))?;
     Ok(())
+}
+
+/// Mark a file as downloaded, so macOS checks it before letting it run.
+#[cfg(target_os = "macos")]
+fn mark_downloaded(path: &Path) {
+    let since_epoch = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let mark = format!("0081;{:08x};Wordy;", since_epoch.unwrap_or_default().as_secs());
+    let done = std::process::Command::new("/usr/bin/xattr")
+        .args(["-w", "com.apple.quarantine", &mark])
+        .arg(path)
+        .status();
+    if !done.as_ref().is_ok_and(|s| s.success()) {
+        tracing::warn!("could not mark {} as downloaded: {done:?}", path.display());
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::write_file;
+
+    #[test]
+    fn a_downloaded_file_carries_the_quarantine_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a/map.png");
+        write_file(&path, b"x").unwrap();
+        let out = std::process::Command::new("/usr/bin/xattr")
+            .args(["-p", "com.apple.quarantine"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains(";Wordy;"));
+    }
 }

@@ -135,6 +135,18 @@ mod tests {
         assert_eq!(back.load_positions(), HashMap::from([(kept, pos)]));
     }
 
+    /// Written while the right dock still had a Reference and a Sheet tab.
+    #[test]
+    fn an_older_layout_keeps_its_reference_pane() {
+        let old = r#"{"space":"world","tabs":["3@7"],"active":"3@7","reference_open":true,
+            "reference_pinned":"5@7","reference_width":340.0,"right_tab":"Sheet","sheet_open":true}"#;
+        let layout: Layout = serde_json::from_str(old).unwrap();
+        assert!(layout.reference_open);
+        assert_eq!(layout.reference_pinned.as_deref(), Some("5@7"));
+        assert_eq!(layout.reference_width, Some(340.));
+        assert_eq!(layout.active.as_deref(), Some("3@7"));
+    }
+
     fn tempfile_dir() -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("wordy-layout-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();

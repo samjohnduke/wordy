@@ -43,6 +43,7 @@ fn main() {
         if cfg!(target_os = "macos") {
             menus::init(cx);
         }
+        panels::bar::init(cx);
         let notice = updates::init(cx);
         app::open_main_window(notice, cx);
     });
