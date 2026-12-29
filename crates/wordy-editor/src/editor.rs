@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex, v_flex, ActiveTheme as _, Sizable as _,
@@ -224,8 +224,8 @@ pub struct CommentAnchor {
 
 struct CommentEdit {
     id: String,
-    input: Entity<InputState>,
-    _sub: Subscription,
+    /// `None` in a read-only editor, which only shows the note.
+    input: Option<(Entity<TextareaState>, Subscription)>,
 }
 
 pub struct ProseEditor {
@@ -1880,14 +1880,33 @@ impl ProseEditor {
         self.begin_comment_edit(&id, window, cx);
     }
 
+    pub(crate) fn toggle_comment(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.comment_edit.as_ref().is_some_and(|e| e.id == id) {
+            self.end_comment_edit(window, cx);
+        } else {
+            self.begin_comment_edit(id, window, cx);
+        }
+    }
+
     /// Open the inline editor for a comment's text.
     pub fn begin_comment_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(comments) = &self.comments else {
             return;
         };
+        if self.read_only {
+            window.focus(&self.focus, cx);
+            self.comment_edit = Some(CommentEdit {
+                id: id.to_string(),
+                input: None,
+            });
+            cx.notify();
+            return;
+        }
         let text = comments.get(id).map(|c| c.text).unwrap_or_default();
         let input = cx.new(|cx| {
-            InputState::new(window, cx)
+            TextareaState::new(window, cx)
+                .auto_grow(1, 8)
+                .submit_on_enter(true)
                 .default_value(text)
                 .placeholder("Add a note…")
         });
@@ -1906,14 +1925,13 @@ impl ProseEditor {
                     }
                     this.commit_meta(cx);
                 }
-                InputEvent::PressEnter { .. } => this.end_comment_edit(window, cx),
+                InputEvent::PressEnter { shift: false, .. } => this.end_comment_edit(window, cx),
                 _ => {}
             },
         );
         self.comment_edit = Some(CommentEdit {
             id: id.to_string(),
-            input,
-            _sub: sub,
+            input: Some((input, sub)),
         });
         cx.notify();
     }
@@ -1926,6 +1944,9 @@ impl ProseEditor {
     }
 
     pub fn set_comment_resolved(&mut self, id: &str, resolved: bool, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if let Some(c) = &self.comments {
             if let Err(e) = c.set_resolved(id, resolved) {
                 tracing::warn!("resolve comment: {e:#}");
@@ -2646,6 +2667,23 @@ impl EntityInputHandler for ProseEditor {
     }
 }
 
+/// An edge of an open note, measured from the same edge of the page.
+#[derive(Debug, PartialEq)]
+enum NotePlace {
+    Top(Pixels),
+    Bottom(Pixels),
+}
+
+/// Under the line it is about, or above it near the foot of the page.
+fn note_place(line_top: Pixels, line_height: Pixels, view_height: Pixels) -> NotePlace {
+    let below = view_height - (line_top + line_height);
+    if below < px(200.) && line_top > below {
+        NotePlace::Bottom(view_height - line_top + px(4.))
+    } else {
+        NotePlace::Top(line_top + line_height + px(4.))
+    }
+}
+
 impl ProseEditor {
     /// The floating editor for the active comment, positioned over its margin card.
     fn render_comment_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2654,10 +2692,10 @@ impl ProseEditor {
         let f = frame.as_ref()?;
         // Over the margin card when there is one; otherwise just under the
         // anchored text (narrow windows have no margin).
-        let (left, top, width, resolved) = match f.cards.iter().find(|c| c.id == edit.id) {
+        let (left, place, width, resolved) = match f.cards.iter().find(|c| c.id == edit.id && !c.is_marker()) {
             Some(card) => (
                 card.bounds.origin.x - f.bounds_origin.x,
-                card.bounds.origin.y - f.bounds_origin.y,
+                NotePlace::Top(card.bounds.origin.y - f.bounds_origin.y),
                 card.bounds.size.width,
                 card.resolved,
             ),
@@ -2668,7 +2706,7 @@ impl ProseEditor {
                 let left = (pt.x - f.bounds_origin.x).min(f.origin.x + f.wrap_width - width - f.bounds_origin.x);
                 (
                     left.max(px(0.)),
-                    pt.y + lh + px(4.) - f.bounds_origin.y,
+                    note_place(pt.y - f.bounds_origin.y, lh, f.view_height),
                     width,
                     anchor.resolved,
                 )
@@ -2679,6 +2717,11 @@ impl ProseEditor {
         let (bg, border, muted) = (theme.popover, theme.border, theme.muted_foreground);
         let id_resolve = id.clone();
         let id_delete = id.clone();
+        let read_only_text = edit.input.is_none().then(|| {
+            let text = self.comments.as_ref().and_then(|c| c.get(&id)).map(|c| c.text);
+            text.filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| "This note is empty.".into())
+        });
         Some(
             v_flex()
                 .id("comment-overlay")
@@ -2687,7 +2730,10 @@ impl ProseEditor {
                 .on_action(|_: &NewParagraph, _, _| {})
                 .absolute()
                 .left(left)
-                .top(top)
+                .map(|d| match place {
+                    NotePlace::Top(y) => d.top(y),
+                    NotePlace::Bottom(y) => d.bottom(y),
+                })
                 .w(width)
                 .p_2()
                 .gap_1()
@@ -2696,35 +2742,45 @@ impl ProseEditor {
                 .border_1()
                 .border_color(border)
                 .shadow_md()
-                .child(Input::new(&edit.input).small())
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .justify_between()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(if resolved { "Resolved" } else { "" })
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .child(
-                                    Button::new("comment-resolve")
-                                        .ghost()
-                                        .xsmall()
-                                        .label(if resolved { "Reopen" } else { "Resolve" })
-                                        .on_click(cx.listener(move |e, _, _, cx| {
-                                            e.set_comment_resolved(&id_resolve, !resolved, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new("comment-delete")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("Delete")
-                                        .on_click(cx.listener(move |e, _, _, cx| e.delete_comment(&id_delete, cx))),
-                                ),
-                        ),
-                )
+                .children(edit.input.as_ref().map(|(input, _)| Textarea::new(input).small()))
+                .children(read_only_text.map(|text| {
+                    div()
+                        .id("comment-text")
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .text_sm()
+                        .child(text)
+                }))
+                .when(edit.input.is_some(), |d| {
+                    d.child(
+                        h_flex()
+                            .gap_1()
+                            .justify_between()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(if resolved { "Resolved" } else { "" })
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("comment-resolve")
+                                            .ghost()
+                                            .xsmall()
+                                            .label(if resolved { "Reopen" } else { "Resolve" })
+                                            .on_click(cx.listener(move |e, _, _, cx| {
+                                                e.set_comment_resolved(&id_resolve, !resolved, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("comment-delete")
+                                            .ghost()
+                                            .xsmall()
+                                            .label("Delete")
+                                            .on_click(cx.listener(move |e, _, _, cx| e.delete_comment(&id_delete, cx))),
+                                    ),
+                            ),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -2951,8 +3007,8 @@ impl Render for ProseEditor {
 #[cfg(test)]
 mod tests {
     use super::{
-        backspace_demotes, is_empty_quote, name_beside, page_distance, restore_comments, FragmentPara, MentionSpan,
-        RichFragment,
+        backspace_demotes, is_empty_quote, name_beside, note_place, page_distance, restore_comments, FragmentPara,
+        MentionSpan, NotePlace, RichFragment,
     };
     use gpui_kit::px;
     use wordy_doc::loro::{LoroDoc, LoroText};
@@ -3058,5 +3114,14 @@ mod tests {
         restore_comments(&t, 0, &frag, |_| false);
         restore_comments(&t, 0, &frag.without_comments(), |_| true);
         assert!(commented(&t).is_empty());
+    }
+
+    #[test]
+    fn an_open_note_stays_on_the_page() {
+        let place = |top: f32| note_place(px(top), px(24.), px(600.));
+        assert_eq!(place(40.), NotePlace::Top(px(68.)));
+        assert_eq!(place(560.), NotePlace::Bottom(px(44.)));
+        let short_page = note_place(px(20.), px(24.), px(120.));
+        assert_eq!(short_page, NotePlace::Top(px(48.)), "no room above either");
     }
 }

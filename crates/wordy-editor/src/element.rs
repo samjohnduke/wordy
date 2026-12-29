@@ -81,9 +81,15 @@ pub(crate) struct CommentCard {
     /// Window-space bounds (already scrolled).
     pub bounds: Bounds<Pixels>,
     pub resolved: bool,
-    pub empty: bool,
-    line: WrappedLine,
+    /// `None` for a marker, drawn when there is no room for the text.
+    line: Option<WrappedLine>,
     line_height: Pixels,
+}
+
+impl CommentCard {
+    pub fn is_marker(&self) -> bool {
+        self.line.is_none()
+    }
 }
 
 pub(crate) struct FrameLayout {
@@ -270,6 +276,41 @@ const CARD_MAX_WIDTH: Pixels = px(240.);
 const CARD_PAD: Pixels = px(8.);
 const CARD_GAP: Pixels = px(6.);
 const CARD_FONT: Pixels = px(12.);
+const MARKER_SIZE: Pixels = px(18.);
+/// Kept clear for the scrollbar.
+const EDGE_GAP: Pixels = px(16.);
+
+/// How wide a note's card is, or `None` when the margin only fits a marker.
+fn card_width(margin: Pixels) -> Option<Pixels> {
+    let avail = margin - px(24.);
+    (avail >= CARD_MIN_MARGIN).then(|| CARD_MAX_WIDTH.min(avail - px(8.)))
+}
+
+fn marker_left(column_right: Pixels, page_right: Pixels) -> Pixels {
+    (column_right + px(8.)).min(page_right - EDGE_GAP - MARKER_SIZE)
+}
+
+/// A small sheet of paper with lines of writing on it.
+fn paint_marker(window: &mut Window, b: Bounds<Pixels>, active: bool, resolved: bool, pal: &Palette) {
+    let ink = match (active, resolved) {
+        (true, _) => pal.accent,
+        (_, true) => pal.muted,
+        _ => pal.comment_active.alpha(1.),
+    };
+    window.paint_quad(
+        fill(b, pal.card_bg)
+            .corner_radii(px(4.))
+            .border_widths(px(1.))
+            .border_color(ink),
+    );
+    for (top, width) in [(5., 10.), (8.5, 10.), (12., 6.)] {
+        let line = Bounds {
+            origin: point(b.origin.x + px(4.), b.origin.y + px(top)),
+            size: size(px(width), px(1.)),
+        };
+        window.paint_quad(fill(line, ink));
+    }
+}
 
 /// Paint a code-point range as row-by-row quads.
 fn paint_cp_range(
@@ -483,6 +524,7 @@ impl IntoElement for ProseElement {
 
 pub struct ProsePrepaint {
     hitbox: Hitbox,
+    markers: Vec<Hitbox>,
 }
 
 impl Element for ProseElement {
@@ -665,10 +707,14 @@ impl Element for ProseElement {
 
         // Comment cards in the right margin, stacked so they never overlap.
         let mut cards = Vec::new();
-        let avail = bounds.origin.x + bounds.size.width - (column_x + wrap_width) - px(24.);
-        if !anchors.is_empty() && avail >= CARD_MIN_MARGIN {
-            let card_w = CARD_MAX_WIDTH.min(avail - px(8.));
-            let card_x = column_x + wrap_width + px(16.);
+        if !anchors.is_empty() {
+            let column_right = column_x + wrap_width;
+            let page_right = bounds.origin.x + bounds.size.width;
+            let card_w = card_width(page_right - column_right);
+            let card_x = match card_w {
+                Some(_) => column_right + px(16.),
+                None => marker_left(column_right, page_right),
+            };
             let ui_font = window.text_style().font();
             let line_height = CARD_FONT * 1.4;
             let mut next_y = origin.y;
@@ -686,11 +732,26 @@ impl Element for ProseElement {
                     .point_for_cp(a.range.start, &paras)
                     .map(|(p, _)| p.y)
                     .unwrap_or(next_y);
+                let y = anchor_y.max(next_y);
+                let Some(card_w) = card_w else {
+                    cards.push(CommentCard {
+                        id: a.id.clone(),
+                        bounds: Bounds {
+                            origin: point(card_x, y),
+                            size: size(MARKER_SIZE, MARKER_SIZE),
+                        },
+                        resolved: a.resolved,
+                        line: None,
+                        line_height,
+                    });
+                    next_y = y + MARKER_SIZE + CARD_GAP;
+                    continue;
+                };
                 let empty = a.text.trim().is_empty();
                 let text: SharedString = if empty {
                     "Add a note…".into()
                 } else {
-                    a.text.clone().into()
+                    a.text.replace('\n', " ").into()
                 };
                 let run = TextRun {
                     len: text.len(),
@@ -707,7 +768,6 @@ impl Element for ProseElement {
                     .unwrap_or_default();
                 let rows = line.wrap_boundaries.len() + 1;
                 let h = line_height * rows as f32 + CARD_PAD * 2.;
-                let y = anchor_y.max(next_y);
                 cards.push(CommentCard {
                     id: a.id.clone(),
                     bounds: Bounds {
@@ -715,8 +775,7 @@ impl Element for ProseElement {
                         size: size(card_w, h),
                     },
                     resolved: a.resolved,
-                    empty,
-                    line,
+                    line: Some(line),
                     line_height,
                 });
                 next_y = y + h + CARD_GAP;
@@ -745,7 +804,13 @@ impl Element for ProseElement {
         }
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        ProsePrepaint { hitbox }
+        let markers = frame_cell
+            .borrow()
+            .iter()
+            .flat_map(|f| f.cards.iter().filter(|c| c.is_marker()))
+            .map(|c| window.insert_hitbox(c.bounds, HitboxBehavior::Normal))
+            .collect();
+        ProsePrepaint { hitbox, markers }
     }
 
     fn paint(
@@ -779,6 +844,9 @@ impl Element for ProseElement {
 
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.editor.clone()), cx);
         window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
+        for marker in &prepaint.markers {
+            window.set_cursor_style(CursorStyle::PointingHand, marker);
+        }
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             let frame = frame_cell.borrow();
@@ -833,6 +901,10 @@ impl Element for ProseElement {
                     continue;
                 }
                 let active = active_comment.as_deref() == Some(card.id.as_str());
+                let Some(line) = &card.line else {
+                    paint_marker(window, b, active, card.resolved, &pal);
+                    continue;
+                };
                 if active && editing {
                     continue; // the overlay editor covers it
                 }
@@ -844,10 +916,7 @@ impl Element for ProseElement {
                         .border_color(border),
                 );
                 let origin = point(b.origin.x + CARD_PAD, b.origin.y + CARD_PAD);
-                let _ = card
-                    .line
-                    .paint(origin, card.line_height, TextAlign::Left, None, window, cx);
-                let _ = card.empty;
+                let _ = line.paint(origin, card.line_height, TextAlign::Left, None, window, cx);
             }
         });
 
@@ -876,7 +945,7 @@ impl Element for ProseElement {
                     .map(|c| c.id.clone())
             });
             match card {
-                Some(id) => editor.update(cx, |e, cx| e.begin_comment_edit(&id, window, cx)),
+                Some(id) => editor.update(cx, |e, cx| e.toggle_comment(&id, window, cx)),
                 None => {
                     window.focus(&focus_for_down, cx);
                     editor.update(cx, |e, cx| e.on_mouse_down(ev, window, cx));
@@ -928,7 +997,9 @@ impl Element for ProseElement {
 
 #[cfg(test)]
 mod tests {
-    use super::visible_segments;
+    use gpui_kit::px;
+
+    use super::{card_width, marker_left, visible_segments, EDGE_GAP, MARKER_SIZE};
 
     #[test]
     fn a_name_that_wraps_shows_on_both_rows_without_the_swallowed_space() {
@@ -944,5 +1015,20 @@ mod tests {
         assert_eq!(visible_segments("met Mara", &[0], 4..8), [(0, 4..8)]);
         assert_eq!(visible_segments("met Zoë", &[0], 4..8), [(0, 4..8)]);
         assert_eq!(visible_segments("", &[0], 0..0), []);
+    }
+
+    #[test]
+    fn a_note_shrinks_to_a_marker_when_the_margin_is_too_narrow_for_a_card() {
+        assert_eq!(card_width(px(48.)), None);
+        assert_eq!(card_width(px(163.)), None);
+        assert_eq!(card_width(px(164.)), Some(px(132.)));
+        assert_eq!(card_width(px(600.)), Some(px(240.)));
+    }
+
+    #[test]
+    fn a_marker_sits_beside_the_text_and_clear_of_the_page_edge() {
+        assert_eq!(marker_left(px(552.), px(600.)), px(560.));
+        let squeezed = marker_left(px(590.), px(600.));
+        assert_eq!(squeezed + MARKER_SIZE + EDGE_GAP, px(600.));
     }
 }
