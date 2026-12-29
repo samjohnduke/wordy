@@ -272,6 +272,30 @@ impl ReferencePanel {
         cx.notify();
     }
 
+    fn title_row(&self, title: String, open: Option<Button>, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_semibold()
+                    .text_base()
+                    .child(title),
+            )
+            .children(open)
+            .child(
+                Button::new("ref-unpin")
+                    .ghost()
+                    .xsmall()
+                    .label("×")
+                    .tooltip("Close")
+                    .on_click(cx.listener(|this, _, _, cx| this.unpin(cx))),
+            )
+    }
+
     fn render_pinned(&self, pinned: &Pinned, cx: &mut Context<Self>) -> AnyElement {
         let Ok(node) = self.project.project.node(pinned.id) else {
             return div().p_2().child("This item no longer exists.").into_any_element();
@@ -287,26 +311,27 @@ impl ReferencePanel {
                         .to_string()
                 })
                 .unwrap_or_default();
-            let words = match pinned.stats {
-                Some(_) => self.project.project.node(id).map(|n| n.word_count()).unwrap_or(0),
-                None => pinned.editor.read(cx).word_count(),
-            };
+            // While changes show, the page holds both texts, so its count means nothing.
+            let words = pinned.stats.is_none().then(|| pinned.editor.read(cx).word_count());
             let restore = v.clone();
             let compare = pinned.compare;
             let changes: Option<AnyElement> = pinned.stats.map(|s| {
                 let chip = |label: String, color: Hsla| div().px_1().rounded_sm().bg(color).text_xs().child(label);
+                let same = s.inserted == 0 && s.deleted == 0;
                 h_flex()
                     .flex_wrap()
                     .gap_1()
                     .items_center()
                     .text_xs()
                     .text_color(muted)
-                    .child(chip(format!("+{} added", s.inserted), hsla(0.36, 0.7, 0.5, 0.35)))
-                    .child(chip(format!("−{} removed", s.deleted), hsla(0.0, 0.8, 0.55, 0.3)))
-                    .child(if s.inserted == 0 && s.deleted == 0 {
-                        "Live body matches this version."
+                    .when(!same, |d| {
+                        d.child(chip(format!("+{} added", s.inserted), hsla(0.36, 0.7, 0.5, 0.35)))
+                            .child(chip(format!("−{} removed", s.deleted), hsla(0.0, 0.8, 0.55, 0.3)))
+                    })
+                    .child(if same {
+                        "The page is the same as this version."
                     } else {
-                        "Green: live only. Red: version only."
+                        "Green is new since this version. Red has gone."
                     })
                     .into_any_element()
             });
@@ -317,49 +342,39 @@ impl ReferencePanel {
                 .pb_2()
                 .border_b_1()
                 .border_color(cx.theme().border)
+                .child(self.title_row(node.title(), None, cx))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(version_line(&v.label, &when, words)),
+                )
                 .child(
                     h_flex()
-                        .items_center()
-                        .justify_between()
-                        .child(div().font_semibold().text_base().child(node.title()))
+                        .gap_1()
                         .child(
-                            h_flex()
-                                .gap_0p5()
-                                .child(
-                                    Button::new("ref-compare")
-                                        .ghost()
-                                        .xsmall()
-                                        .label(if compare { "Hide changes" } else { "Compare" })
-                                        .tooltip("Highlight word-level differences against the live body")
-                                        .on_click(cx.listener(|this, _, _, cx| this.toggle_compare(cx))),
-                                )
-                                .when(!self.project.read_only(), |d| {
-                                    d.child(
-                                        Button::new("ref-restore")
-                                            .primary()
-                                            .xsmall()
-                                            .label("Restore")
-                                            .tooltip("Replace the current body with this version (undoable)")
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.emit(ReferenceEvent::RestoreVersion(restore.clone()))
-                                            })),
+                            Button::new("ref-compare")
+                                .outline()
+                                .xsmall()
+                                .label(if compare { "Hide changes" } else { "Show changes" })
+                                .tooltip("Mark what has changed since this version")
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_compare(cx))),
+                        )
+                        .when(!self.project.read_only(), |d| {
+                            d.child(
+                                Button::new("ref-restore")
+                                    .primary()
+                                    .xsmall()
+                                    .label("Restore")
+                                    .tooltip(
+                                        "Put this version back. The page as it is now is saved as a version first.",
                                     )
-                                })
-                                .child(
-                                    Button::new("ref-unpin")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("×")
-                                        .tooltip("Close")
-                                        .on_click(cx.listener(|this, _, _, cx| this.unpin(cx))),
-                                ),
-                        ),
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(ReferenceEvent::RestoreVersion(restore.clone()))
+                                    })),
+                            )
+                        }),
                 )
-                .child(div().text_xs().text_color(muted).child(format!(
-                    "Version · {} · {when} · {words} words{}",
-                    v.label,
-                    if compare { " live" } else { "" }
-                )))
                 .children(changes);
             return v_flex()
                 .size_full()
@@ -376,30 +391,18 @@ impl ReferencePanel {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().font_semibold().text_base().child(node.title()))
-                    .child(
-                        h_flex()
-                            .gap_0p5()
-                            .child(
-                                Button::new("ref-open")
-                                    .ghost()
-                                    .xsmall()
-                                    .label("Open")
-                                    .tooltip("Open in an editor tab")
-                                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReferenceEvent::Open(id)))),
-                            )
-                            .child(
-                                Button::new("ref-unpin")
-                                    .ghost()
-                                    .xsmall()
-                                    .label("×")
-                                    .tooltip("Close")
-                                    .on_click(cx.listener(|this, _, _, cx| this.unpin(cx))),
-                            ),
+                self.title_row(
+                    node.title(),
+                    Some(
+                        Button::new("ref-open")
+                            .ghost()
+                            .xsmall()
+                            .label("Open")
+                            .tooltip("Open in a tab")
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReferenceEvent::Open(id)))),
                     ),
+                    cx,
+                ),
             );
 
         v_flex()
@@ -408,6 +411,14 @@ impl ReferencePanel {
             .child(div().flex_1().min_h_0().w_full().child(pinned.editor.clone()))
             .into_any_element()
     }
+}
+
+fn version_line(label: &str, when: &str, words: Option<usize>) -> String {
+    let mut line = format!("Version · {label} · {when}");
+    if let Some(words) = words {
+        line += &format!(" · {}", crate::workspace::words_label(words));
+    }
+    line
 }
 
 /// A page to look at, not to type in.

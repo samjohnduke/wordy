@@ -120,10 +120,10 @@ pointer, or in the blank margin beside a line. It must never take the keyboard.
 - [x] **4.3** Replace all changes parts of words: Sam to Tom turns "same" into "Tome". Show a count.
   *Code*
 - [x] **4.4** Cutting and pasting a paragraph drops its comments. *Code*
-- [ ] **4.5** No Page Up or Page Down (*code*), and no scrollbar (*reviewer*).
+- [x] **4.5** No Page Up or Page Down (*code*), and no scrollbar (*reviewer*).
 - [x] **4.6** Next scene on the last scene jumps to the first. *Code*
 - [x] **4.7** Two toolbars are stacked above every scene. Merge them and move Snippet to a menu. *Live*
-- [ ] **4.8** Notes in the margin can vanish when the side panel is open. *Reviewer*
+- [x] **4.8** Notes in the margin can vanish when the side panel is open. *Reviewer*
 - [x] **4.9** Enter on an empty quote line makes another. Return to body text. *Reviewer*
 
 ## Stage 5: finding your way

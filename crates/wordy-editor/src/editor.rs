@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Position, Textarea, TextareaState};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -1923,6 +1923,7 @@ impl ProseEditor {
             return;
         }
         let text = comments.get(id).map(|c| c.text).unwrap_or_default();
+        let last_line = text.split('\n').count() as u32 - 1;
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
@@ -1930,7 +1931,9 @@ impl ProseEditor {
                 .default_value(text)
                 .placeholder("Add a note…")
         });
-        input.update(cx, |s, cx| s.focus(window, cx));
+        input.update(cx, |s, cx| {
+            s.set_cursor_position(Position::new(last_line, u32::MAX), window, cx)
+        });
         let id_owned = id.to_string();
         let sub = cx.subscribe_in(
             &input,
