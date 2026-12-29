@@ -6,7 +6,7 @@ use std::io::Cursor;
 
 use anyhow::Result;
 use docx_rs::*;
-use wordy_doc::{Block, Highlight, Marks, Paragraph as DocParagraph};
+use wordy_doc::{Block, Marks, Paragraph as DocParagraph};
 
 use crate::compile::Compiled;
 
@@ -184,15 +184,6 @@ fn styled_run(text: &str, m: &Marks) -> Run {
     if m.strike {
         run = run.strike();
     }
-    if let Some(h) = m.highlight {
-        run = run.highlight(match h {
-            Highlight::Yellow => "yellow",
-            Highlight::Green => "green",
-            Highlight::Blue => "cyan",
-            Highlight::Pink => "magenta",
-            Highlight::Grey => "lightGray",
-        });
-    }
     if m.smallcaps {
         run.run_property = run.run_property.caps();
     }
@@ -257,7 +248,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn document_xml(c: &Compiled) -> String {
+    pub(crate) fn document_xml(c: &Compiled) -> String {
         let mut zip = zip::ZipArchive::new(Cursor::new(render(c).unwrap())).unwrap();
         let mut doc = String::new();
         std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut doc).unwrap();

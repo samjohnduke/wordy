@@ -22,7 +22,6 @@ blockquote { margin: 1em 2em; }
 blockquote p { text-indent: 0; }
 .u { text-decoration: underline; }
 .sc { font-variant: small-caps; }
-mark { background: #fff2a8; color: inherit; }
 .title { text-align: center; margin-top: 30%; }
 .title h1 { font-size: 2em; margin: 0 0 0.5em; }
 .title p { text-indent: 0; text-align: center; font-size: 1.1em; }
@@ -74,7 +73,7 @@ fn title_body(c: &Compiled) -> String {
     s
 }
 
-fn chapter_body(c: &Compiled, chapter: &Chapter) -> String {
+pub(crate) fn chapter_body(c: &Compiled, chapter: &Chapter) -> String {
     let separator = esc(c.separator_or(BOOK_SEPARATOR));
     let mut s = format!("<h1>{}</h1>\n", esc(&chapter.title));
     for (i, scene) in chapter.scenes.iter().enumerate() {
@@ -117,9 +116,6 @@ fn styled(text: &str, m: &Marks) -> String {
     }
     if m.strike {
         s = format!("<s>{s}</s>");
-    }
-    if let Some(h) = m.highlight {
-        s = format!("<mark style=\"background:#{}\">{s}</mark>", h.hex());
     }
     if m.italic {
         s = format!("<em>{s}</em>");
