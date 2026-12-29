@@ -259,6 +259,7 @@ pub struct ProseEditor {
     pub focus: FocusHandle,
     pub style: EditorStyle,
     pub(crate) scroll_y: Rc<Cell<Pixels>>,
+    scrollbar_moved: Rc<Cell<bool>>,
     pub(crate) scroll_to_cursor: bool,
     /// The page last moved to follow the caret, not by the mouse.
     following_caret: bool,
@@ -334,6 +335,12 @@ impl ProseEditor {
         let origin = format!("body:{}", text.id());
         let mut undo = UndoManager::new(&doc);
         undo.set_merge_interval(700);
+        cx.observe_self(|this, cx| {
+            if this.scrollbar_moved.take() {
+                this.update_hover(cx, |h, _| h.text_moved());
+            }
+        })
+        .detach();
         cx.observe_global::<EditorStyle>(|this, cx| {
             this.style = cx.global::<EditorStyle>().clone();
             this.scroll_to_cursor = true;
@@ -376,6 +383,7 @@ impl ProseEditor {
             focus: cx.focus_handle(),
             style: cx.try_global::<EditorStyle>().cloned().unwrap_or_default(),
             scroll_y: Rc::new(Cell::new(px(0.))),
+            scrollbar_moved: Default::default(),
             scroll_to_cursor: false,
             following_caret: false,
             typewriter: false,
@@ -2878,6 +2886,7 @@ impl Render for ProseEditor {
         let hide_scrollbar = self.dim_inactive && self.following_caret;
         let scroll = PageScroll {
             y: self.scroll_y.clone(),
+            moved: self.scrollbar_moved.clone(),
             frame: self.frame.clone(),
         };
         // Only focus mode dims the page; `Hover` also shows the bar during a scroll.
