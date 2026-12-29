@@ -99,6 +99,7 @@ pub(crate) struct FrameLayout {
     pub origin: Point<Pixels>,
     #[allow(dead_code)]
     pub wrap_width: Pixels,
+    pub view_width: Pixels,
     /// Viewport height the frame was laid out for.
     pub view_height: Pixels,
     pub paras: Vec<ParaLayout>,
@@ -569,7 +570,7 @@ impl Element for ProseElement {
             let e = self.editor.read(cx);
             (
                 e.style.clone(),
-                e.scroll_y,
+                e.scroll_y.get(),
                 e.scroll_to_cursor,
                 e.selection().head,
                 e.frame.clone(),
@@ -722,6 +723,7 @@ impl Element for ProseElement {
                 bounds_origin: bounds.origin,
                 origin,
                 wrap_width,
+                view_width: bounds.size.width,
                 view_height: bounds.size.height,
                 paras: layouts,
                 max_scroll,
@@ -787,6 +789,7 @@ impl Element for ProseElement {
             bounds_origin: bounds.origin,
             origin,
             wrap_width,
+            view_width: bounds.size.width,
             view_height: bounds.size.height,
             paras: layouts,
             max_scroll,
@@ -794,7 +797,7 @@ impl Element for ProseElement {
         };
         *frame_cell.borrow_mut() = Some(frame);
         self.editor.update(cx, |e, _| {
-            e.scroll_y = scroll_y;
+            e.scroll_y.set(scroll_y);
             e.scroll_to_cursor = false;
         });
 

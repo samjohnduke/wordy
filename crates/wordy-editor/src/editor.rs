@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex, v_flex, ActiveTheme as _, Sizable as _,
@@ -23,6 +24,7 @@ use wordy_doc::{EntityNames, Matcher, TreeID};
 use crate::element::{FrameLayout, ProseElement};
 use crate::hover::{Name, NameHover, Over};
 use crate::ime::{self, Composition};
+use crate::scroll::PageScroll;
 use crate::search::find_matches;
 use crate::spell::{self, SpellState};
 use crate::style::EditorStyle;
@@ -244,8 +246,10 @@ pub struct ProseEditor {
     marked: Option<Range<usize>>,
     pub focus: FocusHandle,
     pub style: EditorStyle,
-    pub(crate) scroll_y: Pixels,
+    pub(crate) scroll_y: Rc<Cell<Pixels>>,
     pub(crate) scroll_to_cursor: bool,
+    /// The page last moved to follow the caret, not by the mouse.
+    following_caret: bool,
     /// Keep the caret's line vertically centred (typewriter scrolling).
     pub typewriter: bool,
     /// Paint every paragraph but the caret's in the muted colour (focus mode).
@@ -358,8 +362,9 @@ impl ProseEditor {
             marked: None,
             focus: cx.focus_handle(),
             style: cx.try_global::<EditorStyle>().cloned().unwrap_or_default(),
-            scroll_y: px(0.),
+            scroll_y: Rc::new(Cell::new(px(0.))),
             scroll_to_cursor: false,
+            following_caret: false,
             typewriter: false,
             dim_inactive: false,
             frame: Rc::new(RefCell::new(None)),
@@ -643,6 +648,7 @@ impl ProseEditor {
     }
 
     pub(crate) fn on_pointer(&mut self, at: Point<Pixels>, over_text: bool, blocked: bool, cx: &mut Context<Self>) {
+        self.following_caret = false;
         if !self.name_cards {
             return;
         }
@@ -906,14 +912,14 @@ impl ProseEditor {
 
     /// The caret, in code points, and how far the page is scrolled.
     pub fn view_position(&self) -> (usize, Pixels) {
-        (self.sel.head, self.scroll_y)
+        (self.sel.head, self.scroll_y.get())
     }
 
     /// Go back to an earlier `view_position`. The caret is clamped here, the
     /// scroll at the next layout.
     pub fn set_view_position(&mut self, caret: usize, scroll: Pixels, cx: &mut Context<Self>) {
         self.set_selection(Selection::caret(caret), cx);
-        self.scroll_y = scroll;
+        self.scroll_y.set(scroll);
         self.scroll_to_cursor = false;
     }
 
@@ -2240,7 +2246,8 @@ impl ProseEditor {
             extend,
             cx,
         );
-        self.scroll_y = (self.scroll_y + distance).max(px(0.)).min(max_scroll);
+        self.scroll_y
+            .set((self.scroll_y.get() + distance).max(px(0.)).min(max_scroll));
     }
 
     fn move_down_by(
@@ -2502,10 +2509,11 @@ impl ProseEditor {
 
     pub(crate) fn on_scroll(&mut self, delta_y: Pixels, cx: &mut Context<Self>) {
         let max = self.frame.borrow().as_ref().map(|f| f.max_scroll).unwrap_or(px(0.));
-        let new = (self.scroll_y - delta_y).max(px(0.)).min(max);
-        if new != self.scroll_y {
-            self.scroll_y = new;
+        let new = (self.scroll_y.get() - delta_y).max(px(0.)).min(max);
+        if new != self.scroll_y.get() {
+            self.scroll_y.set(new);
             self.scroll_to_cursor = false;
+            self.following_caret = false;
             self.update_hover(cx, |h, _| h.text_moved());
             cx.notify();
         }
@@ -2884,6 +2892,19 @@ impl Render for ProseEditor {
         let overlay = self.render_comment_overlay(cx);
         let picker = self.render_link_picker(cx);
         let spell_popup = self.render_spell_popup(cx);
+        self.following_caret |= self.scroll_to_cursor;
+        // Otherwise focus mode would flash the bar at every new line.
+        let hide_scrollbar = self.dim_inactive && self.following_caret;
+        let scroll = PageScroll {
+            y: self.scroll_y.clone(),
+            frame: self.frame.clone(),
+        };
+        // Only focus mode dims the page; `Hover` also shows the bar during a scroll.
+        let scrollbar = if self.dim_inactive {
+            ScrollbarMode::Hover
+        } else {
+            ScrollbarMode::Always
+        };
         div()
             .id("prose-editor")
             .key_context(KEY_CONTEXT)
@@ -2998,6 +3019,12 @@ impl Render for ProseEditor {
             .on_action(cx.listener(|e, _: &SetQuote, _, cx| e.set_block(Block::Quote, cx)))
             .on_action(cx.listener(|e, _: &InsertSceneBreak, _, cx| e.insert_scene_break(cx)))
             .child(ProseElement::new(cx.entity().clone()))
+            .child(
+                Scrollbar::vertical(&scroll)
+                    .id("page-scrollbar")
+                    .mode(scrollbar)
+                    .when(hide_scrollbar, |s| s.styles(|s| s.thumb(|t| t.bg(transparent_black())))),
+            )
             .children(overlay)
             .children(picker)
             .children(spell_popup)

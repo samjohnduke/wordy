@@ -9,6 +9,7 @@ mod editor;
 mod element;
 mod hover;
 pub mod ime;
+mod scroll;
 mod search;
 pub mod spell;
 mod style;
