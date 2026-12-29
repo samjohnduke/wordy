@@ -454,7 +454,7 @@ impl SyncManager {
             CloudMsg::Fetched(id, result) => match result {
                 Ok(dir) => {
                     self.local_ids.push(id);
-                    match Project::open(&dir) {
+                    match crate::projects::open(&dir) {
                         Ok(project) => {
                             self.cloud_status = CloudStatus::Idle;
                             crate::app::open_project_window(project, None, cx);

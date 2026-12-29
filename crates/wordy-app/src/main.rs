@@ -5,6 +5,7 @@
 
 mod app;
 mod layout;
+mod lock;
 mod panels;
 mod prefs;
 mod projects;

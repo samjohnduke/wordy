@@ -9,10 +9,11 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, StyledExt as _, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use wordy_doc::{storage, Project};
+use wordy_doc::storage;
 
 use crate::app;
-use crate::projects;
+use crate::lock::InUse;
+use crate::projects::{self, Opened};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Startup {
@@ -45,15 +46,15 @@ impl Startup {
         }
     }
 
-    pub fn open(&self) -> Result<Project> {
+    pub fn open(&self) -> Result<Opened> {
         match self {
             Self::Open(dir) => {
                 tracing::info!("opening {}", dir.display());
-                Project::open(dir)
+                projects::open(dir)
             }
             Self::Create { dir, name } => {
                 tracing::info!("creating {}", dir.display());
-                Project::create(dir, name)
+                projects::create(dir, name)
             }
         }
     }
@@ -64,8 +65,14 @@ impl Startup {
         }
     }
 
-    fn explain(&self) -> Explanation {
+    fn explain(&self, error: &anyhow::Error) -> Explanation {
         match self {
+            Self::Open(dir) if error.is::<InUse>() => Explanation {
+                title: format!("“{}” is already open", projects::project_name(dir)),
+                body: "Another copy of Wordy has it open. Close it there, then try again.".into(),
+                backups: None,
+                details: None,
+            },
             Self::Open(dir) => Explanation {
                 title: format!("“{}” could not be opened", projects::project_name(dir)),
                 body: "Its files may be damaged, or on a disk that is not connected. Nothing has been deleted.".into(),
@@ -75,11 +82,13 @@ impl Startup {
                         dir.join(storage::BACKUP_DIR).display()
                     )
                 }),
+                details: Some(format!("{error:#}")),
             },
             Self::Create { dir, name } => Explanation {
                 title: format!("“{name}” could not be created"),
                 body: format!("Check that you can save files in {}", dir.display()),
                 backups: None,
+                details: Some(format!("{error:#}")),
             },
         }
     }
@@ -95,11 +104,12 @@ struct Explanation {
     title: String,
     body: String,
     backups: Option<String>,
+    details: Option<String>,
 }
 
 pub struct ProblemWindow {
     startup: Startup,
-    error: String,
+    error: anyhow::Error,
 }
 
 impl ProblemWindow {
@@ -112,18 +122,13 @@ impl ProblemWindow {
             app_id: Some(app::APP_ID.into()),
             ..TitleBar::window_options()
         };
-        gpui_kit::open_window(options, cx, move |_, cx| {
-            cx.new(|_| Self {
-                startup,
-                error: format!("{error:#}"),
-            })
-        })?;
+        gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| Self { startup, error }))?;
         cx.activate(true);
         Ok(())
     }
 
     /// Replace this window with the project's own, or say what went wrong.
-    fn open(&mut self, startup: Startup, project: Result<Project>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(&mut self, startup: Startup, project: Result<Opened>, window: &mut Window, cx: &mut Context<Self>) {
         match project.and_then(|p| app::open_first_window(p, None, cx)) {
             Ok(()) => window.remove_window(),
             Err(e) => {
@@ -131,7 +136,7 @@ impl ProblemWindow {
                 if holds_project(startup.dir()) {
                     self.startup = startup;
                 }
-                self.error = format!("{e:#}");
+                self.error = e;
                 cx.notify();
             }
         }
@@ -160,7 +165,7 @@ impl ProblemWindow {
                     }
                 }
                 Ok(Err(e)) => {
-                    this.error = format!("Could not open a folder dialog: {e:#}");
+                    this.error = e.context("Could not open a folder dialog");
                     cx.notify();
                 }
                 _ => {}
@@ -198,7 +203,12 @@ impl ProblemWindow {
 
 impl Render for ProblemWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Explanation { title, body, backups } = self.startup.explain();
+        let Explanation {
+            title,
+            body,
+            backups,
+            details,
+        } = self.startup.explain(&self.error);
         let dir = self.startup.dir().to_path_buf();
         let muted = cx.theme().muted_foreground;
         v_flex()
@@ -217,7 +227,7 @@ impl Render for ProblemWindow {
                     .child(div().text_lg().font_semibold().child(title))
                     .child(div().text_sm().child(body))
                     .children(backups.map(|b| div().text_sm().child(b)))
-                    .child(div().text_xs().text_color(muted).child(self.error.clone())),
+                    .children(details.map(|d| div().text_xs().text_color(muted).child(d))),
             )
             .child(
                 h_flex()
@@ -251,7 +261,7 @@ const SHOW_IN_FILE_MANAGER: &str = if cfg!(target_os = "macos") {
 
 #[cfg(test)]
 mod tests {
-    use super::{Explanation, Startup};
+    use super::{Explanation, InUse, Startup};
     use std::path::{Path, PathBuf};
     use wordy_doc::{storage, Project};
 
@@ -314,21 +324,29 @@ mod tests {
         assert_eq!(startup, Startup::Open(dir.clone()));
 
         let before = files(&dir);
-        assert!(startup.open().is_err());
-        let Explanation { title, backups, .. } = startup.explain();
+        let error = startup.open().err().unwrap();
+        let Explanation { title, backups, .. } = startup.explain(&error);
         assert_eq!(title, "“Draft” could not be opened");
         assert_eq!(backups, None);
         assert_eq!(files(&dir), before);
 
         std::fs::write(dir.join(storage::BACKUP_DIR).join("project-1.loro"), b"also damaged").unwrap();
         let before = files(&dir);
-        assert!(startup.open().is_err());
-        let backups = startup.explain().backups.unwrap();
+        let error = startup.open().err().unwrap();
+        let backups = startup.explain(&error).backups.unwrap();
         assert!(
             backups.contains(&dir.join("snapshots").display().to_string()),
             "{backups}"
         );
         assert_eq!(files(&dir), before);
+    }
+
+    #[test]
+    fn a_project_in_use_is_not_called_damaged() {
+        let startup = Startup::Open("/books/Draft".into());
+        let explanation = startup.explain(&InUse.into());
+        assert_eq!(explanation.title, "“Draft” is already open");
+        assert_eq!(explanation.details, None);
     }
 
     #[test]
@@ -340,6 +358,6 @@ mod tests {
         std::fs::remove_file(storage::snapshot_path(&dir)).unwrap();
         let startup = Startup::choose(Some(dir.clone()), &[], tmp.path());
         assert_eq!(startup, Startup::Open(dir));
-        assert!(startup.open().unwrap().recovered_from().is_some());
+        assert!(startup.open().unwrap().project.recovered_from().is_some());
     }
 }

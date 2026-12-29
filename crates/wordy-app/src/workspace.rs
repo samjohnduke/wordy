@@ -3,7 +3,7 @@
 //! palette and keyboard navigation between tabs and documents.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::dock::PanelId;
@@ -17,7 +17,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::rc::Rc;
 use wordy_doc::momentum::today;
-use wordy_doc::{storage, NodeKind, Project, Space, TreeID, Version, BULK_ORIGIN};
+use wordy_doc::{storage, NodeKind, Space, TreeID, Version, BULK_ORIGIN};
 use wordy_editor::SpellState;
 
 use crate::app::{
@@ -27,6 +27,7 @@ use crate::app::{
     ToggleSpellcheck, ToggleTheme, ToggleTypewriter, QUICK_OPEN_CONTEXT,
 };
 use crate::layout::{Layout, ScenePosition};
+use crate::lock;
 use crate::panels::editor::{EditorPanel, EditorPanelEvent};
 use crate::panels::empty::{EmptyCenter, EmptyCenterEvent, WordyDockRenderer};
 use crate::panels::home::{HomeEvent, HomePanel};
@@ -35,7 +36,7 @@ use crate::panels::settings::{Section, SettingsEvent, SettingsPanel};
 use crate::panels::sheet::{SheetEvent, SheetPanel};
 use crate::panels::sidebar::{SidebarEvent, SidebarPanel};
 use crate::prefs::Prefs;
-use crate::projects::{self, KnownProject};
+use crate::projects::{self, KnownProject, Opened};
 use crate::sync::{SyncEvent, SyncManager};
 use crate::updates;
 
@@ -259,7 +260,7 @@ enum Leave {
     Quit {
         skip: Vec<EntityId>,
     },
-    Switch(Box<dyn FnOnce() -> anyhow::Result<Project>>),
+    Switch(Box<dyn FnOnce() -> anyhow::Result<Opened>>),
 }
 
 impl Leave {
@@ -1957,7 +1958,7 @@ impl Workspace {
     /// close this one. A folder that will not open leaves this window up
     /// with the reason in the status bar.
     fn switch_project(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project.dir() == Some(&dir) {
+        if self.show_if_open(&dir, cx) {
             return;
         }
         if !storage::snapshot_path(&dir).exists() {
@@ -1969,11 +1970,26 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.leave(Leave::Switch(Box::new(move || Project::open(&dir))), window, cx);
+        self.leave(Leave::Switch(Box::new(move || projects::open(&dir))), window, cx);
+    }
+
+    /// Bring the window that has `dir` open to the front, if one does.
+    fn show_if_open(&self, dir: &Path, cx: &mut Context<Self>) -> bool {
+        let has_it = |ws: &Self| ws.project.dir().is_some_and(|d| lock::same_folder(d, dir));
+        if has_it(self) {
+            return true;
+        }
+        let this = cx.entity_id();
+        let window = updates::workspaces(cx)
+            .into_iter()
+            .filter(|ws| ws.entity_id() != this)
+            .find(|ws| has_it(ws.read(cx)))
+            .map(|ws| ws.read(cx).window_handle);
+        window.is_some_and(|w| w.update(cx, |_, window, _| window.activate_window()).is_ok())
     }
 
     /// Replace this window with one showing `project`. The caller has saved.
-    fn open_project(&mut self, project: anyhow::Result<Project>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_project(&mut self, project: anyhow::Result<Opened>, window: &mut Window, cx: &mut Context<Self>) {
         let project = match project {
             Ok(p) => p,
             Err(e) => {
@@ -2049,6 +2065,9 @@ impl Workspace {
             handle
                 .update(cx, |_, window, cx| {
                     this.update(cx, |t, cx| {
+                        if t.show_if_open(&dir, cx) {
+                            return;
+                        }
                         let open = move || projects::open_or_create_in(&dir);
                         t.leave(Leave::Switch(Box::new(open)), window, cx)
                     })

@@ -11,7 +11,9 @@ use wordy_doc::{storage, Matcher, Project, TreeID};
 use wordy_editor::LinkTarget;
 use wordy_index::{Backlink, Index, SearchHit};
 
+use crate::lock::ProjectLock;
 use crate::prefs::{Appearance, Prefs};
+use crate::projects::Opened;
 use crate::startup::{ProblemWindow, Startup};
 use crate::updates;
 use crate::workspace::Workspace;
@@ -73,6 +75,7 @@ pub const SIDEBAR_CONTEXT: &str = "Sidebar";
 /// re-read what they need on render.
 pub struct ProjectHandle {
     pub project: Project,
+    _lock: Option<ProjectLock>,
     /// SQLite side index: backlinks, search, word counts. Derived, rebuildable.
     index: RefCell<Index>,
     /// Entity-name matcher shared by the index and every editor.
@@ -80,7 +83,7 @@ pub struct ProjectHandle {
 }
 
 impl ProjectHandle {
-    pub fn new(project: Project) -> Self {
+    pub fn new(Opened { project, lock }: Opened) -> Self {
         let index = match project.dir.as_deref().map(Index::open) {
             Some(Ok(ix)) => ix,
             other => {
@@ -92,6 +95,7 @@ impl ProjectHandle {
         };
         let handle = Self {
             project,
+            _lock: lock,
             index: RefCell::new(index),
             matcher: RefCell::new(Rc::new(Matcher::empty())),
         };
@@ -288,10 +292,10 @@ pub fn open_main_window(notice: Option<String>, cx: &mut App) {
 }
 
 /// Open the project the app starts with.
-pub fn open_first_window(project: Project, notice: Option<String>, cx: &mut App) -> Result<()> {
+pub fn open_first_window(opened: Opened, notice: Option<String>, cx: &mut App) -> Result<()> {
     // Startup housekeeping: a project with more than a year of edit history
     // gets backed up and compacted so it never needs manual attention.
-    let compacted = match project.prune_if_old() {
+    let compacted = match opened.project.prune_if_old() {
         Ok(Some(r)) => Some(format!(
             "compacted edit history older than {} days: project.loro {} → {}; the full file was backed up to snapshots/",
             r.age_days,
@@ -304,31 +308,31 @@ pub fn open_first_window(project: Project, notice: Option<String>, cx: &mut App)
             None
         }
     };
-    open_project_window_at(project, notice.or(compacted), None, cx)
+    open_project_window_at(opened, notice.or(compacted), None, cx)
 }
 
-/// Open `project` (a copy fetched from the account) in its own window
+/// Open a project (a copy fetched from the account) in its own window
 /// beside the others.
-pub fn open_project_window(project: Project, notice: Option<String>, cx: &mut App) {
-    if let Err(e) = open_project_window_at(project, notice, None, cx) {
+pub fn open_project_window(opened: Opened, notice: Option<String>, cx: &mut App) {
+    if let Err(e) = open_project_window_at(opened, notice, None, cx) {
         tracing::error!("open window: {e:#}");
         cx.quit();
     }
 }
 
-/// Open `project` in a new window, at `bounds` when given (switching
+/// Open a project in a new window, at `bounds` when given (switching
 /// projects puts the new window where the old one was) else centred.
 /// Remembers the folder as the most recent project.
 pub fn open_project_window_at(
-    project: Project,
+    opened: Opened,
     notice: Option<String>,
     bounds: Option<WindowBounds>,
     cx: &mut App,
 ) -> Result<()> {
-    if let Some(dir) = project.dir.clone() {
+    if let Some(dir) = opened.project.dir.clone() {
         Prefs::remember_project(&dir, cx);
     }
-    let shared: SharedProject = Rc::new(ProjectHandle::new(project));
+    let shared: SharedProject = Rc::new(ProjectHandle::new(opened));
     wordy_editor::SpellState::set_custom_words(cx, shared.load_dictionary());
 
     let bounds =

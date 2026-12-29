@@ -9,7 +9,7 @@
 
 pub mod cloud;
 pub mod config;
-mod util;
+pub mod util;
 
 pub use cloud::CloudAccount;
 pub use config::SyncConfig;
