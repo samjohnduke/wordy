@@ -14,7 +14,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use wordy_doc::{Block, Diff, Highlight, Paragraph, Paragraphs};
 
-use crate::editor::ProseEditor;
+use crate::editor::{MentionSpan, ProseEditor};
+use crate::hover::Name;
 use crate::style::EditorStyle;
 
 pub(crate) struct ParaLayout {
@@ -39,6 +40,39 @@ impl ParaLayout {
         }
         rows
     }
+
+    /// Window-space box of `bytes`, which lie on the wrapped row `row`.
+    fn row_rect(&self, origin: Point<Pixels>, row: usize, row_start: usize, bytes: Range<usize>) -> Bounds<Pixels> {
+        let layout = &self.line.unwrapped_layout;
+        let row_x = layout.x_for_index(row_start);
+        let x1 = layout.x_for_index(bytes.start) - row_x;
+        let x2 = layout.x_for_index(bytes.end) - row_x;
+        Bounds {
+            origin: point(
+                origin.x + self.indent + x1,
+                origin.y + self.y + self.line_height * row as f32,
+            ),
+            size: size(x2 - x1, self.line_height),
+        }
+    }
+}
+
+/// The parts of `bytes` that show on each wrapped row, as (row, bytes). The
+/// spaces a wrap swallows at the end of a row hang in the margin, so they are
+/// left out.
+fn visible_segments(text: &str, rows: &[usize], bytes: Range<usize>) -> Vec<(usize, Range<usize>)> {
+    let mut out = Vec::new();
+    for (row, start) in rows.iter().enumerate() {
+        let end = rows.get(row + 1).copied().unwrap_or(text.len());
+        let (a, b) = (bytes.start.max(*start), bytes.end.min(end));
+        if a < b {
+            let shown = text[a..b].trim_end().len();
+            if shown > 0 {
+                out.push((row, a..a + shown));
+            }
+        }
+    }
+    out
 }
 
 /// A comment laid out in the right margin.
@@ -123,6 +157,43 @@ impl FrameLayout {
             }
         }
         Some((paras.cp_at(pos.para, start), paras.cp_at(pos.para, end_b)))
+    }
+
+    /// Where a name shows: its box on each wrapped row it touches.
+    pub fn name_rects(&self, name: &Range<usize>, paras: &Paragraphs) -> Vec<(usize, Bounds<Pixels>)> {
+        let ix = paras.locate(name.start).para;
+        let (Some(pl), Some(para)) = (self.paras.get(ix), paras.get(ix)) else {
+            return Vec::new();
+        };
+        let bytes = para.cp_to_byte(name.start - para.start_cp)
+            ..para.cp_to_byte(name.end.min(para.newline_cp()).max(name.start) - para.start_cp);
+        let rows = pl.row_starts();
+        visible_segments(&para.text, &rows, bytes)
+            .into_iter()
+            .map(|(row, seg)| (row, pl.row_rect(self.origin, row, rows[row], seg)))
+            .collect()
+    }
+
+    /// The name drawn at a window point, unlike `cp_for_point`, which gives
+    /// the nearest text to anywhere. `names` are in document order.
+    pub fn name_at_point(&self, pt: Point<Pixels>, names: &[MentionSpan], paras: &Paragraphs) -> Option<Name> {
+        let y = pt.y - self.origin.y;
+        let ix = self.paras.partition_point(|pl| pl.y + pl.height <= y);
+        let para = paras.get(ix)?;
+        let first = names.partition_point(|n| n.range.start < para.start_cp);
+        names[first..]
+            .iter()
+            .take_while(|n| n.range.start < para.end_cp())
+            .find_map(|n| {
+                let (row, _) = self
+                    .name_rects(&n.range, paras)
+                    .into_iter()
+                    .find(|(_, rect)| rect.contains(&pt))?;
+                Some(Name {
+                    range: n.range.clone(),
+                    row,
+                })
+            })
     }
 }
 
@@ -228,7 +299,6 @@ fn paint_cp_range(
         let sb = para.cp_to_byte(r.end.min(para.newline_cp()) - para.start_cp);
         let includes_newline = r.end > para.newline_cp();
         let rows = pl.row_starts();
-        let layout = &pl.line.unwrapped_layout;
         for (ri, rs) in rows.iter().enumerate() {
             let re = rows.get(ri + 1).copied().unwrap_or(para.text.len());
             let seg_s = sa.max(*rs);
@@ -240,16 +310,10 @@ fn paint_cp_range(
             if seg_s == seg_e && !(includes_newline && last_row) {
                 continue;
             }
-            let row_x = layout.x_for_index(*rs);
-            let x1 = layout.x_for_index(seg_s) - row_x;
-            let mut x2 = layout.x_for_index(seg_e) - row_x;
+            let mut rect = pl.row_rect(frame.origin, ri, *rs, seg_s..seg_e);
             if includes_newline && last_row {
-                x2 += newline_width;
+                rect.size.width += newline_width;
             }
-            let rect = Bounds {
-                origin: point(frame.origin.x + pl.indent + x1, para_top + pl.line_height * ri as f32),
-                size: size(x2 - x1, pl.line_height),
-            };
             window.paint_quad(fill(rect, color));
         }
     }
@@ -816,11 +880,25 @@ impl Element for ProseElement {
             cx.stop_propagation();
         });
         let editor = self.editor.clone();
-        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _window, cx| {
-            if !phase.bubble() || ev.pressed_button != Some(MouseButton::Left) {
+        let hitbox = prepaint.hitbox.clone();
+        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+            if !phase.bubble() {
                 return;
             }
-            editor.update(cx, |e, cx| e.on_drag(ev.position, cx));
+            let over_text = hitbox.is_hovered(window);
+            let blocked = ev.pressed_button.is_some() || !window.is_window_active();
+            editor.update(cx, |e, cx| {
+                e.on_pointer(ev.position, over_text, blocked, cx);
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    e.on_drag(ev.position, cx);
+                }
+            });
+        });
+        let editor = self.editor.clone();
+        window.on_mouse_event(move |_: &MouseExitEvent, phase, _window, cx| {
+            if phase.bubble() {
+                editor.update(cx, |e, cx| e.on_pointer_left(cx));
+            }
         });
         let editor = self.editor.clone();
         window.on_mouse_event(move |_: &MouseUpEvent, phase, _window, cx| {
@@ -840,5 +918,26 @@ impl Element for ProseElement {
             editor.update(cx, |e, cx| e.on_scroll(delta.y, cx));
             cx.stop_propagation();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::visible_segments;
+
+    #[test]
+    fn a_name_that_wraps_shows_on_both_rows_without_the_swallowed_space() {
+        let text = "It was Mara Voss who left";
+        let rows = [0, 12];
+        assert_eq!(visible_segments(text, &rows, 7..16), [(0, 7..11), (1, 12..16)]);
+        assert_eq!(visible_segments(text, &rows, 7..11), [(0, 7..11)]);
+        assert_eq!(visible_segments(text, &rows, 12..16), [(1, 12..16)]);
+    }
+
+    #[test]
+    fn a_name_ends_with_its_letters_at_the_end_of_a_line() {
+        assert_eq!(visible_segments("met Mara", &[0], 4..8), [(0, 4..8)]);
+        assert_eq!(visible_segments("met Zoë", &[0], 4..8), [(0, 4..8)]);
+        assert_eq!(visible_segments("", &[0], 0..0), []);
     }
 }

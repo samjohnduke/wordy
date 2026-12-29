@@ -1,11 +1,11 @@
 //! `ProseEditor`: editing state and behavior for one rich-text body.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
@@ -21,6 +21,7 @@ use wordy_doc::{Block, Comments, Highlight, Marks, Paragraph, Paragraphs, Run, B
 use wordy_doc::{EntityNames, Matcher, TreeID};
 
 use crate::element::{FrameLayout, ProseElement};
+use crate::hover::{Name, NameHover, Over};
 use crate::ime::{self, Composition};
 use crate::search::find_matches;
 use crate::spell::{self, SpellState};
@@ -68,6 +69,9 @@ pub enum EditorEvent {
         id: TreeID,
         navigate: bool,
     },
+    /// The card about a name opened, moved to another name, or closed; see
+    /// [`ProseEditor::name_card`].
+    NameCardChanged,
     /// A word was added to the custom dictionary; persist it and re-check other editors.
     DictionaryChanged(String),
 }
@@ -80,7 +84,7 @@ pub struct LinkTarget {
     pub aliases: Vec<String>,
 }
 
-/// An auto-detected entity mention, in code points.
+/// A name in the text and what it may stand for, in code points.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MentionSpan {
     pub range: Range<usize>,
@@ -91,6 +95,12 @@ impl MentionSpan {
     pub fn is_ambiguous(&self) -> bool {
         self.candidates.len() > 1
     }
+}
+
+/// The name the caret is in or touching, preferring the one it is before.
+fn name_beside(names: &[MentionSpan], cp: usize) -> Option<&MentionSpan> {
+    let after = names.iter().find(|n| n.range.contains(&cp));
+    after.or_else(|| names.iter().find(|n| n.range.end == cp))
 }
 
 /// The right-click menu over a misspelled word.
@@ -270,6 +280,14 @@ pub struct ProseEditor {
     /// The node this body belongs to; its own mentions are not decorated.
     self_id: Option<TreeID>,
     pub(crate) mentions: Vec<MentionSpan>,
+    /// Mentions and explicit links together, in document order.
+    names: Vec<MentionSpan>,
+    /// Open a card about a name the pointer rests on. The owner draws it.
+    pub name_cards: bool,
+    hover: NameHover,
+    _hover_timer: Option<Task<()>>,
+    /// Where the owner last drew the card, in window space.
+    card_bounds: Cell<Option<Bounds<Pixels>>>,
     link_picker: Option<LinkPicker>,
     /// Misspelled words, in code points.
     pub(crate) misspellings: Vec<Range<usize>>,
@@ -370,6 +388,11 @@ impl ProseEditor {
             matcher: Matcher::empty(),
             self_id: None,
             mentions: Vec::new(),
+            names: Vec::new(),
+            name_cards: false,
+            hover: NameHover::default(),
+            _hover_timer: None,
+            card_bounds: Cell::new(None),
             link_picker: None,
             misspellings: Vec::new(),
             spell_popup: None,
@@ -414,6 +437,9 @@ impl ProseEditor {
         self.link_targets = targets;
         self.rescan_mentions();
         self.rescan_spelling(cx);
+        if self.name_card().is_none() {
+            self.update_hover(cx, |h, _| h.dismiss());
+        }
         cx.notify();
     }
 
@@ -522,11 +548,19 @@ impl ProseEditor {
 
     fn rescan_mentions(&mut self) {
         self.mentions.clear();
+        self.names.clear();
         if self.matcher.is_empty() {
             return;
         }
         let cp_at_byte = self.byte_to_cp_table();
         let links = self.link_ranges();
+        self.names.extend(links.iter().filter_map(|(range, id)| {
+            let id = TreeID::try_from(id.as_str()).ok()?;
+            self.link_targets.iter().any(|t| t.id == id).then(|| MentionSpan {
+                range: range.clone(),
+                candidates: vec![id],
+            })
+        }));
         for m in self.matcher.scan_excluding(&self.plain, self.self_id) {
             let r = cp_at_byte[m.range.start]..cp_at_byte[m.range.end];
             if links.iter().any(|(l, _)| l.start < r.end && r.start < l.end) {
@@ -537,6 +571,8 @@ impl ProseEditor {
                 candidates: m.candidates,
             });
         }
+        self.names.extend(self.mentions.iter().cloned());
+        self.names.sort_by_key(|n| n.range.start);
     }
 
     /// Code point ranges of every explicit link run.
@@ -587,6 +623,109 @@ impl ProseEditor {
         self.mentions.iter().find(|m| m.range.start <= cp && cp < m.range.end)
     }
 
+    // ----- name card ---------------------------------------------------------
+
+    fn update_hover(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut NameHover, Instant)) {
+        let shown = self.hover.open().cloned();
+        let due = self.hover.deadline();
+        f(&mut self.hover, Instant::now());
+        if self.hover.open() != shown.as_ref() {
+            self.card_bounds.set(None);
+            cx.emit(EditorEvent::NameCardChanged);
+            cx.notify();
+        }
+        let next = self.hover.deadline();
+        if next != due {
+            self._hover_timer = next.map(|at| {
+                cx.spawn(async move |this, cx| {
+                    let wait = at.saturating_duration_since(Instant::now());
+                    cx.background_executor().timer(wait).await;
+                    this.update(cx, |e, cx| e.update_hover(cx, |h, now| h.tick(now.max(at))))
+                        .ok();
+                })
+            });
+        }
+    }
+
+    pub(crate) fn on_pointer(&mut self, at: Point<Pixels>, over_text: bool, blocked: bool, cx: &mut Context<Self>) {
+        if !self.name_cards {
+            return;
+        }
+        let over = if self.card_bounds.get().is_some_and(|b| b.contains(&at)) {
+            Over::Card
+        } else {
+            let name = over_text.then(|| self.name_at_point(at)).flatten();
+            name.map_or(Over::Elsewhere, Over::Name)
+        };
+        let blocked = blocked || self.marked.is_some() || self.link_picker.is_some() || self.spell_popup.is_some();
+        self.update_hover(cx, |h, now| h.pointer(at, over, blocked, now));
+    }
+
+    pub(crate) fn on_pointer_left(&mut self, cx: &mut Context<Self>) {
+        self.update_hover(cx, |h, now| h.pointer_left(now));
+    }
+
+    fn name_at_point(&self, at: Point<Pixels>) -> Option<Name> {
+        let frame = self.frame.borrow();
+        let f = frame.as_ref()?;
+        if f.cards.iter().any(|c| c.bounds.contains(&at)) {
+            return None;
+        }
+        f.name_at_point(at, &self.names, &self.paras)
+    }
+
+    /// Open the card for the name at the caret, or close it again.
+    pub fn toggle_name_card(&mut self, cx: &mut Context<Self>) {
+        if self.name_card().is_some() {
+            self.dismiss_name_card(cx);
+            return;
+        }
+        let cp = self.sel.head;
+        let Some(range) = name_beside(&self.names, cp).map(|n| n.range.clone()) else {
+            return;
+        };
+        let row = self.frame.borrow().as_ref().and_then(|f| {
+            let (caret, _) = f.point_for_cp(cp, &self.paras)?;
+            let rects = f.name_rects(&range, &self.paras);
+            rects.iter().find(|(_, r)| r.top() == caret.y).map(|(row, _)| *row)
+        });
+        self.scroll_to_cursor = true;
+        self.update_hover(cx, |h, _| {
+            h.open_at(Name {
+                range,
+                row: row.unwrap_or(0),
+            })
+        });
+    }
+
+    /// The name whose card is open.
+    pub fn name_card(&self) -> Option<&MentionSpan> {
+        let open = self.hover.open()?;
+        self.names.iter().find(|n| n.range == open.range)
+    }
+
+    /// The part of the open card's name it hangs from, in window space.
+    pub fn name_card_anchor(&self) -> Option<Bounds<Pixels>> {
+        let open = self.hover.open()?;
+        let frame = self.frame.borrow();
+        let rects = frame.as_ref()?.name_rects(&open.range, &self.paras);
+        let on_row = rects.iter().find(|(row, _)| *row == open.row);
+        on_row.or(rects.last()).map(|(_, rect)| *rect)
+    }
+
+    pub fn set_name_card_bounds(&self, bounds: Bounds<Pixels>) {
+        self.card_bounds.set(Some(bounds));
+    }
+
+    /// The open card now shows something else in the same place.
+    pub fn name_card_replaced(&mut self, cx: &mut Context<Self>) {
+        self.update_hover(cx, |h, _| h.card_replaced());
+    }
+
+    pub fn dismiss_name_card(&mut self, cx: &mut Context<Self>) {
+        self.update_hover(cx, |h, _| h.dismiss());
+    }
+
     pub fn is_picking_link(&self) -> bool {
         self.link_picker.is_some()
     }
@@ -623,6 +762,7 @@ impl ProseEditor {
         cx: &mut Context<Self>,
     ) {
         self.comment_edit = None;
+        self.dismiss_name_card(cx);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Link to…"));
         input.update(cx, |s, cx| s.focus(window, cx));
         let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
@@ -789,6 +929,7 @@ impl ProseEditor {
     pub fn set_typewriter(&mut self, on: bool, cx: &mut Context<Self>) {
         self.typewriter = on;
         self.scroll_to_cursor = true;
+        self.update_hover(cx, |h, _| h.text_moved());
         cx.notify();
     }
 
@@ -946,6 +1087,7 @@ impl ProseEditor {
         self.pending = None;
         self.recompute_matches();
         self.rescan_mentions();
+        self.update_hover(cx, |h, _| h.text_moved());
         self.rescan_spelling(cx);
         self.scroll_to_cursor = true;
         self.restart_blink(cx);
@@ -964,6 +1106,7 @@ impl ProseEditor {
             self.match_ix = self.matches.iter().position(|m| *m == sel.range());
             cx.emit(EditorEvent::SelectionChanged);
         }
+        self.dismiss_name_card(cx);
         self.scroll_to_cursor = true;
         self.restart_blink(cx);
         cx.notify();
@@ -2152,6 +2295,7 @@ impl ProseEditor {
         self.link_picker = None;
         self.spell_popup = None;
         self.goal_x = None;
+        self.dismiss_name_card(cx);
         match ev.click_count {
             1 => {
                 if ev.modifiers.shift {
@@ -2189,6 +2333,7 @@ impl ProseEditor {
     /// Right click: open the spelling menu when over a misspelled word.
     pub(crate) fn on_secondary_click(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
         self.spell_popup = None;
+        self.dismiss_name_card(cx);
         let Some(cp) = self.cp_for_window_point(ev.position) else {
             return;
         };
@@ -2346,6 +2491,7 @@ impl ProseEditor {
         if new != self.scroll_y {
             self.scroll_y = new;
             self.scroll_to_cursor = false;
+            self.update_hover(cx, |h, _| h.text_moved());
             cx.notify();
         }
     }
@@ -2773,7 +2919,9 @@ impl Render for ProseEditor {
             .on_action(cx.listener(|e, _: &AddComment, window, cx| e.add_comment(window, cx)))
             .on_action(cx.listener(|e, _: &ToggleResolvedComments, _, cx| e.toggle_show_resolved(cx)))
             .on_action(cx.listener(|e, _: &Cancel, window, cx| {
-                if e.spell_popup.is_some() {
+                if e.name_card().is_some() {
+                    e.dismiss_name_card(cx);
+                } else if e.spell_popup.is_some() {
                     e.close_spell_popup(cx);
                 } else if e.link_picker.is_some() {
                     e.close_link_picker(window, cx);
@@ -2783,6 +2931,9 @@ impl Render for ProseEditor {
                     cx.propagate();
                 }
             }))
+            .when(self.name_cards, |d| {
+                d.on_action(cx.listener(|e, _: &ShowNameCard, _, cx| e.toggle_name_card(cx)))
+            })
             .on_action(cx.listener(|e, _: &InsertLink, window, cx| e.open_link_picker(window, cx)))
             .on_action(cx.listener(|e, _: &RemoveLink, _, cx| e.remove_link(cx)))
             .on_action(cx.listener(|e, _: &EditCommentAtCaret, window, cx| {
@@ -2805,7 +2956,10 @@ impl Render for ProseEditor {
 
 #[cfg(test)]
 mod tests {
-    use super::{backspace_demotes, is_empty_quote, page_distance, restore_comments, FragmentPara, RichFragment};
+    use super::{
+        backspace_demotes, is_empty_quote, name_beside, page_distance, restore_comments, FragmentPara, MentionSpan,
+        RichFragment,
+    };
     use gpui_kit::px;
     use wordy_doc::loro::{LoroDoc, LoroText};
     use wordy_doc::{Block, Marks, Paragraph, Paragraphs, Run};
@@ -2858,6 +3012,24 @@ mod tests {
         let of = |f: fn(&Paragraph) -> bool| paras.iter().map(f).collect::<Vec<_>>();
         assert_eq!(of(is_empty_quote), [false, true, false, false, false]);
         assert_eq!(of(backspace_demotes), [true, true, false, false, true]);
+    }
+
+    #[test]
+    fn the_caret_finds_the_name_it_is_in_or_touching() {
+        let names: Vec<MentionSpan> = [4..8, 8..12, 20..24]
+            .into_iter()
+            .map(|range| MentionSpan {
+                range,
+                candidates: Vec::new(),
+            })
+            .collect();
+        let at = |cp| name_beside(&names, cp).map(|n| n.range.clone());
+        assert_eq!(at(3), None);
+        assert_eq!(at(4), Some(4..8));
+        assert_eq!(at(8), Some(8..12));
+        assert_eq!(at(12), Some(8..12));
+        assert_eq!(at(13), None);
+        assert_eq!(at(24), Some(20..24));
     }
 
     #[test]
