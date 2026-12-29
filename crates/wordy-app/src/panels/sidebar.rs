@@ -86,8 +86,29 @@ enum DropZone {
     After,
 }
 
+/// What a finished name box does next.
+#[derive(Debug, PartialEq, Eq)]
+enum AfterNaming {
+    Open,
+    FocusTree,
+    /// A click elsewhere ended it, and that is where the keyboard belongs.
+    Stay,
+}
+
+fn after_naming(created: bool, has_body: bool, still_focused: bool) -> AfterNaming {
+    if created && has_body {
+        AfterNaming::Open
+    } else if still_focused {
+        AfterNaming::FocusTree
+    } else {
+        AfterNaming::Stay
+    }
+}
+
 struct Rename {
     id: TreeID,
+    /// Naming a new item rather than renaming an old one.
+    created: bool,
     input: Entity<InputState>,
     _sub: Subscription,
 }
@@ -527,7 +548,7 @@ impl SidebarPanel {
             return;
         }
         if let Some(id) = self.selected {
-            self.begin_rename(id, window, cx);
+            self.begin_rename(id, false, window, cx);
         }
     }
 
@@ -600,13 +621,13 @@ impl SidebarPanel {
                 // Name it first; committing the name opens it (see `commit_rename`).
                 self.selected = Some(id);
                 self.changed(cx);
-                self.begin_rename(id, window, cx);
+                self.begin_rename(id, true, window, cx);
             }
             Err(e) => tracing::error!("create node: {e:#}"),
         }
     }
 
-    fn begin_rename(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
+    fn begin_rename(&mut self, id: TreeID, created: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.read_only() {
             return;
         }
@@ -623,7 +644,12 @@ impl SidebarPanel {
             InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_rename(window, cx),
             _ => {}
         });
-        self.rename = Some(Rename { id, input, _sub: sub });
+        self.rename = Some(Rename {
+            id,
+            created,
+            input,
+            _sub: sub,
+        });
         cx.notify();
     }
 
@@ -652,17 +678,12 @@ impl SidebarPanel {
             }
         }
         self.changed(cx);
-        // Back to writing: a named scene is the one you want to type into.
-        if self
-            .project
-            .project
-            .node(rename.id)
-            .map(|n| n.kind().has_body())
-            .unwrap_or(false)
-        {
-            cx.emit(SidebarEvent::Open(rename.id));
-        } else {
-            window.focus(&self.focus, cx);
+        let has_body = self.project.project.node(rename.id).is_ok_and(|n| n.kind().has_body());
+        let naming = rename.input.read(cx).focus_handle(cx).is_focused(window);
+        match after_naming(rename.created, has_body, naming) {
+            AfterNaming::Open => cx.emit(SidebarEvent::Open(rename.id)),
+            AfterNaming::FocusTree => window.focus(&self.focus, cx),
+            AfterNaming::Stay => {}
         }
     }
 
@@ -923,7 +944,7 @@ impl SidebarPanel {
             .item(PopupMenuItem::new("Rename").on_click({
                 let this = this.clone();
                 move |_, window, cx| {
-                    this.update(cx, |s, cx| s.begin_rename(id, window, cx))
+                    this.update(cx, |s, cx| s.begin_rename(id, false, window, cx))
                         .ok()
                         .unwrap_or(())
                 }
@@ -1343,7 +1364,16 @@ impl Render for SidebarPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{creation_anchor, delete_warning, NodeKind, Project, Space};
+    use super::{after_naming, creation_anchor, delete_warning, AfterNaming, NodeKind, Project, Space};
+
+    #[test]
+    fn only_a_new_item_opens_once_it_is_named() {
+        assert_eq!(after_naming(true, true, true), AfterNaming::Open);
+        assert_eq!(after_naming(true, true, false), AfterNaming::Open);
+        assert_eq!(after_naming(true, false, true), AfterNaming::FocusTree);
+        assert_eq!(after_naming(false, true, true), AfterNaming::FocusTree);
+        assert_eq!(after_naming(false, true, false), AfterNaming::Stay);
+    }
 
     #[test]
     fn new_items_go_beside_a_live_selection_in_the_visible_space() {
