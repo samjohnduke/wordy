@@ -1563,6 +1563,7 @@ impl Workspace {
     /// page in the centre.
     fn go_to_space(&mut self, space: Space, window: &mut Window, cx: &mut Context<Self>) {
         self.set_space(space, cx);
+        self.sidebar.update(cx, |s, cx| s.clear_search(window, cx));
         if self.active.is_some() {
             return;
         }

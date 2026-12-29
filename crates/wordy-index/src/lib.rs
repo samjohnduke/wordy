@@ -283,9 +283,19 @@ impl Index {
 fn best_snippet(body: String, details: String) -> String {
     let details_match = details.contains('\u{1}') && !body.contains('\u{1}');
     if details_match || body.trim().is_empty() {
-        details
+        matching_lines(&details)
     } else {
         body
+    }
+}
+
+/// Only the sheet fields a search found, or all of them when none is marked.
+fn matching_lines(details: &str) -> String {
+    let found: Vec<&str> = details.lines().filter(|l| l.contains('\u{1}')).collect();
+    if found.is_empty() {
+        details.to_owned()
+    } else {
+        found.join("\n")
     }
 }
 
@@ -453,6 +463,7 @@ mod tests {
             assert_eq!(hits.len(), 1, "{query}");
             assert_eq!(hits[0].node, anna);
             assert!(hits[0].snippet.contains(found), "{}", hits[0].snippet);
+            assert_eq!(hits[0].snippet.lines().count(), 1, "{}", hits[0].snippet);
         }
 
         p.node(anna).unwrap().set_field("physical", "A limp").unwrap();

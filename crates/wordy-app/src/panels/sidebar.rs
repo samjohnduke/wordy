@@ -293,6 +293,13 @@ impl SidebarPanel {
         });
     }
 
+    pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Setting the value sends no change event, so the query is cleared here too.
+        self.query.clear();
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        cx.notify();
+    }
+
     /// `#tag` queries list every node carrying that tag.
     fn render_tag_results(&self, tag: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let muted = cx.theme().muted_foreground;
@@ -624,9 +631,13 @@ impl SidebarPanel {
         }
     }
 
-    fn on_back(&mut self, _: &SidebarBack, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_back(&mut self, _: &SidebarBack, window: &mut Window, cx: &mut Context<Self>) {
         if self.rename.is_some() {
             cx.propagate();
+            return;
+        }
+        if !self.query.is_empty() {
+            self.clear_search(window, cx);
             return;
         }
         cx.emit(SidebarEvent::FocusEditor);
