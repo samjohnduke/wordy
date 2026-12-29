@@ -1,6 +1,7 @@
 //! wordy-index: a derived SQLite index over a project. Safe to delete; rebuilt
 //! from the Loro document. Holds per-node word counts, backlinks (explicit
-//! link marks and auto-detected mentions), tags, and an FTS5 body index.
+//! link marks and auto-detected mentions), tags, and an FTS5 index of bodies
+//! and sheet details.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -56,6 +57,9 @@ pub struct Index {
     conn: Connection,
 }
 
+/// Raise when a table in [`SCHEMA`] changes shape, so older files get the new one.
+const SCHEMA_VERSION: i64 = 1;
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS nodes (
     id TEXT PRIMARY KEY,
@@ -79,7 +83,7 @@ CREATE TABLE IF NOT EXISTS tags (
     tag TEXT NOT NULL,
     PRIMARY KEY (node_id, tag)
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS fts_body USING fts5(id UNINDEXED, title, body, tokenize='unicode61');
+CREATE VIRTUAL TABLE IF NOT EXISTS fts_body USING fts5(id UNINDEXED, title, body, details, tokenize='unicode61');
 CREATE TABLE IF NOT EXISTS daily_words (
     date TEXT PRIMARY KEY,
     words INTEGER NOT NULL
@@ -98,7 +102,12 @@ impl Index {
     }
 
     fn with_conn(conn: Connection) -> Result<Self> {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < SCHEMA_VERSION {
+            conn.execute_batch("DROP TABLE IF EXISTS fts_body;")?;
+        }
         conn.execute_batch(SCHEMA)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self { conn })
     }
 
@@ -196,7 +205,7 @@ impl Index {
             .collect())
     }
 
-    /// Full-text search over titles and bodies. Each term matches as a prefix.
+    /// Full-text search over titles, bodies and sheet details. Each term matches as a prefix.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
         let terms: Vec<String> = query
             .split_whitespace()
@@ -207,7 +216,8 @@ impl Index {
         }
         let q = terms.join(" ");
         let mut stmt = self.conn.prepare(
-            "SELECT f.id, n.title, n.space, snippet(fts_body, 2, '\u{1}', '\u{2}', '…', 14)
+            "SELECT f.id, n.title, n.space, snippet(fts_body, 2, '\u{1}', '\u{2}', '…', 14),
+                    snippet(fts_body, 3, '\u{1}', '\u{2}', '…', 14)
              FROM fts_body f JOIN nodes n ON n.id = f.id
              WHERE fts_body MATCH ?1
              ORDER BY bm25(fts_body) LIMIT ?2",
@@ -217,7 +227,7 @@ impl Index {
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
+                best_snippet(r.get(3)?, r.get(4)?),
             ))
         })?;
         let mut out = Vec::new();
@@ -269,6 +279,22 @@ impl Index {
     }
 }
 
+/// The snippet that shows the match, else the start of whatever there is.
+fn best_snippet(body: String, details: String) -> String {
+    let details_match = details.contains('\u{1}') && !body.contains('\u{1}');
+    if details_match || body.trim().is_empty() {
+        details
+    } else {
+        body
+    }
+}
+
+/// What the writer put on an entity's sheet: other names, then every field.
+fn details(node: &Node) -> String {
+    let fields = node.fields().into_iter().map(|(_, value)| value);
+    node.aliases().into_iter().chain(fields).collect::<Vec<_>>().join("\n")
+}
+
 fn remove_node(tx: &rusqlite::Transaction<'_>, id: TreeID) -> Result<()> {
     let s = id.to_string();
     tx.execute("DELETE FROM nodes WHERE id = ?1", params![s])?;
@@ -302,8 +328,8 @@ fn index_node(tx: &rusqlite::Transaction<'_>, node: &Node, matcher: &Matcher) ->
     }
     if node.kind().has_body() {
         tx.execute(
-            "INSERT INTO fts_body(id, title, body) VALUES (?1, ?2, ?3)",
-            params![id, node.title(), plain],
+            "INSERT INTO fts_body(id, title, body, details) VALUES (?1, ?2, ?3, ?4)",
+            params![id, node.title(), plain, details(node)],
         )?;
     }
 
@@ -398,5 +424,57 @@ mod tests {
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].count, 4);
         assert!(ix.appears_in(anna).unwrap().is_empty());
+    }
+
+    fn scar_project() -> (Project, TreeID) {
+        let p = Project::new_in_memory("t").unwrap();
+        let world = p.root(Space::World);
+        let anna = p.create_node(world, NodeKind::Entity, "Anna").unwrap();
+        p.create_node(world, NodeKind::Entity, "Bram").unwrap();
+        let node = p.node(anna).unwrap();
+        node.add_alias("The Magpie").unwrap();
+        node.set_field("physical", "A scar over the left eye").unwrap();
+        node.set_field("favourite_food", "Pickled herring").unwrap();
+        p.commit_meta();
+        (p, anna)
+    }
+
+    #[test]
+    fn search_covers_sheet_details() {
+        let (p, anna) = scar_project();
+        let mut ix = Index::in_memory().unwrap();
+        ix.rebuild(&p, &Matcher::empty()).unwrap();
+        for (query, found) in [
+            ("scar", "\u{1}scar\u{2}"),
+            ("magpie", "\u{1}Magpie\u{2}"),
+            ("herring", "\u{1}herring\u{2}"),
+        ] {
+            let hits = ix.search(query, 10).unwrap();
+            assert_eq!(hits.len(), 1, "{query}");
+            assert_eq!(hits[0].node, anna);
+            assert!(hits[0].snippet.contains(found), "{}", hits[0].snippet);
+        }
+
+        p.node(anna).unwrap().set_field("physical", "A limp").unwrap();
+        p.commit_meta();
+        ix.update_node(&p, anna, &Matcher::empty()).unwrap();
+        assert!(ix.search("scar", 10).unwrap().is_empty());
+        assert_eq!(ix.search("limp", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_index_from_before_sheet_details_is_brought_up_to_date() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE fts_body USING fts5(id UNINDEXED, title, body, tokenize='unicode61');
+             CREATE TABLE daily_words (date TEXT PRIMARY KEY, words INTEGER NOT NULL);
+             INSERT INTO daily_words VALUES ('2026-01-01', 500);",
+        )
+        .unwrap();
+        let mut ix = Index::with_conn(conn).unwrap();
+        let (p, anna) = scar_project();
+        ix.rebuild(&p, &Matcher::empty()).unwrap();
+        assert_eq!(ix.search("scar", 10).unwrap()[0].node, anna);
+        assert_eq!(ix.daily_words().unwrap(), [("2026-01-01".to_string(), 500)]);
     }
 }
