@@ -190,7 +190,8 @@ The single biggest piece. Build it as a reusable gpui element that edits any `Lo
 - Copy/paste: plain text + custom `application/x-wordy-delta` for in-app rich paste.
 - Link insertion: select text → Cmd-K → entity picker (fuzzy over names/aliases) → `link` mark.
   Typing `[[` opens the same picker inline.
-- Click link → open entity in reference pane; Cmd-click → navigate.
+- Click places the caret; resting the pointer on a name (or ⌘J at the caret) shows its card,
+  whose "Keep open" pins it to the reference pane; ⌘-click opens the full sheet.
 - Find/replace within document; project-wide search lives in app using the index.
 - Spellcheck: on-idle per paragraph, squiggle decorations, right-click suggestions, add to dictionary.
 - Focus mode: hide chrome, typewriter scrolling (optional).
@@ -207,7 +208,7 @@ The single biggest piece. Build it as a reusable gpui element that edits any `Lo
 - Build an Aho-Corasick automaton from all entity names + aliases (case-insensitive, whole-word
   boundaries checked post-match). Rebuild when any entity name/alias changes.
 - Scan a paragraph on edit (debounced ~150ms) → mention decorations. Unique match = auto-link
-  style; multiple candidates = ambiguous style with click-to-pin (converts to explicit `link` mark).
+  style; multiple candidates = ambiguous style with ⌘-click to pick (converts to explicit `link` mark).
 - Backlinks table: `(entity_id, node_id, kind: explicit|auto, count)` rebuilt per node on save.
 - Entity sheet shows "Appears in" from backlinks; scene list can filter by entity (this covers
   most of EmberWrite's tagging; explicit `tags` remain for free-form labels like POV or timeline).
@@ -310,7 +311,7 @@ Each phase ends with something usable. Don't start the next until the acceptance
 
 ### Phase 3 — World space + linking (3 weeks)
 - Entity nodes with templates and fields; entity sheet view; attachments (open externally).
-- Explicit links (⌘K picker, `[[`), link mark rendering, click → reference pane.
+- Explicit links (⌘K picker, `[[`), link mark rendering, ⌘-click → full sheet.
 - Aho-Corasick auto-link decorations; ambiguity + pin.
 - SQLite index: backlinks, FTS, per-node word counts. "Appears in" on sheets.
 - Split panes + reference pane wired up.

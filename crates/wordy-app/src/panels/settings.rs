@@ -1484,6 +1484,7 @@ impl SettingsPanel {
                         j(&[m, "J"]),
                         "Show the card for the name at the cursor (or rest the pointer on a name)",
                     ),
+                    (j(&[m, "click"]), "Open the full sheet for a name"),
                     (j(&[m, "N"]), "New scene / entity / note next to the selection"),
                     (j(&[m, "S"]), "Save now and write a backup to snapshots/"),
                     (

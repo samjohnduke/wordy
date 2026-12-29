@@ -411,7 +411,6 @@ impl Workspace {
             window,
             |this, _, ev: &ReferenceEvent, window, cx| match ev {
                 ReferenceEvent::Open(id) => this.open_node(*id, window, cx),
-                ReferenceEvent::Pin(id) => this.pin_reference(*id, window, cx),
                 ReferenceEvent::RestoreVersion(v) => this.restore_version(v.clone(), window, cx),
             },
         );
@@ -428,8 +427,8 @@ impl Workspace {
                 this.on_edited(cx);
             }
             SheetEvent::NamesChanged => this.on_tree_changed(cx),
-            SheetEvent::Open(id) => this.follow_link(*id, true, window, cx),
-            SheetEvent::Pin(id) => this.follow_link(*id, false, window, cx),
+            SheetEvent::Open(id) => this.open_node(*id, window, cx),
+            SheetEvent::Pin(id) => this.pin_reference(*id, window, cx),
             SheetEvent::FilterMentions(id) => this.filter_mentions(*id, cx),
         });
 
@@ -722,14 +721,6 @@ impl Workspace {
         });
         self.layout_changed(cx);
         cx.notify();
-    }
-
-    fn follow_link(&mut self, id: TreeID, navigate: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if navigate {
-            self.open_node(id, window, cx);
-        } else {
-            self.pin_reference(id, window, cx);
-        }
     }
 
     /// Show only the Manuscript scenes that mention `entity` in the sidebar.
@@ -1122,7 +1113,8 @@ impl Workspace {
                     this.reference.update(cx, |r, cx| r.refresh_if(id, cx));
                     this.on_edited(cx);
                 }
-                EditorPanelEvent::OpenLink { id, navigate } => this.follow_link(*id, *navigate, window, cx),
+                EditorPanelEvent::OpenLink(id) => this.open_node(*id, window, cx),
+                EditorPanelEvent::KeepOpen(id) => this.pin_reference(*id, window, cx),
                 EditorPanelEvent::DictionaryChanged(w) => this.on_dictionary_changed(w, cx),
                 EditorPanelEvent::MetaChanged => {
                     this.dirty_nodes.insert(id);

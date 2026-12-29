@@ -148,7 +148,7 @@ impl NameCard {
         self.shown = self.entries.iter().position(|e| e.id == id);
     }
 
-    pub fn render(&self, editor: &Entity<ProseEditor>, cx: &mut Context<EditorPanel>) -> AnyElement {
+    pub fn render(&self, editor: &Entity<ProseEditor>, can_keep: bool, cx: &mut Context<EditorPanel>) -> AnyElement {
         let theme = cx.theme();
         let card = v_flex()
             .id("name-card")
@@ -169,7 +169,9 @@ impl NameCard {
                 this.dismiss_name_card(cx);
             }));
         let card = match self.shown.and_then(|ix| self.entries.get(ix)) {
-            Some(entry) => card.children(render_entry(entry, cx)),
+            Some(entry) => card
+                .children(render_entry(entry, cx))
+                .when(can_keep, |d| d.child(render_keep_open(entry.id, cx))),
             None => card
                 .p_1()
                 .gap_0()
@@ -242,6 +244,19 @@ fn render_entry(entry: &Entry, cx: &App) -> Vec<AnyElement> {
         out.push(quiet("No details yet".into()).into_any_element());
     }
     out
+}
+
+fn render_keep_open(id: TreeID, cx: &mut Context<EditorPanel>) -> impl IntoElement {
+    h_flex().child(
+        div()
+            .id("name-card-keep")
+            .text_xs()
+            .text_color(cx.theme().primary)
+            .cursor_pointer()
+            .hover(|s| s.underline())
+            .child("Keep open")
+            .on_click(cx.listener(move |this, _, _, cx| this.keep_open(id, cx))),
+    )
 }
 
 fn render_choice(entry: &Entry, cx: &mut Context<EditorPanel>) -> AnyElement {

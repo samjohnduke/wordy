@@ -63,12 +63,8 @@ pub enum EditorEvent {
     /// The text changed (and was committed to the Loro doc).
     Edited,
     SelectionChanged,
-    /// A link or unique mention was clicked. `navigate` (secondary-click)
-    /// asks for the target to open in the editor rather than the reference pane.
-    OpenLink {
-        id: TreeID,
-        navigate: bool,
-    },
+    /// A name was Cmd-clicked (Ctrl elsewhere): open its sheet.
+    OpenLink(TreeID),
     /// The card about a name opened, moved to another name, or closed; see
     /// [`ProseEditor::name_card`].
     NameCardChanged,
@@ -619,10 +615,6 @@ impl ProseEditor {
             .and_then(|(r, id)| TreeID::try_from(id.as_str()).ok().map(|t| (r, t)))
     }
 
-    pub fn mention_at(&self, cp: usize) -> Option<&MentionSpan> {
-        self.mentions.iter().find(|m| m.range.start <= cp && cp < m.range.end)
-    }
-
     // ----- name card ---------------------------------------------------------
 
     fn update_hover(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut NameHover, Instant)) {
@@ -887,22 +879,19 @@ impl ProseEditor {
         self.commit(cx);
     }
 
-    /// Clicking a link opens it; clicking a unique mention opens it too, and an
-    /// ambiguous mention asks which entity it means.
-    fn follow_at(&mut self, cp: usize, navigate: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, id)) = self.link_at(cp) {
-            cx.emit(EditorEvent::OpenLink { id, navigate });
+    /// Open the sheet of the name at `at`, asking which one it means when
+    /// several share it.
+    fn follow_at(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hit) = self.name_at_point(at) else {
             return;
-        }
-        if let Some(m) = self.mention_at(cp).cloned() {
-            if m.is_ambiguous() {
-                self.pin_mention(m.range, m.candidates, window, cx);
-            } else {
-                cx.emit(EditorEvent::OpenLink {
-                    id: m.candidates[0],
-                    navigate,
-                });
-            }
+        };
+        let Some(name) = self.names.iter().find(|n| n.range == hit.range).cloned() else {
+            return;
+        };
+        if name.is_ambiguous() {
+            self.pin_mention(name.range, name.candidates, window, cx);
+        } else {
+            cx.emit(EditorEvent::OpenLink(name.candidates[0]));
         }
     }
 
@@ -2305,7 +2294,9 @@ impl ProseEditor {
                     self.move_to(cp, true, cx);
                 } else {
                     self.set_selection(Selection::caret(cp), cx);
-                    self.follow_at(cp, ev.modifiers.secondary(), window, cx);
+                    if ev.modifiers.secondary() {
+                        self.follow_at(ev.position, window, cx);
+                    }
                 }
                 self.selecting = true;
             }

@@ -16,8 +16,6 @@ use crate::app::SharedProject;
 pub enum ReferenceEvent {
     /// Open the pinned node (or a node it links to) in an editor tab.
     Open(TreeID),
-    /// Show another node here.
-    Pin(TreeID),
     /// Replace the node's body with this saved version.
     RestoreVersion(Version),
 }
@@ -88,12 +86,8 @@ impl ReferencePanel {
             e.set_link_targets(self.project.link_targets(), cx);
         });
         let sub = cx.subscribe(&editor, |_, _, ev: &EditorEvent, cx| {
-            if let EditorEvent::OpenLink { id, navigate } = ev {
-                if *navigate {
-                    cx.emit(ReferenceEvent::Open(*id));
-                } else {
-                    cx.emit(ReferenceEvent::Pin(*id));
-                }
+            if let EditorEvent::OpenLink(id) = ev {
+                cx.emit(ReferenceEvent::Open(*id));
             }
         });
         self.pinned = Some(Pinned {
@@ -132,12 +126,8 @@ impl ReferencePanel {
             e.set_link_targets(self.project.link_targets(), cx);
         });
         let sub = cx.subscribe(&editor, |_, _, ev: &EditorEvent, cx| {
-            if let EditorEvent::OpenLink { id, navigate } = ev {
-                if *navigate {
-                    cx.emit(ReferenceEvent::Open(*id));
-                } else {
-                    cx.emit(ReferenceEvent::Pin(*id));
-                }
+            if let EditorEvent::OpenLink(id) = ev {
+                cx.emit(ReferenceEvent::Open(*id));
             }
         });
         self.pinned = Some(Pinned {
@@ -398,7 +388,7 @@ impl Render for ReferencePanel {
                     .text_sm()
                     .text_align(TextAlign::Center)
                     .text_color(cx.theme().muted_foreground)
-                    .child("Click an entity link or mention in a scene to pin it here."),
+                    .child("Rest the pointer on a name in a scene, then choose “Keep open” to keep its details here."),
             ),
         }
     }

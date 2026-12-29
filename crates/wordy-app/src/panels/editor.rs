@@ -29,8 +29,10 @@ pub enum EditorPanelEvent {
     Activated,
     /// The tab was closed.
     Closed,
-    /// Follow a link: show `id` in the reference pane, or open it when `navigate`.
-    OpenLink { id: TreeID, navigate: bool },
+    /// Open the sheet of a name in the text.
+    OpenLink(TreeID),
+    /// Keep a name's sheet in the reference pane.
+    KeepOpen(TreeID),
     /// A word was added to the custom dictionary.
     DictionaryChanged(String),
     /// Status, goal, tags, or versions changed (metadata, not the body).
@@ -93,10 +95,7 @@ impl EditorPanel {
         });
         let sub = cx.subscribe(&editor, |this, _, ev: &EditorEvent, cx| match ev {
             EditorEvent::Edited => cx.emit(EditorPanelEvent::Edited),
-            EditorEvent::OpenLink { id, navigate } => cx.emit(EditorPanelEvent::OpenLink {
-                id: *id,
-                navigate: *navigate,
-            }),
+            EditorEvent::OpenLink(id) => cx.emit(EditorPanelEvent::OpenLink(*id)),
             EditorEvent::DictionaryChanged(w) => cx.emit(EditorPanelEvent::DictionaryChanged(w.clone())),
             // The toolbar reflects the style at the caret.
             EditorEvent::SelectionChanged => cx.notify(),
@@ -879,6 +878,11 @@ impl EditorPanel {
         }
     }
 
+    pub fn keep_open(&mut self, id: TreeID, cx: &mut Context<Self>) {
+        self.dismiss_name_card(cx);
+        cx.emit(EditorPanelEvent::KeepOpen(id));
+    }
+
     /// Focus mode: no meta bar, inactive paragraphs dimmed.
     pub fn set_focus_mode(&mut self, on: bool, cx: &mut Context<Self>) {
         self.focus_mode = on;
@@ -1179,7 +1183,11 @@ impl Render for EditorPanel {
                 .children(self.render_find_bar(cx))
                 .children(self.render_toolbar(cx))
                 .children(self.render_meta_bar(cx))
-                .children(self.card.as_ref().map(|card| card.render(&editor, cx)))
+                .children(
+                    self.card
+                        .as_ref()
+                        .map(|card| card.render(&editor, !self.focus_mode, cx)),
+                )
                 .child(div().flex_1().min_h_0().w_full().child(editor))
                 .into_any_element(),
             None => div()
