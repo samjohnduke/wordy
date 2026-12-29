@@ -32,6 +32,7 @@ use crate::describe::{self, count};
 use crate::keys::{shortcut, with_shortcut};
 use crate::layout::{Layout, ScenePosition};
 use crate::lock;
+use crate::menus;
 use crate::panels::editor::{EditorPanel, EditorPanelEvent};
 use crate::panels::empty::{self, EmptyCenter, EmptyCenterEvent, Shown, WordyDockRenderer};
 use crate::panels::home::{HomeEvent, HomePanel};
@@ -140,8 +141,9 @@ fn best_name(
     best
 }
 
-/// Every command the palette offers. Editor commands only when a document is open.
-fn palette_actions(has_editor: bool) -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
+/// Every command the palette offers. Editor commands only when a document is
+/// open, and nothing that writes in a project shared to read.
+fn palette_actions(has_editor: bool, read_only: bool) -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
     let mut v: Vec<(&'static str, &'static str, Box<dyn Action>)> = vec![
         ("Go", "Home", Box::new(ShowHome)),
         ("Go", "Settings", Box::new(ShowSettings)),
@@ -205,7 +207,26 @@ fn palette_actions(has_editor: bool) -> Vec<(&'static str, &'static str, Box<dyn
             ("Notes", "Remove link", Box::new(RemoveLink)),
         ]);
     }
+    if read_only {
+        v.retain(|(group, _, action)| *group != "Format" && !writes(action.as_ref()));
+    }
     v
+}
+
+fn writes(action: &dyn Action) -> bool {
+    use wordy_editor::*;
+    let writing: [&dyn Action; 9] = [
+        &NewItem,
+        &ToggleSpellcheck,
+        &Replace,
+        &Undo,
+        &Redo,
+        &AddComment,
+        &EditCommentAtCaret,
+        &InsertLink,
+        &RemoveLink,
+    ];
+    writing.iter().any(|w| w.partial_eq(action))
 }
 
 /// A centre tab: one of the fixed pages, or a document.
@@ -502,6 +523,17 @@ impl Workspace {
 
         let dock_sub = cx.observe(&dock, |this, _, cx| this.layout_changed(cx));
         let resize_sub = cx.observe_window_bounds(window, Self::fit_panels);
+        menus::show_for(read_only, cx);
+        let front_sub = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                menus::show_for(this.read_only, cx);
+            }
+        });
+        let closed_sub = cx.on_release(|_, cx| {
+            if cx.windows().is_empty() {
+                menus::show_for(false, cx);
+            }
+        });
         let updates_sub = updates::register(cx);
         // With the focus nowhere, no shortcut or menu command reaches the workspace.
         let focus_lost_sub = cx.on_focus_lost(window, Self::focus_active);
@@ -559,6 +591,8 @@ impl Workspace {
                 dock_sub,
                 resize_sub,
                 quit_sub,
+                front_sub,
+                closed_sub,
                 updates_sub,
                 focus_lost_sub,
             ],
@@ -832,6 +866,9 @@ impl Workspace {
 
     /// Make `name` one of the other names of `id`.
     fn recognise_name(&mut self, id: TreeID, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         let p = &self.project.project;
         if let Err(e) = p.node(id).and_then(|n| n.add_alias(name.trim())) {
             tracing::error!("add other name: {e:#}");
@@ -1095,8 +1132,9 @@ impl Workspace {
         }
         self.sidebar.update(cx, |_, cx| cx.notify());
         self.reference.update(cx, |r, cx| r.redraw(cx));
-        if let Some(home) = &self.home {
-            home.update(cx, |_, cx| cx.notify());
+        self.refresh_fixed_tabs(cx);
+        if cx.active_window() == Some(self.window_handle) {
+            menus::show_for(read_only, cx);
         }
         cx.notify();
     }
@@ -1663,7 +1701,7 @@ impl Workspace {
         let has_editor = self.active.is_some_and(|id| self.editors.contains_key(&id));
         let mut actions: Vec<(u8, QuickOpenHit)> = Vec::new();
         if actions_only || !terms.is_empty() {
-            for (group, label, action) in palette_actions(has_editor) {
+            for (group, label, action) in palette_actions(has_editor, self.project.read_only()) {
                 if let Some(rank) = match_rank(label, &query, &terms) {
                     actions.push((rank, QuickOpenHit::Action { group, label, action }));
                 }
@@ -2150,6 +2188,12 @@ impl Workspace {
     }
 
     fn new_item(&mut self, _: &NewItem, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
+        if !self.sidebar.read(cx).showing_settings() {
+            self.open_panel(Side::Left, window, cx);
+        }
         self.sidebar.update(cx, |s, cx| s.new_leaf(window, cx));
     }
 
@@ -2532,7 +2576,6 @@ impl Render for Workspace {
             .size_full()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::save))
-            .on_action(cx.listener(Self::new_item))
             .on_action(cx.listener(Self::toggle_reference))
             .on_action(cx.listener(Self::search_project))
             .on_action(cx.listener(Self::on_show_home))
@@ -2544,7 +2587,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_focus_mode))
             .on_action(cx.listener(Self::leave_focus_mode))
             .on_action(cx.listener(Self::toggle_typewriter))
-            .on_action(cx.listener(Self::toggle_spellcheck))
+            .when(!self.project.read_only(), |d| {
+                d.on_action(cx.listener(Self::new_item))
+                    .on_action(cx.listener(Self::toggle_spellcheck))
+            })
             .on_action(cx.listener(Self::quick_open))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
@@ -2746,8 +2792,8 @@ mod tests {
     use std::io::{Error, ErrorKind};
 
     use super::{
-        best_name, last_page, rename_offer, step, words_label, words_today_label, NodeKind, Project, RenameAnswer,
-        SaveProblem, Space,
+        best_name, last_page, palette_actions, rename_offer, step, words_label, words_today_label, NodeKind, Project,
+        RenameAnswer, SaveProblem, Space,
     };
 
     #[test]
@@ -2760,6 +2806,32 @@ mod tests {
         assert_eq!(words_today_label(1), "+1 word today");
         assert_eq!(words_today_label(-1), "-1 word today");
         assert_eq!(words_today_label(250), "+250 words today");
+    }
+
+    #[test]
+    fn a_reader_is_offered_no_command_that_writes() {
+        let kept: Vec<&str> = palette_actions(true, true)
+            .into_iter()
+            .filter(|(group, ..)| !matches!(*group, "Go" | "View"))
+            .map(|(_, label, _)| label)
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                "Search the project",
+                "Save now",
+                "Export book",
+                "New project…",
+                "Open a project folder…",
+                "Find",
+                "Next match",
+                "Previous match",
+                "Select all",
+                "Show / hide resolved comments",
+                "Show the card for the name at the cursor",
+            ]
+        );
+        assert_eq!(palette_actions(true, false).len(), 48);
     }
 
     #[test]

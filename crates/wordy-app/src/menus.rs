@@ -23,10 +23,24 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-m", Minimize, None),
     ]);
-    cx.set_menus(menus());
+    cx.set_global(ForReading(false));
+    cx.set_menus(menus(false));
 }
 
-fn menus() -> Vec<Menu> {
+/// Whether the menus are the ones for a project shared to read.
+struct ForReading(bool);
+
+impl Global for ForReading {}
+
+/// Fit the menus to the project in front.
+pub fn show_for(read_only: bool, cx: &mut App) {
+    if cx.try_global::<ForReading>().is_some_and(|shown| shown.0 != read_only) {
+        cx.set_global(ForReading(read_only));
+        cx.set_menus(menus(read_only));
+    }
+}
+
+fn menus(read_only: bool) -> Vec<Menu> {
     let line = MenuItem::separator;
     vec![
         Menu::new("Wordy").items([
@@ -40,16 +54,21 @@ fn menus() -> Vec<Menu> {
             line(),
             MenuItem::action("Quit Wordy", Quit),
         ]),
-        Menu::new("File").items([
-            MenuItem::action("New Scene or Page", NewItem),
-            MenuItem::action("New Project…", NewProject),
-            MenuItem::action("Open Project…", OpenProjectFolder),
-            line(),
-            MenuItem::action("Close Tab", CloseTab),
-            MenuItem::action("Save", Save),
-            line(),
-            MenuItem::action("Export Book…", ExportBook),
-        ]),
+        // The app takes this one when no window does, so macOS never greys it out.
+        Menu::new("File").items(
+            (!read_only)
+                .then(|| MenuItem::action("New Scene or Page", NewItem))
+                .into_iter()
+                .chain([
+                    MenuItem::action("New Project…", NewProject),
+                    MenuItem::action("Open Project…", OpenProjectFolder),
+                    line(),
+                    MenuItem::action("Close Tab", CloseTab),
+                    MenuItem::action("Save", Save),
+                    line(),
+                    MenuItem::action("Export Book…", ExportBook),
+                ]),
+        ),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
             MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
@@ -114,11 +133,11 @@ pub fn edit_commands<E: InteractiveElement>(page: E, read_only: bool) -> E {
 
 #[cfg(test)]
 mod tests {
-    use super::{menus, MenuItem};
+    use super::{menus, MenuItem, NewItem};
 
     #[test]
     fn menus_follow_the_mac_order_and_list_each_command_once() {
-        let menus = menus();
+        let menus = menus(false);
         let names: Vec<&str> = menus.iter().map(|m| m.name.as_ref()).collect();
         assert_eq!(names, ["Wordy", "File", "Edit", "View", "Go", "Window", "Help"]);
 
@@ -134,5 +153,16 @@ mod tests {
         commands.sort();
         commands.dedup();
         assert_eq!(commands.len(), listed);
+    }
+
+    #[test]
+    fn a_project_shared_to_read_offers_nothing_new_to_write() {
+        let has_new = |read_only| {
+            let menus = menus(read_only);
+            let mut items = menus.iter().flat_map(|m| &m.items);
+            items.any(|i| matches!(i, MenuItem::Action { action, .. } if action.partial_eq(&NewItem)))
+        };
+        assert!(has_new(false));
+        assert!(!has_new(true));
     }
 }
