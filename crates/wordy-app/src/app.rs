@@ -235,9 +235,15 @@ pub fn quit(skip: Vec<EntityId>, cx: &mut App) {
     });
 }
 
-pub fn init(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| quit(Vec::new(), cx));
-    cx.bind_keys([
+/// Ctrl-H is the usual shortcut for Replace, but Cmd-H hides a Mac app.
+const REPLACE_KEYS: &str = if cfg!(target_os = "macos") {
+    "alt-cmd-f"
+} else {
+    "ctrl-h"
+};
+
+fn bindings() -> Vec<KeyBinding> {
+    vec![
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("cmd-s", Save, None),
@@ -248,7 +254,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-f", Find, Some(EDITOR_PANEL_CONTEXT)),
         KeyBinding::new("secondary-g", FindNext, Some(EDITOR_PANEL_CONTEXT)),
         KeyBinding::new("secondary-shift-g", FindPrev, Some(EDITOR_PANEL_CONTEXT)),
-        KeyBinding::new("secondary-h", Replace, Some(EDITOR_PANEL_CONTEXT)),
+        KeyBinding::new(REPLACE_KEYS, Replace, Some(EDITOR_PANEL_CONTEXT)),
         KeyBinding::new("escape", CloseFind, Some(EDITOR_PANEL_CONTEXT)),
         KeyBinding::new("secondary-shift-r", ToggleReference, None),
         KeyBinding::new("secondary-shift-f", SearchProject, None),
@@ -281,7 +287,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", SidebarBack, Some(SIDEBAR_CONTEXT)),
         KeyBinding::new("f2", SidebarRename, Some(SIDEBAR_CONTEXT)),
         KeyBinding::new("delete", SidebarTrash, Some(SIDEBAR_CONTEXT)),
-    ]);
+    ]
+}
+
+pub fn init(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| quit(Vec::new(), cx));
+    cx.bind_keys(bindings());
     crate::prefs::register_themes(cx);
     if let Err(e) = crate::prefs::write_theme_schema() {
         tracing::warn!("theme schema: {e:#}");
@@ -389,4 +400,36 @@ pub fn toggle_theme(window: &mut Window, cx: &mut App) {
         Appearance::Dark
     };
     Prefs::update(Some(window), cx, |p| p.appearance = next);
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::{bindings, Keystroke};
+
+    #[test]
+    fn no_shortcut_takes_one_the_mac_uses() {
+        let reserved = [
+            "cmd-h",
+            "alt-cmd-h",
+            "cmd-m",
+            "cmd-`",
+            "cmd-space",
+            "cmd-tab",
+            "shift-cmd-q",
+            "ctrl-cmd-q",
+            "ctrl-cmd-f",
+            "ctrl-cmd-space",
+            "alt-cmd-d",
+            "alt-cmd-escape",
+            "shift-cmd-3",
+            "shift-cmd-4",
+            "shift-cmd-5",
+            "shift-cmd-/",
+        ]
+        .map(|k| Keystroke::parse(k).unwrap());
+        for b in bindings() {
+            let taken = b.keystrokes().iter().any(|k| reserved.contains(k.inner()));
+            assert!(!taken, "{b:?}");
+        }
+    }
 }

@@ -123,7 +123,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-alt-1", SetHeading1, c),
         KeyBinding::new("secondary-alt-2", SetHeading2, c),
         KeyBinding::new("secondary-alt-3", SetHeading3, c),
-        KeyBinding::new("secondary-shift-q", SetQuote, c),
         KeyBinding::new("secondary-shift-enter", InsertSceneBreak, c),
     ];
     if cfg!(target_os = "macos") {
@@ -142,6 +141,8 @@ pub fn init(cx: &mut App) {
             KeyBinding::new("cmd-down", MoveDocEnd, c),
             KeyBinding::new("cmd-shift-up", SelectDocStart, c),
             KeyBinding::new("cmd-shift-down", SelectDocEnd, c),
+            // Shift-Cmd-Q logs out.
+            KeyBinding::new("alt-cmd-4", SetQuote, c),
         ]);
     } else {
         b.extend([
@@ -156,6 +157,7 @@ pub fn init(cx: &mut App) {
             KeyBinding::new("ctrl-shift-home", SelectDocStart, c),
             KeyBinding::new("ctrl-shift-end", SelectDocEnd, c),
             KeyBinding::new("ctrl-y", Redo, c),
+            KeyBinding::new("ctrl-shift-q", SetQuote, c),
         ]);
     }
     cx.bind_keys(b);
