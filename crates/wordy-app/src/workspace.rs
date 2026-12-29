@@ -163,6 +163,11 @@ fn palette_actions(has_editor: bool) -> Vec<(&'static str, &'static str, Box<dyn
                 "Show / hide resolved comments",
                 Box::new(ToggleResolvedComments),
             ),
+            (
+                "Notes",
+                "Show the card for the name at the cursor",
+                Box::new(ShowNameCard),
+            ),
             ("Notes", "Insert link", Box::new(InsertLink)),
             ("Notes", "Remove link", Box::new(RemoveLink)),
         ]);

@@ -437,8 +437,8 @@ impl ProseEditor {
         self.link_targets = targets;
         self.rescan_mentions();
         self.rescan_spelling(cx);
-        if self.name_card().is_none() {
-            self.update_hover(cx, |h, _| h.dismiss());
+        if self.hover.open().is_some() && self.name_card().is_none() {
+            self.dismiss_name_card(cx);
         }
         cx.notify();
     }
@@ -634,17 +634,20 @@ impl ProseEditor {
             cx.emit(EditorEvent::NameCardChanged);
             cx.notify();
         }
-        let next = self.hover.deadline();
-        if next != due {
-            self._hover_timer = next.map(|at| {
-                cx.spawn(async move |this, cx| {
-                    let wait = at.saturating_duration_since(Instant::now());
-                    cx.background_executor().timer(wait).await;
-                    this.update(cx, |e, cx| e.update_hover(cx, |h, now| h.tick(now.max(at))))
-                        .ok();
-                })
-            });
+        if self.hover.deadline() != due {
+            self.schedule_hover(cx);
         }
+    }
+
+    fn schedule_hover(&mut self, cx: &mut Context<Self>) {
+        self._hover_timer = self.hover.deadline().map(|at| {
+            cx.spawn(async move |this, cx| {
+                let wait = at.saturating_duration_since(Instant::now());
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |e, cx| e.update_hover(cx, |h, now| h.tick(now.max(at))))
+                    .ok();
+            })
+        });
     }
 
     pub(crate) fn on_pointer(&mut self, at: Point<Pixels>, over_text: bool, blocked: bool, cx: &mut Context<Self>) {

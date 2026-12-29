@@ -13,13 +13,14 @@ use wordy_doc::{storage, Block, Highlight, NodeKind, Project, Status, TreeID, Ve
 use wordy_editor::CursorMarks;
 use wordy_editor::{
     AddComment, ClearFormatting, EditorEvent, InsertLink, InsertSceneBreak, LinkTarget, ProseEditor, SetHeading1,
-    SetHeading2, SetHeading3, SetParagraph, SetQuote, ToggleBold, ToggleHighlight, ToggleItalic, ToggleSmallCaps,
-    ToggleStrike, ToggleUnderline,
+    SetHeading2, SetHeading3, SetParagraph, SetQuote, ShowNameCard, ToggleBold, ToggleHighlight, ToggleItalic,
+    ToggleSmallCaps, ToggleStrike, ToggleUnderline,
 };
 use wordy_export::{SnippetOptions, SnippetSize};
 
 use crate::app::{CloseFind, CloseTab, Find, FindNext, FindPrev, Replace, SharedProject, EDITOR_PANEL_CONTEXT};
 use crate::layout::ScenePosition;
+use crate::panels::card::NameCard;
 
 pub enum EditorPanelEvent {
     /// The body changed.
@@ -60,6 +61,8 @@ pub struct EditorPanel {
     editor: Option<Entity<ProseEditor>>,
     meta: Option<MetaBar>,
     find: Option<FindBar>,
+    /// The card about the name the editor is pointing out.
+    card: Option<NameCard>,
     /// Transient message in the meta bar (e.g. "Snippet copied").
     notice: Option<String>,
     _notice_task: Option<Task<()>>,
@@ -86,8 +89,9 @@ impl EditorPanel {
             e.set_comments(project.project.comments(), id.to_string());
             e.set_self_id(Some(id));
             e.set_link_targets(project.link_targets(), cx);
+            e.name_cards = true;
         });
-        let subs = vec![cx.subscribe(&editor, |_, _, ev: &EditorEvent, cx| match ev {
+        let sub = cx.subscribe(&editor, |this, _, ev: &EditorEvent, cx| match ev {
             EditorEvent::Edited => cx.emit(EditorPanelEvent::Edited),
             EditorEvent::OpenLink { id, navigate } => cx.emit(EditorPanelEvent::OpenLink {
                 id: *id,
@@ -96,7 +100,24 @@ impl EditorPanel {
             EditorEvent::DictionaryChanged(w) => cx.emit(EditorPanelEvent::DictionaryChanged(w.clone())),
             // The toolbar reflects the style at the caret.
             EditorEvent::SelectionChanged => cx.notify(),
-        })];
+            EditorEvent::NameCardChanged => this.update_name_card(cx),
+        });
+        let subs = vec![
+            sub,
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.dismiss_name_card(cx);
+                }
+            }),
+            // Keys reach other views too (the palette, the find bar), and
+            // each of them means the author has moved on.
+            cx.observe_keystrokes(|this, ev, _, cx| {
+                let toggled = ev.action.as_ref().is_some_and(|a| a.partial_eq(&ShowNameCard));
+                if !toggled {
+                    this.dismiss_name_card(cx);
+                }
+            }),
+        ];
         let is_entity = project
             .project
             .node(id)
@@ -155,6 +176,7 @@ impl EditorPanel {
             editor: Some(editor),
             meta,
             find: None,
+            card: None,
             notice: None,
             _notice_task: None,
             focus_mode: false,
@@ -828,9 +850,39 @@ impl EditorPanel {
         }
     }
 
+    fn update_name_card(&mut self, cx: &mut Context<Self>) {
+        let candidates = self
+            .editor
+            .as_ref()
+            .and_then(|e| Some(e.read(cx).name_card()?.candidates.clone()));
+        self.card = candidates.as_ref().and_then(|c| NameCard::new(&self.project, c));
+        if candidates.is_some() && self.card.is_none() {
+            self.dismiss_name_card(cx);
+        }
+        cx.notify();
+    }
+
+    /// Close the card about a name; false if none was open.
+    pub fn dismiss_name_card(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |e, cx| e.dismiss_name_card(cx));
+        }
+        self.card.take().is_some()
+    }
+
+    /// Two entries share the name: describe the one picked from the card.
+    pub fn choose_name(&mut self, id: TreeID, cx: &mut Context<Self>) {
+        if let (Some(card), Some(editor)) = (&mut self.card, &self.editor) {
+            card.show(id);
+            editor.update(cx, |e, cx| e.name_card_replaced(cx));
+            cx.notify();
+        }
+    }
+
     /// Focus mode: no meta bar, inactive paragraphs dimmed.
     pub fn set_focus_mode(&mut self, on: bool, cx: &mut Context<Self>) {
         self.focus_mode = on;
+        self.dismiss_name_card(cx);
         if let Some(editor) = &self.editor {
             editor.update(cx, |e, cx| e.set_dim_inactive(on, cx));
         }
@@ -1059,6 +1111,8 @@ impl BasePanel for EditorPanel {
         if active {
             self.focus_editor(window, cx);
             cx.emit(EditorPanelEvent::Activated);
+        } else {
+            self.dismiss_name_card(cx);
         }
     }
     fn on_removed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -1117,10 +1171,15 @@ impl Render for EditorPanel {
                 .on_action(cx.listener(|this, _: &Replace, window, cx| this.open_find(true, window, cx)))
                 .on_action(cx.listener(|this, _: &FindNext, _, cx| this.step(1, cx)))
                 .on_action(cx.listener(|this, _: &FindPrev, _, cx| this.step(-1, cx)))
-                .on_action(cx.listener(|this, _: &CloseFind, window, cx| this.close_find(window, cx)))
+                .on_action(cx.listener(|this, _: &CloseFind, window, cx| {
+                    if !this.dismiss_name_card(cx) {
+                        this.close_find(window, cx);
+                    }
+                }))
                 .children(self.render_find_bar(cx))
                 .children(self.render_toolbar(cx))
                 .children(self.render_meta_bar(cx))
+                .children(self.card.as_ref().map(|card| card.render(&editor, cx)))
                 .child(div().flex_1().min_h_0().w_full().child(editor))
                 .into_any_element(),
             None => div()

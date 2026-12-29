@@ -1480,6 +1480,10 @@ impl SettingsPanel {
                         j(&[m, shift, "Y"]),
                         "Typewriter scrolling: the caret line stays centred",
                     ),
+                    (
+                        j(&[m, "J"]),
+                        "Show the card for the name at the cursor (or rest the pointer on a name)",
+                    ),
                     (j(&[m, "N"]), "New scene / entity / note next to the selection"),
                     (j(&[m, "S"]), "Save now and write a backup to snapshots/"),
                     (
