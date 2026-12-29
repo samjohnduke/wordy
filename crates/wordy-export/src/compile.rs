@@ -3,7 +3,7 @@
 
 use wordy_doc::{NodeKind, Paragraph, Paragraphs, Project, Run, Space, TreeID};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompileOptions {
     /// Title page / metadata title. Defaults to the project name.
     pub title: String,
@@ -13,17 +13,6 @@ pub struct CompileOptions {
     /// The author's own scene separator, used in every format. `None` gives
     /// each format its usual one.
     pub separator: Option<String>,
-}
-
-impl Default for CompileOptions {
-    fn default() -> Self {
-        Self {
-            title: String::new(),
-            author: String::new(),
-            scene_titles: false,
-            separator: None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
