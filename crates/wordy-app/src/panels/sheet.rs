@@ -18,9 +18,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use wordy_doc::templates::{self, FieldSpec, Template};
 use wordy_doc::{storage, NodeKind, TreeID};
-use wordy_index::LinkKind;
 
 use crate::app::SharedProject;
+use crate::describe;
 
 #[derive(Clone)]
 pub enum SheetEvent {
@@ -570,7 +570,7 @@ impl EntitySheet {
     }
 
     fn render_appears_in(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let backlinks = self.project.appears_in(self.id);
+        let backlinks = self.project.appears_in_story_order(self.id);
         let me = self.id;
         let in_manuscript = backlinks
             .iter()
@@ -605,27 +605,16 @@ impl EntitySheet {
         }
         for (ix, b) in backlinks.iter().enumerate() {
             let id = b.node;
-            let kind = match b.kind {
-                LinkKind::Explicit => "linked",
-                LinkKind::Auto => "mentioned",
-            };
             section = section.child(
-                h_flex()
+                div()
                     .id(ElementId::Name(format!("bl-{ix}").into()))
-                    .gap_2()
-                    .items_center()
                     .text_sm()
+                    .text_color(cx.theme().primary)
                     .cursor_pointer()
                     .rounded_sm()
                     .px_1()
                     .hover(|s| s.bg(cx.theme().secondary))
-                    .child(div().text_color(cx.theme().primary).child(b.title.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{} · {kind} ×{}", b.space, b.count)),
-                    )
+                    .child(describe::appearance(&self.project.project, b))
                     .on_click(cx.listener(move |_, ev: &ClickEvent, _, cx| {
                         if ev.modifiers().secondary() {
                             cx.emit(SheetEvent::Pin(id));

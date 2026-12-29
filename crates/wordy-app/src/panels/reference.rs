@@ -12,6 +12,7 @@ use wordy_doc::{diff, DiffStats, NodeKind, TreeID, Version};
 use wordy_editor::{EditorEvent, ProseEditor};
 
 use crate::app::SharedProject;
+use crate::describe;
 
 pub enum ReferenceEvent {
     /// Open the pinned node (or a node it links to) in an editor tab.
@@ -337,7 +338,7 @@ impl ReferencePanel {
                         .child(div().text_sm().child(value)),
                 );
             }
-            let backlinks = self.project.appears_in(id);
+            let backlinks = self.project.appears_in_story_order(id);
             if !backlinks.is_empty() {
                 let mut list = v_flex()
                     .gap_0()
@@ -350,7 +351,7 @@ impl ReferencePanel {
                             .text_sm()
                             .text_color(cx.theme().primary)
                             .cursor_pointer()
-                            .child(format!("{} ×{}", b.title, b.count))
+                            .child(describe::appearance(&self.project.project, b))
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReferenceEvent::Open(target)))),
                     );
                 }

@@ -2,6 +2,7 @@
 //! from the Loro document. Holds per-node word counts, backlinks (explicit
 //! link marks and auto-detected mentions), tags, and an FTS5 body index.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Result;
@@ -10,7 +11,7 @@ use wordy_doc::{Matcher, Node, Paragraphs, Project, TreeID};
 
 pub const FILE_NAME: &str = "index.sqlite";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LinkKind {
     Explicit,
     Auto,
@@ -39,6 +40,7 @@ pub struct Backlink {
     pub title: String,
     pub space: String,
     pub kind: LinkKind,
+    /// How often the text names the entity: links plus unlinked mentions.
     pub count: i64,
 }
 
@@ -305,38 +307,23 @@ fn index_node(tx: &rusqlite::Transaction<'_>, node: &Node, matcher: &Matcher) ->
         )?;
     }
 
-    // Backlinks.
-    let mut explicit: std::collections::HashMap<String, i64> = Default::default();
-    if let Some(body) = node.body_if_exists() {
-        let paras = Paragraphs::from_text(&body);
-        for p in paras.iter() {
-            for r in &p.runs {
-                if let Some(l) = &r.marks.link {
-                    *explicit.entry(l.clone()).or_default() += 1;
-                }
-            }
+    let paras = node
+        .body_if_exists()
+        .map(|b| Paragraphs::from_text(&b))
+        .unwrap_or_default();
+    let mut counts: HashMap<(String, LinkKind), i64> = HashMap::new();
+    for (_, entity) in paras.link_spans() {
+        *counts.entry((entity, LinkKind::Explicit)).or_default() += 1;
+    }
+    for candidates in matcher.scan_unlinked(&paras, Some(node.id)) {
+        if let [entity] = candidates[..] {
+            *counts.entry((entity.to_string(), LinkKind::Auto)).or_default() += 1;
         }
     }
-    for (entity, count) in &explicit {
+    for ((entity, kind), count) in counts {
         tx.execute(
             "INSERT INTO backlinks(entity_id, node_id, kind, count) VALUES (?1,?2,?3,?4)",
-            params![entity, id, LinkKind::Explicit.as_str(), count],
-        )?;
-    }
-    let mut auto: std::collections::HashMap<TreeID, i64> = Default::default();
-    for m in matcher.scan_excluding(&plain, Some(node.id)) {
-        if !m.is_ambiguous() {
-            *auto.entry(m.candidates[0]).or_default() += 1;
-        }
-    }
-    for (entity, count) in auto {
-        let e = entity.to_string();
-        if explicit.contains_key(&e) {
-            continue;
-        }
-        tx.execute(
-            "INSERT INTO backlinks(entity_id, node_id, kind, count) VALUES (?1,?2,?3,?4)",
-            params![e, id, LinkKind::Auto.as_str(), count],
+            params![entity, id, kind.as_str(), count],
         )?;
     }
     Ok(())
@@ -385,5 +372,31 @@ mod tests {
         ix.update_node(&p, scene, &matcher).unwrap();
         assert!(ix.appears_in(anna).unwrap().is_empty());
         assert!(ix.search("left", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn counts_each_appearance_once() {
+        let p = Project::new_in_memory("t").unwrap();
+        let world = p.root(Space::World);
+        let bram = p.create_node(world, NodeKind::Entity, "Bram").unwrap();
+        let anna = p.create_node(world, NodeKind::Entity, "Anna").unwrap();
+        let scene = p
+            .create_node(p.root(Space::Manuscript), NodeKind::Scene, "Opening")
+            .unwrap();
+        let body = p.node(scene).unwrap().body().unwrap();
+        body.insert(0, "Bram Bram Anna\nÉté, Bram left.\n").unwrap();
+        // The first link is split by bold; "Anna" is linked to Bram.
+        body.mark(0..4, "link", bram.to_string()).unwrap();
+        body.mark(0..2, "bold", true).unwrap();
+        body.mark(10..14, "link", bram.to_string()).unwrap();
+        p.commit_meta();
+
+        let mut ix = Index::in_memory().unwrap();
+        ix.rebuild(&p, &Matcher::new(&p.entity_names())).unwrap();
+
+        let b = ix.appears_in(bram).unwrap();
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].count, 4);
+        assert!(ix.appears_in(anna).unwrap().is_empty());
     }
 }

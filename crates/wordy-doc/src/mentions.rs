@@ -10,6 +10,8 @@ use std::ops::Range;
 use aho_corasick::AhoCorasick;
 use loro::TreeID;
 
+use crate::paragraphs::Paragraphs;
+
 /// One entity's names, as fed to the matcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityNames {
@@ -164,6 +166,22 @@ impl Matcher {
             v.retain(|m| !m.candidates.is_empty());
         }
         v
+    }
+
+    /// The candidates of every mention in a body that no explicit link covers.
+    pub fn scan_unlinked(&self, paras: &Paragraphs, exclude: Option<TreeID>) -> Vec<Vec<TreeID>> {
+        let links = paras.link_spans();
+        let mut out = Vec::new();
+        for p in paras.iter() {
+            for m in self.scan_excluding(&p.text, exclude) {
+                let start = p.start_cp + p.byte_to_cp(m.range.start);
+                let end = p.start_cp + p.byte_to_cp(m.range.end);
+                if !links.iter().any(|(l, _)| l.start < end && start < l.end) {
+                    out.push(m.candidates);
+                }
+            }
+        }
+        out
     }
 }
 
