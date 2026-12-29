@@ -8,6 +8,7 @@
 mod editor;
 mod element;
 pub mod ime;
+mod search;
 pub mod spell;
 mod style;
 mod typography;

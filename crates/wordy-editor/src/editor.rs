@@ -21,9 +21,10 @@ use wordy_doc::{EntityNames, Matcher, TreeID};
 
 use crate::element::{FrameLayout, ProseElement};
 use crate::ime::{self, Composition};
+use crate::search::find_matches;
 use crate::spell::{self, SpellState};
 use crate::style::EditorStyle;
-use crate::typography::{smart_replace, wrong_opening_quote};
+use crate::typography::{smart_replace, smarten, wrong_opening_quote};
 use crate::*;
 
 /// A selection in Unicode code points. `anchor == head` is a caret.
@@ -1035,6 +1036,15 @@ impl ProseEditor {
 
     // ----- editing ---------------------------------------------------------
 
+    /// The text of the paragraph up to `cp`.
+    fn paragraph_before(&self, cp: usize) -> String {
+        let pos = self.paras.locate(cp);
+        self.paras
+            .get(pos.para)
+            .map(|p| p.text[..pos.byte].to_string())
+            .unwrap_or_default()
+    }
+
     /// Insert typed or pasted text at the selection, replacing it. A single
     /// typed character goes through smart typography and picks up pending marks.
     pub fn insert_text(&mut self, s: &str, cx: &mut Context<Self>) {
@@ -1050,11 +1060,7 @@ impl ProseEditor {
         let mut chars = s.chars();
         if let (Some(ch), None, true) = (chars.next(), chars.next(), self.smart_typography) {
             let pos = self.paras.locate(r.start);
-            let before = self
-                .paras
-                .get(pos.para)
-                .map(|p| p.text[..pos.byte].to_string())
-                .unwrap_or_default();
+            let before = self.paragraph_before(r.start);
             if let Some(back) = wrong_opening_quote(&before, ch) {
                 // Inserted after the old quote so that it takes the same marks.
                 let quote = r.start - back;
@@ -1748,7 +1754,7 @@ impl ProseEditor {
 
     // ----- find / replace --------------------------------------------------
 
-    /// Set (or clear) the search query; matching is case-insensitive.
+    /// Set (or clear) the search query; matching ignores case and quote style.
     pub fn set_search(&mut self, query: Option<String>, cx: &mut Context<Self>) {
         self.search = query.filter(|q| !q.is_empty());
         self.recompute_matches();
@@ -1766,21 +1772,7 @@ impl ProseEditor {
             self.match_ix = None;
             return;
         };
-        let hay: Vec<char> = self.plain.chars().flat_map(|c| c.to_lowercase()).collect();
-        let needle: Vec<char> = q.chars().flat_map(|c| c.to_lowercase()).collect();
-        if needle.is_empty() || hay.len() < needle.len() {
-            self.match_ix = None;
-            return;
-        }
-        let mut i = 0;
-        while i + needle.len() <= hay.len() {
-            if hay[i..i + needle.len()] == needle[..] {
-                self.matches.push(i..i + needle.len());
-                i += needle.len();
-            } else {
-                i += 1;
-            }
-        }
+        self.matches = find_matches(&self.plain, q);
         let sel = self.sel.range();
         self.match_ix = self.matches.iter().position(|m| *m == sel);
     }
@@ -1814,6 +1806,14 @@ impl ProseEditor {
         self.match_ix = Some(ix);
     }
 
+    fn replacement_at(&self, cp: usize, with: &str) -> String {
+        if self.smart_typography {
+            smarten(&self.paragraph_before(cp), with)
+        } else {
+            with.to_string()
+        }
+    }
+
     /// Replace the current match (if the selection is one) and move to the next.
     pub fn replace_current(&mut self, with: &str, cx: &mut Context<Self>) {
         if self.read_only {
@@ -1821,9 +1821,10 @@ impl ProseEditor {
         }
         let r = self.sel.range();
         if self.matches.contains(&r) {
+            let with = self.replacement_at(r.start, with);
             self.begin_edit();
             self.delete_cp_range(r.clone());
-            self.insert_at(r.start, with);
+            self.insert_at(r.start, &with);
             self.sel = Selection::caret(r.start + with.chars().count());
             self.commit(cx);
         }
@@ -1836,8 +1837,9 @@ impl ProseEditor {
         }
         self.begin_edit();
         for m in self.matches.clone().into_iter().rev() {
+            let with = self.replacement_at(m.start, with);
             self.delete_cp_range(m.clone());
-            self.insert_at(m.start, with);
+            self.insert_at(m.start, &with);
         }
         self.sel = Selection::caret(self.sel.head.min(self.paras.max_cursor()));
         self.commit(cx);

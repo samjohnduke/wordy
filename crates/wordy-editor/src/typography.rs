@@ -63,6 +63,28 @@ pub fn wrong_opening_quote(before: &str, ch: char) -> Option<usize> {
     (decade || elided).then(|| word.chars().count() + 1)
 }
 
+/// `text` as it would read if typed after `before`.
+pub fn smarten(before: &str, text: &str) -> String {
+    let mut all: Vec<char> = before.chars().collect();
+    let start = all.len();
+    for ch in text.chars() {
+        let so_far: String = all.iter().collect();
+        if let Some(at) = wrong_opening_quote(&so_far, ch).map(|back| all.len() - back) {
+            if at >= start {
+                all[at] = '’';
+            }
+        }
+        match smart_replace(&so_far, ch) {
+            Some((back, with)) if all.len() - back >= start => {
+                all.truncate(all.len() - back);
+                all.extend(with.chars());
+            }
+            _ => all.push(ch),
+        }
+    }
+    all[start..].iter().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,24 +99,8 @@ mod tests {
         assert_eq!(smart_replace(" ", '\''), Some((0, "‘")));
     }
 
-    /// Type `text` a character at a time, as the editor would.
     fn typed(text: &str) -> String {
-        let mut out: Vec<char> = Vec::new();
-        for ch in text.chars() {
-            let before: String = out.iter().collect();
-            if let Some(back) = wrong_opening_quote(&before, ch) {
-                let at = out.len() - back;
-                out[at] = '’';
-            }
-            match smart_replace(&before, ch) {
-                Some((back, with)) => {
-                    out.truncate(out.len() - back);
-                    out.extend(with.chars());
-                }
-                None => out.push(ch),
-            }
-        }
-        out.into_iter().collect()
+        smarten("", text)
     }
 
     #[test]
@@ -144,5 +150,14 @@ mod tests {
     fn ordinary_characters_pass_through() {
         assert_eq!(smart_replace("abc", 'd'), None);
         assert_eq!(smart_replace("", ' '), None);
+    }
+
+    #[test]
+    fn smartening_depends_on_the_text_before_but_leaves_it_alone() {
+        assert_eq!(smarten("He said ", "\"no\""), "“no”");
+        assert_eq!(smarten("“I never—", "\""), "”");
+        assert_eq!(smarten("a-", "-b"), "-b");
+        assert_eq!(smarten("‘tis", " true"), " true");
+        assert_eq!(smarten("", "don't"), "don’t");
     }
 }
