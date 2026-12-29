@@ -39,6 +39,30 @@ when its fix is committed. If an item turns out to be wrong, say so here instead
   Make the page read-only and say why. *Code*
 - [x] **1.12** Being signed out or losing access only makes the sync word disappear. *Reviewer*
 
+## Stage 1b: found while reviewing stage 1
+
+An independent review of the stage 1 fixes, on 30 December 2026, found these. Those marked *released*
+are also in 0.1.1. *Reproduced* means in a test, not in the running app.
+
+- [ ] **1.13** If the connection drops while edits from another computer are arriving, those edits
+  are skipped for good, and a first download can be silently incomplete (`cloud/room.rs:562`,
+  `fetch.rs`). Copies already affected need one full replay. *Released; reproduced*
+- [ ] **1.14** Edits can be uploaded and counted as sent before they are saved on this computer, so
+  after a crash this copy never gets them back (`sync.rs:801`). *Released; code*
+- [ ] **1.15** Once history is a year old it is trimmed, and every earlier saved version of a scene
+  stops opening (`momentum.rs:395`). *Released; reproduced*
+- [ ] **1.16** An update can partly apply while Wordy thinks nothing changed (`sync.rs:769`).
+  *Reproduced in Loro*
+- [ ] **1.17** Repairs made while merging are marked as sent and never go up (`project.rs:343`).
+  *Released; reproduced*
+- [ ] **1.18** One permanently bad update stalls syncing with only a "syncing" status
+  (`inbox.rs`). *Code*
+- [ ] **1.19** If a new project's first save fails, every later try says the folder is not empty
+  (`project.rs:90`). *Reproduced*
+- [ ] **1.20** Smaller: a reader can still change "Show scene titles"; a failed `project.json` copy
+  is reported as a failed save; the web app leaves an old restore position behind; no notice when
+  the project could not be locked; a project that only has backups drops out of recents. *Code*
+
 ## Stage 2: the first five minutes
 
 - [ ] **2.1** The welcome screen is painted over, so the centre looks blank (`panels/empty.rs`, and
