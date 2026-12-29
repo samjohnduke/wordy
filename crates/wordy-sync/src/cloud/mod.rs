@@ -14,11 +14,13 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 pub mod fetch;
+pub mod inbox;
 pub mod protocol;
 pub mod room;
 pub mod state;
 
 pub use fetch::fetch_project;
+pub use inbox::Inbox;
 pub use room::{RoomEvent, RoomHandle, RoomOptions};
 pub use state::CloudState;
 

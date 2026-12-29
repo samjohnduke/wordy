@@ -14,7 +14,7 @@ use futures::StreamExt as _;
 use gpui_kit::*;
 use wordy_doc::{storage, Project};
 use wordy_sync::cloud::state::absorb_remote;
-use wordy_sync::cloud::{self, CloudAccount, CloudState, DeviceLink, RoomEvent, RoomHandle, RoomOptions};
+use wordy_sync::cloud::{self, CloudAccount, CloudState, DeviceLink, Inbox, RoomEvent, RoomHandle, RoomOptions};
 use wordy_sync::loro::{ExportMode, VersionVector};
 use wordy_sync::SyncConfig;
 
@@ -65,10 +65,7 @@ struct CloudSync {
     /// Pushes awaiting their ack, oldest first: the version each one brings
     /// the room up to, its size, and whether it was a snapshot.
     in_flight: VecDeque<(VersionVector, usize, bool)>,
-    /// Remote updates delivered but not imported yet.
-    pending: Vec<(u64, Vec<u8>)>,
-    /// Highest sequence number the room has delivered or acked to us.
-    delivered: u64,
+    inbox: Inbox,
     connected: bool,
     synced: bool,
     role: String,
@@ -83,11 +80,9 @@ struct CloudSync {
 }
 
 impl CloudSync {
-    /// Persist the cursor; the delivered position counts only once
-    /// everything delivered has been imported.
     fn save_state(&mut self) {
-        if self.pending.is_empty() {
-            self.state.last_seq = self.delivered;
+        if let Some(seq) = self.inbox.cursor() {
+            self.state.last_seq = seq;
         }
         if let Err(e) = self.state.save(&self.dir) {
             tracing::error!("save cloud state: {e:#}");
@@ -109,7 +104,7 @@ impl CloudSync {
         }
         CloudSyncStatus::Live {
             devices: self.presence.len().max(1),
-            pending: !self.in_flight.is_empty() || !self.pending.is_empty(),
+            pending: !self.in_flight.is_empty() || !self.inbox.settled(),
             read_only: !self.writer(),
         }
     }
@@ -581,11 +576,10 @@ impl SyncManager {
         }));
         self.cloud = Some(CloudSync {
             room,
-            delivered: state.last_seq,
+            inbox: Inbox::new(state.last_seq),
             state,
             dir,
             in_flight: VecDeque::new(),
-            pending: Vec::new(),
             connected: false,
             synced: false,
             role: String::new(),
@@ -608,10 +602,7 @@ impl SyncManager {
                 c.in_flight.clear();
             }
             RoomEvent::Updates(batch) => {
-                if let Some((seq, _)) = batch.last() {
-                    c.delivered = c.delivered.max(*seq);
-                }
-                c.pending.extend(batch);
+                c.inbox.receive(batch);
                 self.schedule_apply(cx);
             }
             RoomEvent::Synced {
@@ -627,16 +618,16 @@ impl SyncManager {
                     // The room was recreated: everything goes up again.
                     tracing::warn!("cloud room was reset; sending a snapshot");
                     c.state.set_vv(&VersionVector::new());
-                    c.delivered = head;
+                    c.inbox.restart_at(head);
                 } else {
-                    c.delivered = c.delivered.max(head);
+                    c.inbox.reached(head);
                 }
                 c.save_state();
                 self.push_cloud();
                 self.maybe_compact();
             }
             RoomEvent::Pushed(seq) => {
-                c.delivered = c.delivered.max(seq);
+                c.inbox.reached(seq);
                 if let Some((vv, len, snapshot)) = c.in_flight.pop_front() {
                     c.state.set_vv(&vv);
                     if snapshot {
@@ -706,7 +697,7 @@ impl SyncManager {
     /// How long until pending remote edits may land; None when there are none.
     fn idle_wait(&self) -> Option<Duration> {
         let c = self.cloud.as_ref()?;
-        if c.pending.is_empty() {
+        if !c.inbox.has_waiting() {
             return None;
         }
         Some(
@@ -744,18 +735,17 @@ impl SyncManager {
     /// Import what the room delivered, save, and move the pushed version
     /// past the remote ops so they are not sent back. The workspace calls
     /// this from `RemoteReady` after noting where its carets are. Returns
-    /// how many updates landed.
-    pub fn apply_cloud(&mut self) -> Option<usize> {
+    /// how the save went, or `None` if nothing landed.
+    pub fn apply_cloud(&mut self) -> Option<Result<()>> {
         let c = self.cloud.as_mut()?;
-        if c.pending.is_empty() {
+        if !c.inbox.has_waiting() {
             return None;
         }
-        let batch: Vec<Vec<u8>> = std::mem::take(&mut c.pending).into_iter().map(|(_, b)| b).collect();
         let p = &self.project.project;
         let before = p.doc.oplog_vv();
-        if let Err(e) = p.import_many(&batch) {
-            tracing::error!("apply cloud updates: {e:#}");
-            c.error = Some(format!("Could not apply changes from the cloud: {e:#}"));
+        let landed = apply_updates(p, &mut c.inbox);
+        if landed == 0 {
+            self.push_cloud();
             return None;
         }
         let after = p.doc.oplog_vv();
@@ -765,22 +755,31 @@ impl SyncManager {
         for (vv, _, _) in c.in_flight.iter_mut() {
             absorb_remote(vv, &before, &after);
         }
-        if let Err(e) = p.save() {
-            tracing::error!("save after cloud sync: {e:#}");
+        tracing::info!("applied {landed} cloud update(s)");
+        let saved = p.save();
+        match &saved {
+            Ok(()) => self.project_saved(),
+            Err(_) => c.save_state(),
         }
-        c.save_state();
-        let count = batch.len();
-        tracing::info!("applied {count} cloud update(s)");
-        self.push_cloud();
-        self.maybe_compact();
-        Some(count)
+        Some(saved)
     }
 
-    /// Send what the room does not have yet. Called after every save; a
-    /// no-op while the replay is still coming in or remote edits wait.
-    pub fn push_cloud(&mut self) {
+    /// The project is on disk: what the room sent counts as received, and
+    /// new local edits go up.
+    pub fn project_saved(&mut self) {
+        if let Some(c) = self.cloud.as_mut() {
+            c.inbox.saved();
+            c.save_state();
+        }
+        self.push_cloud();
+        self.maybe_compact();
+    }
+
+    /// Send what the room does not have yet; a no-op while the replay is
+    /// still coming in or remote edits wait.
+    fn push_cloud(&mut self) {
         let Some(c) = self.cloud.as_mut() else { return };
-        if !c.synced || !c.pending.is_empty() || !c.writer() {
+        if !c.synced || c.inbox.has_waiting() || !c.writer() {
             return;
         }
         let doc = &self.project.project.doc;
@@ -812,7 +811,7 @@ impl SyncManager {
     /// past the thresholds and everything is settled on both sides.
     fn maybe_compact(&mut self) {
         let Some(c) = self.cloud.as_mut() else { return };
-        if !c.synced || !c.in_flight.is_empty() || !c.pending.is_empty() || c.log_count < 2 || !c.writer() {
+        if !c.synced || !c.in_flight.is_empty() || !c.inbox.settled() || c.log_count < 2 || !c.writer() {
             return;
         }
         let bytes_limit = COMPACT_BYTES.max(2 * c.base_bytes);
@@ -826,8 +825,8 @@ impl SyncManager {
         match p.export_snapshot() {
             Ok(b) => {
                 let len = b.len();
-                tracing::info!("compacting the cloud log at {} ({len} bytes)", c.delivered);
-                c.room.upload_snapshot(b, c.delivered);
+                tracing::info!("compacting the cloud log at {} ({len} bytes)", c.inbox.delivered());
+                c.room.upload_snapshot(b, c.inbox.delivered());
                 c.in_flight.push_back((p.doc.oplog_vv(), len, true));
             }
             Err(e) => tracing::error!("snapshot for the cloud: {e:#}"),
@@ -846,6 +845,20 @@ impl SyncManager {
             c.room.rescan_assets();
         }
     }
+}
+
+/// Import what is in the inbox; whatever fails stays there.
+fn apply_updates(project: &Project, inbox: &mut Inbox) -> usize {
+    inbox.apply(|updates| {
+        let failed = project.import_many(updates).unwrap_or_else(|e| {
+            tracing::error!("apply cloud updates: {e:#}");
+            (0..updates.len()).collect()
+        });
+        if !failed.is_empty() {
+            tracing::warn!("holding {} cloud update(s) that could not be applied", failed.len());
+        }
+        failed
+    })
 }
 
 impl EventEmitter<SyncEvent> for SyncManager {}

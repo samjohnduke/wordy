@@ -317,12 +317,32 @@ impl Project {
         Ok(())
     }
 
-    /// Import several updates in one go (a cloud replay).
-    pub fn import_many(&self, updates: &[Vec<u8>]) -> Result<()> {
-        self.doc.import_batch(updates).map_err(|e| anyhow!("import: {e}"))?;
+    /// Import several updates in one go (a cloud replay). Returns the
+    /// positions of those that could not be applied: unreadable ones, and
+    /// ones that build on an edit this copy has not seen.
+    pub fn import_many(&self, updates: &[Vec<u8>]) -> Result<Vec<usize>> {
+        let whole = matches!(self.doc.import_batch(updates), Ok(status) if status.pending.is_none());
+        let mut left: Vec<usize> = if whole {
+            Vec::new()
+        } else {
+            (0..updates.len()).collect()
+        };
+        while !left.is_empty() {
+            let tried = left.len();
+            left.retain(|i| match self.doc.import(&updates[*i]) {
+                Ok(status) => status.pending.is_some(),
+                Err(e) => {
+                    tracing::warn!("import update: {e}");
+                    true
+                }
+            });
+            if left.len() == tried {
+                break;
+            }
+        }
         self.ensure_roots()?;
         self.commit_meta();
-        Ok(())
+        Ok(left)
     }
 
     fn init_schema(&self, name: &str) -> Result<()> {
@@ -738,6 +758,37 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bad_update_does_not_stop_the_others() {
+        let theirs = Project::new_in_memory("Shared").unwrap();
+        let ours = Project::new_in_memory("Ours").unwrap();
+        ours.import_bytes(&theirs.export_snapshot().unwrap()).unwrap();
+        let root = theirs.root(Space::Manuscript);
+        let updates: Vec<Vec<u8>> = ["One", "Two", "Three"]
+            .iter()
+            .map(|title| {
+                let before = theirs.doc.oplog_vv();
+                theirs.create_node(root, NodeKind::Chapter, title).unwrap();
+                theirs.doc.export(ExportMode::updates(&before)).unwrap()
+            })
+            .collect();
+        let titles = |p: &Project| -> Vec<String> {
+            let root = p.root(Space::Manuscript);
+            p.children(root).iter().map(|id| p.node(*id).unwrap().title()).collect()
+        };
+
+        let bad = b"not an update".to_vec();
+        let held = ours
+            .import_many(&[updates[0].clone(), bad, updates[2].clone()])
+            .unwrap();
+        assert_eq!(held, vec![1, 2], "the third builds on the missing second");
+        assert_eq!(titles(&ours), ["One"]);
+
+        let held = ours.import_many(&[updates[2].clone(), updates[1].clone()]).unwrap();
+        assert!(held.is_empty(), "order does not matter");
+        assert_eq!(titles(&ours), ["One", "Two", "Three"]);
+    }
 
     #[test]
     fn duplicate_copies_body_marks_meta_and_children() {

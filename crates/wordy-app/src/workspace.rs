@@ -957,9 +957,9 @@ impl Workspace {
             .iter()
             .map(|(id, p)| (*id, p.read(cx).cursor_marks(cx)))
             .collect();
-        if self.sync.update(cx, |m, _| m.apply_cloud()).is_none() {
+        let Some(saved) = self.sync.update(cx, |m, _| m.apply_cloud()) else {
             return;
-        }
+        };
         self.project.refresh_matcher();
         self.project.rebuild_index();
         let targets = self.project.link_targets();
@@ -982,11 +982,10 @@ impl Workspace {
             cx.notify();
         });
         self.dock.update(cx, |_, cx| cx.notify());
-        // After a failed save, only a save that reports success may say so.
-        if self.save_problem.is_none() {
-            self.dirty = false;
-            self.dirty_nodes.clear();
-            self.last_saved = Some(chrono_time());
+        self.dirty_nodes.clear();
+        match saved {
+            Ok(()) => self.mark_saved(),
+            Err(e) => self.save_failed(&e, cx),
         }
         self.refresh_fixed_tabs(cx);
         cx.notify();
@@ -1842,10 +1841,8 @@ impl Workspace {
         let saved = result.is_ok();
         match result {
             Ok(()) => {
-                self.dirty = false;
-                self.save_problem = None;
+                self.mark_saved();
                 self.notice = None;
-                self.last_saved = Some(chrono_time());
                 for id in std::mem::take(&mut self.dirty_nodes) {
                     self.project.update_index_node(id);
                 }
@@ -1859,24 +1856,32 @@ impl Workspace {
                 }
                 tracing::info!("saved");
                 self.sync.update(cx, |m, _| {
-                    m.push_cloud();
+                    m.project_saved();
                     m.cloud_rescan_assets();
                 });
                 if self.last_backup.map(|t| t.elapsed() >= BACKUP_INTERVAL).unwrap_or(true) {
                     self.backup_now();
                 }
             }
-            Err(e) => {
-                tracing::error!("save failed: {e:#}");
-                self.dirty = true;
-                self.save_problem = Some(SaveProblem::of(&e));
-                self.save_after(SAVE_RETRY_DELAY, cx);
-            }
+            Err(e) => self.save_failed(&e, cx),
         }
         self.refresh_fixed_tabs(cx);
         self.save_layout(cx);
         cx.notify();
         saved
+    }
+
+    fn mark_saved(&mut self) {
+        self.dirty = false;
+        self.save_problem = None;
+        self.last_saved = Some(chrono_time());
+    }
+
+    fn save_failed(&mut self, e: &anyhow::Error, cx: &mut Context<Self>) {
+        tracing::error!("save failed: {e:#}");
+        self.dirty = true;
+        self.save_problem = Some(SaveProblem::of(e));
+        self.save_after(SAVE_RETRY_DELAY, cx);
     }
 
     /// Fold the pending writing time and the current manuscript count into
