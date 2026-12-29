@@ -89,9 +89,18 @@ struct GoalField {
     error: Option<&'static str>,
 }
 
+/// The chapter row whose goal is being typed.
+struct ChapterGoal {
+    chapter: TreeID,
+    input: Entity<InputState>,
+    error: Option<&'static str>,
+    _sub: Subscription,
+}
+
 pub struct HomePanel {
     project: SharedProject,
     goal_fields: Vec<GoalField>,
+    chapter_goal: Option<ChapterGoal>,
     /// The only tab in the centre, so the tab bar needs its own close button.
     sole_tab: bool,
     pub focus: FocusHandle,
@@ -132,6 +141,7 @@ impl HomePanel {
         Self {
             project,
             goal_fields,
+            chapter_goal: None,
             sole_tab: false,
             focus: cx.focus_handle(),
             _subs: subs,
@@ -179,12 +189,87 @@ impl HomePanel {
         }
     }
 
+    fn edit_chapter_goal(&mut self, chapter: TreeID, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(node) = self.project.project.node(chapter) else {
+            return;
+        };
+        let current = node.word_goal().map(|g| g.to_string()).unwrap_or_default();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(current)
+                .placeholder("e.g. 5,000")
+        });
+        input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.save_chapter_goal(cx);
+            }
+        });
+        self.chapter_goal = Some(ChapterGoal {
+            chapter,
+            input,
+            error: None,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    fn save_chapter_goal(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = &mut self.chapter_goal else {
+            return;
+        };
+        cx.notify();
+        let goal = match parse_goal(&edit.input.read(cx).value()) {
+            Ok(goal) => goal,
+            Err(help) => {
+                edit.error = Some(help);
+                return;
+            }
+        };
+        let chapter = edit.chapter;
+        self.chapter_goal = None;
+        let Ok(node) = self.project.project.node(chapter) else {
+            return;
+        };
+        if node.word_goal() != goal {
+            if let Err(e) = node.set_word_goal(goal) {
+                tracing::error!("chapter goal: {e:#}");
+            }
+            self.changed(cx);
+        }
+    }
+
+    fn chapter_goal_cell(&self, chapter: TreeID, words: usize, goal: Option<i64>, cx: &Context<Self>) -> AnyElement {
+        if let Some(edit) = self.chapter_goal.as_ref().filter(|e| e.chapter == chapter) {
+            return div()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(Input::new(&edit.input).xsmall())
+                .into_any_element();
+        }
+        let label = match goal.filter(|g| *g > 0) {
+            Some(g) => format!("{}% of {g}", (words as i64 * 100 / g).min(999)),
+            None => "Set goal".to_string(),
+        };
+        Button::new(ElementId::Name(format!("dash-goal-{chapter}").into()))
+            .ghost()
+            .xsmall()
+            .label(label)
+            .tooltip("Word goal for this chapter")
+            .on_click(cx.listener(move |this, _, window, cx| this.edit_chapter_goal(chapter, window, cx)))
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn structure_row(
         id: String,
         title: String,
         scenes: usize,
         words: usize,
         muted_title: bool,
+        goal: Option<AnyElement>,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> impl IntoElement {
@@ -207,6 +292,7 @@ impl HomePanel {
             )
             .child(div().w(px(70.)).text_color(muted).child(format!("{scenes} sc")))
             .child(div().w(px(80.)).text_right().child(format!("{words}")))
+            .child(h_flex().w(px(130.)).justify_end().children(goal))
             .on_click(on_click)
     }
 
@@ -339,6 +425,8 @@ impl HomePanel {
                 scenes,
                 words,
                 false,
+                (node.kind() == NodeKind::Chapter)
+                    .then(|| self.chapter_goal_cell(chapter, words, node.word_goal(), cx)),
                 cx.listener(move |_, _, _, cx| cx.emit(HomeEvent::Open(id))),
                 cx,
             ));
@@ -351,6 +439,7 @@ impl HomePanel {
                 unsorted.len(),
                 words,
                 true,
+                None,
                 cx.listener(move |_, _, _, cx| cx.emit(HomeEvent::Open(first))),
                 cx,
             ));
@@ -368,7 +457,13 @@ impl HomePanel {
             } else {
                 status_line
             }))
-            .child(rows);
+            .child(rows)
+            .children(
+                self.chapter_goal
+                    .as_ref()
+                    .and_then(|edit| edit.error)
+                    .map(|help| div().text_xs().text_right().text_color(danger).child(help)),
+            );
 
         v_flex()
             .gap_3()
