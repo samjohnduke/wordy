@@ -194,21 +194,8 @@ pub fn note_in_room(pushed: &mut VersionVector, update: &[u8]) {
     }
 }
 
-/// Ops that `after` has beyond `before` arrived from the cloud, so `pushed`
-/// may skip ahead over them: per peer, as long as nothing of that peer was
-/// still waiting to go up (then it all goes up together, which is harmless).
-pub fn absorb_remote(pushed: &mut VersionVector, before: &VersionVector, after: &VersionVector) {
-    for (peer, end) in after.iter() {
-        let had = before.get(peer).copied().unwrap_or(0);
-        let sent = pushed.get(peer).copied().unwrap_or(0);
-        if *end > had && sent >= had {
-            pushed.set_end(ID::new(*peer, *end));
-        }
-    }
-}
-
 #[cfg(test)]
-mod absorb_tests {
+mod room_tests {
     use super::*;
     use loro::ExportMode;
 
@@ -241,18 +228,5 @@ mod absorb_tests {
             .unwrap();
         note_in_room(&mut room, &trimmed);
         assert_eq!(room, doc.oplog_vv());
-    }
-
-    #[test]
-    fn absorb_skips_remote_ops_but_not_unsent_local_ones() {
-        // Peer 1 is us (all pushed), peer 2 arrived from the cloud, peer 3
-        // came from a copied folder earlier and was never pushed.
-        let before = vv(&[(1, 10), (3, 5)]);
-        let after = vv(&[(1, 10), (2, 7), (3, 9)]);
-        let mut pushed = vv(&[(1, 10), (3, 2)]);
-        absorb_remote(&mut pushed, &before, &after);
-        assert_eq!(pushed.get(&1), Some(&10));
-        assert_eq!(pushed.get(&2), Some(&7), "remote peer skipped ahead");
-        assert_eq!(pushed.get(&3), Some(&2), "peer 3 still has unsent ops");
     }
 }

@@ -13,7 +13,7 @@ use anyhow::Result;
 use futures::StreamExt as _;
 use gpui_kit::*;
 use wordy_doc::{storage, Project};
-use wordy_sync::cloud::state::{absorb_remote, note_in_room};
+use wordy_sync::cloud::state::note_in_room;
 use wordy_sync::cloud::{self, CloudAccount, CloudState, DeviceLink, Inbox, RoomEvent, RoomHandle, RoomOptions};
 use wordy_sync::loro::{ExportMode, VersionVector};
 use wordy_sync::SyncConfig;
@@ -628,13 +628,6 @@ impl SyncManager {
                 c.inbox.restart();
             }
             RoomEvent::Updates(batch) => {
-                if !c.synced {
-                    let mut pushed = c.state.vv();
-                    for (_, update) in &batch {
-                        note_in_room(&mut pushed, update);
-                    }
-                    c.state.set_vv(&pushed);
-                }
                 c.inbox.receive(batch);
                 self.schedule_apply(cx);
             }
@@ -654,7 +647,9 @@ impl SyncManager {
             RoomEvent::Pushed(seq) => {
                 c.inbox.reached(seq);
                 if let Some((vv, len, snapshot)) = c.in_flight.pop_front() {
-                    c.state.set_vv(&vv);
+                    let mut pushed = c.state.vv();
+                    pushed.merge(&vv);
+                    c.state.set_vv(&pushed);
                     if snapshot {
                         c.log_count = 1;
                         c.log_bytes = len as u64;
@@ -759,8 +754,7 @@ impl SyncManager {
         }));
     }
 
-    /// Import what the room delivered, save, and move the pushed version
-    /// past the remote ops so they are not sent back. The workspace calls
+    /// Import what the room delivered and save. The workspace calls
     /// this from `RemoteReady` after noting where its carets are. Returns
     /// how the save went, or `None` if nothing here changed.
     pub fn apply_cloud(&mut self) -> Option<Result<()>> {
@@ -769,19 +763,14 @@ impl SyncManager {
             return None;
         }
         let p = &self.project.project;
-        let before = p.doc.oplog_vv();
-        if !apply_updates(p, &mut c.inbox) {
+        let mut pushed = c.state.vv();
+        let changed = apply_updates(p, &mut c.inbox, &mut pushed);
+        c.state.set_vv(&pushed);
+        if !changed {
             c.save_state();
             self.push_cloud();
             self.maybe_compact();
             return None;
-        }
-        let after = p.doc.oplog_vv();
-        let mut pushed = c.state.vv();
-        absorb_remote(&mut pushed, &before, &after);
-        c.state.set_vv(&pushed);
-        for (vv, _, _) in c.in_flight.iter_mut() {
-            absorb_remote(vv, &before, &after);
         }
         let saved = p.save();
         match &saved {
@@ -810,11 +799,10 @@ impl SyncManager {
             return;
         }
         let project = &self.project.project;
-        let from = c
-            .in_flight
-            .back()
-            .map(|(vv, _, _)| vv.clone())
-            .unwrap_or_else(|| c.state.vv());
+        let mut from = c.state.vv();
+        if let Some((vv, _, _)) = c.in_flight.back() {
+            from.merge(vv);
+        }
         match unsent(project, &from) {
             Ok(Some(b)) => {
                 let len = b.len();
@@ -889,9 +877,9 @@ fn unsent(project: &Project, from: &VersionVector) -> Result<Option<Vec<u8>>> {
     Ok(Some(project.doc.export(mode)?))
 }
 
-/// Import what is in the inbox; whatever fails stays there. Returns whether
-/// the project changed.
-fn apply_updates(project: &Project, inbox: &mut Inbox) -> bool {
+/// Import what is in the inbox and count it as `pushed`; whatever fails stays
+/// there. Returns whether the project changed.
+fn apply_updates(project: &Project, inbox: &mut Inbox, pushed: &mut VersionVector) -> bool {
     inbox.apply(|updates| {
         let before = project.doc.oplog_vv();
         let failed = project.import_many(updates).unwrap_or_else(|e| {
@@ -900,6 +888,11 @@ fn apply_updates(project: &Project, inbox: &mut Inbox) -> bool {
         });
         if !failed.is_empty() {
             tracing::warn!("holding {} cloud update(s) that could not be applied", failed.len());
+        }
+        for (i, update) in updates.iter().enumerate() {
+            if !failed.contains(&i) {
+                note_in_room(pushed, update);
+            }
         }
         let changed = project.doc.oplog_vv() != before;
         (failed, changed)
@@ -954,9 +947,13 @@ mod tests {
         let third = copy_of(&ours, &tmp.path().join("Third"));
         let root = ours.root(Space::Manuscript);
         let mut inbox = Inbox::new(0);
+        let mut pushed = VersionVector::new();
 
         inbox.receive(vec![(1, ours.export_snapshot().unwrap())]);
-        assert!(!apply_updates(&ours, &mut inbox), "all of it is here already");
+        assert!(
+            !apply_updates(&ours, &mut inbox, &mut pushed),
+            "all of it is here already"
+        );
         assert_eq!(inbox.cursor(), Some(1));
 
         theirs.create_node(root, NodeKind::Chapter, "Lost on the way").unwrap();
@@ -965,11 +962,41 @@ mod tests {
         third.create_node(root, NodeKind::Chapter, "Stands alone").unwrap();
         third.import_bytes(&theirs.export_snapshot().unwrap()).unwrap();
         inbox.receive(vec![(2, third.doc.export(ExportMode::updates(&lost)).unwrap())]);
-        assert!(apply_updates(&ours, &mut inbox), "a part landed");
+        assert!(apply_updates(&ours, &mut inbox, &mut pushed), "a part landed");
         assert_eq!(ours.children(root).len(), 1);
         assert_eq!(inbox.cursor(), None, "and has to be saved");
         inbox.saved();
         assert_eq!(inbox.cursor(), Some(1), "the rest is still missing");
+    }
+
+    #[test]
+    fn our_own_repairs_still_go_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut ours, mut theirs) = (
+            Project::create(&tmp.path().join("Ours"), "Novel").unwrap(),
+            Project::create(&tmp.path().join("Theirs"), "Novel").unwrap(),
+        );
+        let main = |p: &Project| p.root(Space::Manuscript);
+        if main(&ours) < main(&theirs) {
+            std::mem::swap(&mut ours, &mut theirs);
+        }
+        let scene = ours.create_node(main(&ours), NodeKind::Scene, "Ours").unwrap();
+        ours.save().unwrap();
+        let mut pushed = ours.doc.oplog_vv();
+        let room = copy_of(&ours, &tmp.path().join("Room"));
+
+        // Their folders win, so ours has to move its scene into them.
+        let mut inbox = Inbox::new(1);
+        inbox.receive(vec![(2, theirs.export_snapshot().unwrap())]);
+        assert!(apply_updates(&ours, &mut inbox, &mut pushed));
+        ours.save().unwrap();
+        assert_eq!(ours.children(main(&theirs)), [scene]);
+
+        let sent = unsent(&ours, &pushed).unwrap().expect("the room lacks the move");
+        room.doc.import(&theirs.export_snapshot().unwrap()).unwrap();
+        room.doc.import(&sent).unwrap();
+        assert_eq!(room.doc.oplog_vv(), ours.doc.oplog_vv());
+        assert_eq!(room.doc.get_deep_value(), ours.doc.get_deep_value());
     }
 
     #[test]
