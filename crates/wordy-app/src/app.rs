@@ -296,6 +296,13 @@ fn bindings() -> Vec<KeyBinding> {
 
 pub fn init(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| quit(Vec::new(), cx));
+    if cfg!(target_os = "macos") {
+        // For when no window is open; a project window handles these itself.
+        cx.on_action(|_: &NewItem, cx| in_a_project(cx, |_, _, _| {}));
+        cx.on_action(|_: &NewProject, cx| in_a_project(cx, Workspace::begin_new_project));
+        cx.on_action(|_: &OpenProjectFolder, cx| in_a_project(cx, Workspace::pick_project_folder));
+        cx.on_action(|_: &ShowSettings, cx| in_a_project(cx, |ws, window, cx| ws.show_settings(None, window, cx)));
+    }
     cx.bind_keys(bindings());
     crate::prefs::register_themes(cx);
     if let Err(e) = crate::prefs::write_theme_schema() {
@@ -309,12 +316,47 @@ pub fn init(cx: &mut App) {
 
 pub fn open_main_window(notice: Option<String>, cx: &mut App) {
     let arg = std::env::args_os().nth(1).map(PathBuf::from);
-    let startup = Startup::choose(arg, &Prefs::global(cx).recent_projects, &storage::projects_root());
-    let opened = startup.open().and_then(|p| open_first_window(p, notice, cx));
-    if let Err(e) = opened.or_else(|e| ProblemWindow::show(startup, e, cx)) {
+    if let Err(e) = open_startup_window(arg, notice, cx) {
         tracing::error!("open window: {e:#}");
         cx.quit();
     }
+}
+
+fn open_startup_window(arg: Option<PathBuf>, notice: Option<String>, cx: &mut App) -> Result<()> {
+    let startup = Startup::choose(arg, &Prefs::global(cx).recent_projects, &storage::projects_root());
+    let opened = startup.open().and_then(|p| open_first_window(p, notice, cx));
+    opened.or_else(|e| ProblemWindow::show(startup, e, cx))
+}
+
+/// Bring back the last project when every window is closed, which on a Mac
+/// leaves the app running.
+pub fn reopen(cx: &mut App) {
+    if !cx.windows().is_empty() {
+        return;
+    }
+    if let Err(e) = open_startup_window(None, None, cx) {
+        tracing::error!("reopen window: {e:#}");
+    }
+}
+
+/// Handle a command that no window took: bring a project forward, opening the
+/// last one if there is no window, and run `then` on it.
+fn in_a_project(cx: &mut App, then: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)) {
+    // The window that passed the command on is still being updated.
+    cx.defer(move |cx| {
+        reopen(cx);
+        let Some(ws) = updates::workspaces(cx).into_iter().next() else {
+            cx.activate(true);
+            return;
+        };
+        let shown = ws.read(cx).window_handle.update(cx, |_, window, cx| {
+            window.activate_window();
+            ws.update(cx, |ws, cx| then(ws, window, cx));
+        });
+        if let Err(e) = shown {
+            tracing::error!("bring a project forward: {e:#}");
+        }
+    });
 }
 
 /// Open the project the app starts with.

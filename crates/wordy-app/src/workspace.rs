@@ -294,7 +294,7 @@ pub struct Workspace {
     /// The right dock was open when Settings came to the front; it hides
     /// while the tab is in front and comes back when another tab is.
     right_parked: bool,
-    window_handle: AnyWindowHandle,
+    pub window_handle: AnyWindowHandle,
     typewriter: bool,
     quick_open: Option<QuickOpenState>,
     /// The name box in the title bar while a new project is being named.
@@ -908,7 +908,7 @@ impl Workspace {
     }
 
     /// Open (or focus) the Settings tab, on `section` when given.
-    fn show_settings(&mut self, section: Option<Section>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_settings(&mut self, section: Option<Section>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(settings) = self.settings.clone() {
             let pid = PanelId::from(settings.entity_id());
             self.dock.update(cx, |dock, cx| dock.select_panel(pid, window, cx));
@@ -941,7 +941,7 @@ impl Workspace {
             }
             SettingsEvent::SwitchProject(dir) => this.switch_project(dir.clone(), window, cx),
             SettingsEvent::NewProject => this.begin_new_project(window, cx),
-            SettingsEvent::OpenProjectFolder => this.open_project_folder(&OpenProjectFolder, window, cx),
+            SettingsEvent::OpenProjectFolder => this.pick_project_folder(window, cx),
         });
         self._subs.push(sub);
         let pid = PanelId::from(settings.entity_id());
@@ -2093,7 +2093,7 @@ impl Workspace {
     }
 
     /// Show the name box in the title bar; Enter creates the project.
-    fn begin_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn begin_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Name for the new project"));
         let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = ev {
@@ -2122,7 +2122,7 @@ impl Workspace {
     }
 
     /// Pick a folder: an existing project opens, an empty folder becomes one.
-    fn open_project_folder(&mut self, _: &OpenProjectFolder, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn pick_project_folder(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -2188,8 +2188,7 @@ impl Workspace {
                         t1.update(cx, |w, cx| w.begin_new_project(window, cx)).ok();
                     }))
                     .item(PopupMenuItem::new("Open a folder…").on_click(move |_, window, cx| {
-                        t2.update(cx, |w, cx| w.open_project_folder(&OpenProjectFolder, window, cx))
-                            .ok();
+                        t2.update(cx, |w, cx| w.pick_project_folder(window, cx)).ok();
                     }))
                     .separator()
                     .item(PopupMenuItem::new("Show in file manager").on_click(move |_, _, cx| {
@@ -2448,7 +2447,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::prev_document))
             .on_action(cx.listener(Self::focus_sidebar))
             .on_action(cx.listener(|this, _: &NewProject, window, cx| this.begin_new_project(window, cx)))
-            .on_action(cx.listener(Self::open_project_folder))
+            .on_action(cx.listener(|this, _: &OpenProjectFolder, window, cx| this.pick_project_folder(window, cx)))
             .on_action(
                 cx.listener(|this, _: &SpaceManuscript, window, cx| this.space_shortcut(Space::Manuscript, window, cx)),
             )

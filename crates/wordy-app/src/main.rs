@@ -30,7 +30,9 @@ fn main() {
         return;
     }
 
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    app.on_reopen(app::reopen);
+    app.run(|cx| {
         load_fonts(cx);
         prefs::load_user_fonts(cx);
         gpui_kit::init(cx);
