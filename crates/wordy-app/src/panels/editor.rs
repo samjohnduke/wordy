@@ -670,23 +670,21 @@ impl EditorPanel {
             let t = tag.clone();
             tags = tags.child(
                 h_flex()
-                    .id(ElementId::Name(format!("tag-{ix}").into()))
                     .items_center()
-                    .gap_0p5()
-                    .px_1p5()
+                    .pl_1p5()
                     .rounded_full()
                     .bg(theme.accent)
                     .text_color(theme.accent_foreground)
                     .child(format!("#{tag}"))
                     .child(
-                        div()
-                            .text_color(muted)
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(theme.foreground))
-                            .child("×"),
-                    )
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove_tag(&t, cx))),
+                        Button::new(ElementId::Name(format!("tag-rm-{ix}").into()))
+                            .ghost()
+                            .xsmall()
+                            .rounded_full()
+                            .icon(IconName::Close)
+                            .tooltip("Remove tag")
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_tag(&t, cx))),
+                    ),
             );
         }
         tags = tags.child(div().w(px(80.)).child(Input::new(&meta.tag).xsmall()));
