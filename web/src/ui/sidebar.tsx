@@ -10,6 +10,7 @@ import {
   SPACE_LABELS,
   STATUS_LABELS,
   STATUSES,
+  templateById,
   TEMPLATES,
 } from "../doc/schema";
 import { queryPattern } from "../editor/annotations";
@@ -60,9 +61,8 @@ export function createItem(workspace: Workspace, space: Space, kind: Kind, templ
     after = parent.id;
     parent = nodes.get(parent.parent)!;
   }
-  const title = template
-    ? `New ${TEMPLATES.find(({ id }) => id === template)!.label.toLowerCase()}`
-    : `New ${KIND_LABELS[kind].toLowerCase()}`;
+  const label = template ? templateById(template).label : KIND_LABELS[kind];
+  const title = template === "custom" ? "New item" : `New ${label.toLowerCase()}`;
   const id = project.createNode(parent.id, kind, title, after);
   if (template) project.edit(id, (node) => node.set("template", template));
   workspace.openNew(id);
@@ -413,8 +413,8 @@ function Search() {
         className="filter"
         autoFocus
         value={text}
-        placeholder="Search the whole project"
-        aria-label="Search the whole project"
+        placeholder="Search the project"
+        aria-label="Search the project"
         onChange={(event) => setText(event.target.value.normalize("NFC"))}
       />
       <div className="tree results">

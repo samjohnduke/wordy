@@ -66,6 +66,14 @@ pub fn human_size(n: usize) -> String {
     }
 }
 
+pub const SHOW_IN_FILE_MANAGER: &str = if cfg!(target_os = "macos") {
+    "Show in Finder"
+} else if cfg!(windows) {
+    "Show in File Explorer"
+} else {
+    "Show in file manager"
+};
+
 /// Why a project shared with a reader can't be changed.
 pub const VIEW_ONLY: &str = "View only: this project was shared with you to read";
 

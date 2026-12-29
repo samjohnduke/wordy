@@ -324,7 +324,10 @@ impl Client {
         let body = serde_json::json!({ "name": name, "platform": platform, "appVersion": app_version });
         let (status, text) = self.post_json("/api/devices", Some(token), &body)?;
         if status != 200 {
-            bail!("registering this device failed: {}", describe(status, &text));
+            bail!(
+                "could not add this computer to your account: {}",
+                describe(status, &text)
+            );
         }
         let b: Body = serde_json::from_str(&text).context("device response")?;
         Ok((b.user, b.device))
@@ -361,7 +364,7 @@ impl Client {
         match self.delete(&format!("/api/devices/{device_id}"), token)? {
             204 | 404 => Ok(()),
             401 => Err(Unauthorized.into()),
-            s => bail!("removing the device failed (HTTP {s})"),
+            s => bail!("could not remove the computer from your account (HTTP {s})"),
         }
     }
 
@@ -515,7 +518,7 @@ pub struct Unauthorized;
 
 impl std::fmt::Display for Unauthorized {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("this machine is no longer linked (sign-in was revoked)")
+        f.write_str("this computer is no longer linked to your account")
     }
 }
 

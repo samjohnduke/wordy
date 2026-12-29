@@ -57,7 +57,7 @@ impl SheetTab {
 
     fn label(self) -> &'static str {
         match self {
-            SheetTab::Fields => "Fields",
+            SheetTab::Fields => "About",
             SheetTab::Relations => "Relations",
             SheetTab::AppearsIn => "Appears in",
             SheetTab::Page => "Page",
@@ -181,7 +181,7 @@ impl EntitySheet {
         let aliases = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(aliases_now.clone())
-                .placeholder("Aliases, comma separated")
+                .placeholder("Other names, separated by commas")
         });
         let sub = cx.subscribe_in(&aliases, window, |this, input, ev: &InputEvent, _window, cx| {
             if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
@@ -585,7 +585,7 @@ impl EntitySheet {
             .label(self.template().label)
             .disabled(self.project.read_only())
             .dropdown_caret(true)
-            .tooltip("Entity type")
+            .tooltip("Type")
             .dropdown_menu(move |mut menu, _, _| {
                 for t in templates::ALL.iter() {
                     let id = t.id;
@@ -841,17 +841,17 @@ impl EntitySheet {
                             .ghost()
                             .xsmall()
                             .label(format!(
-                                "Show {in_manuscript} scene{} in Manuscript",
-                                if in_manuscript == 1 { "" } else { "s" }
+                                "Show {} in Manuscript",
+                                describe::count(in_manuscript, "scene")
                             ))
-                            .tooltip("Filter the Manuscript sidebar to scenes mentioning this entity")
+                            .tooltip("List only the scenes that mention this name")
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(SheetEvent::FilterMentions(me)))),
                     )
                 }),
         );
         if backlinks.is_empty() {
             section = section.child(div().text_sm().text_color(cx.theme().muted_foreground).child(format!(
-                "Not mentioned anywhere yet. Type this entity's name in a scene, or link it with {}.",
+                "Not mentioned anywhere yet. Type this name in a scene, or link it with {}.",
                 shortcut(&wordy_editor::InsertLink, cx)
             )));
         }
@@ -1005,7 +1005,7 @@ impl Render for EntitySheet {
                             .ghost()
                             .xsmall()
                             .label("Open")
-                            .tooltip("Open in an editor tab")
+                            .tooltip("Open in a tab")
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(SheetEvent::Open(id)))),
                     )
                     .child(
@@ -1032,7 +1032,7 @@ impl Render for EntitySheet {
                 .child(
                     v_flex()
                         .gap_0p5()
-                        .child(Self::label("Aliases", cx))
+                        .child(Self::label("Also called", cx))
                         .child(Input::new(&self.aliases).small().readonly(self.project.read_only())),
                 )
                 .children(self.render_fields(cx))

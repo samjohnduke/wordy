@@ -17,7 +17,7 @@ use wordy_doc::{Goals, NodeKind, Space, Status, TreeID};
 
 use super::section;
 use crate::app::{CloseTab, SharedProject};
-use crate::describe::grouped;
+use crate::describe::{count, grouped};
 
 pub enum HomeEvent {
     /// Open a node in an editor tab.
@@ -294,7 +294,7 @@ impl HomePanel {
                     .when(muted_title, |d| d.italic().text_color(muted))
                     .child(title),
             )
-            .child(div().w(px(70.)).text_color(muted).child(format!("{scenes} sc")))
+            .child(div().w(px(80.)).text_color(muted).child(count(scenes, "scene")))
             .child(div().w(px(80.)).text_right().child(grouped(words as i64)))
             .child(h_flex().w(px(130.)).justify_end().children(goal))
             .on_click(on_click)
@@ -322,10 +322,7 @@ impl HomePanel {
             h_flex()
                 .gap_6()
                 .child(big(format!("{words_today:+}"), "words today"))
-                .child(big(
-                    format!("{streak}"),
-                    if streak == 1 { "day streak" } else { "days streak" },
-                ))
+                .child(big(format!("{streak}"), "day streak"))
                 .child(big(grouped(manuscript), "manuscript words")),
         );
         if let Some(d) = goals.daily {
@@ -361,9 +358,9 @@ impl HomePanel {
                 let line = match goals.required_pace(manuscript, today) {
                     Some(pace) if days >= 0 => {
                         format!(
-                            "Deadline {} · {} days left · {} words/day needed",
+                            "Deadline {} · {} left · {} words a day needed",
                             date_str(dl),
-                            days + 1,
+                            count(days as usize + 1, "day"),
                             grouped(pace)
                         )
                     }
@@ -519,18 +516,23 @@ impl HomePanel {
             .value_axis(true)
             .grid(true)
             .tooltip_title(|d: &Day| format!("Day {}", d.label).into())
-            .tooltip_value(|_, v| format!("{v:.0} words").into());
+            .tooltip_value(|_, v| count(v as usize, "word").into());
 
         let summary = h_flex()
             .gap_6()
             .text_sm()
-            .child(div().child(format!("{total} words in the last 30 days")))
+            .child(div().child(format!("{} in the last 30 days", count(total as usize, "word"))))
+            .child(div().text_color(muted).child(format!(
+                "Wrote on {} · average {} · best {}",
+                count(active, "day"),
+                grouped(avg),
+                grouped(best)
+            )))
             .child(
                 div()
                     .text_color(muted)
-                    .child(format!("{active} active days · avg {avg} · best {best}")),
-            )
-            .child(div().text_color(muted).child(format!("{} h written", seconds / 3600)));
+                    .child(format!("{} written", count(seconds as usize / 3600, "hour"))),
+            );
 
         section("Words per day (last 30 days)", cx)
             .child(summary)

@@ -2,7 +2,7 @@
 
 A private, personal fiction-writing app: manuscript, world and notes in one
 window, rich text on a Loro CRDT document, and optional sync between your
-machines through a Wordy account. Native (Rust, gpui) on macOS, Linux and Windows.
+computers through a Wordy account. Native (Rust, gpui) on macOS, Linux and Windows.
 `PLAN.md` is the design and the build log.
 
 ## Build
@@ -95,7 +95,7 @@ from it with `rsvg-convert` and checked in so neither script needs it.
 ## Website and accounts
 
 `site/` is the public site (landing page, downloads, changelog), the account server
-(sign-in, passkeys, linked machines) and the sync server (one Durable Object per project,
+(sign-in, passkeys, linked computers) and the sync server (one Durable Object per project,
 updates and attachments in R2): Astro on Cloudflare Workers, deployed with Wrangler. The
 download page reads the latest GitHub Release at build time, so it needs no changes per
 release. Accounts live in D1 (better-auth), sign-in is passkeys only after the first email
@@ -133,23 +133,23 @@ on one computer: passkeys in the browser, the app pointed at `http://localhost:8
 second app instance (`WORDY_CONFIG_DIR`, `WORDY_PROJECTS_DIR`) and sharing between two
 accounts; `pnpm mail` prints the emails wrangler wrote.
 
-In the app, Settings → Account → "Link this machine" opens the browser at `/device` with a
+In the app, Settings → Account → "Link this computer" opens the browser at `/device` with a
 code; approving it there with a passkey gives the app a bearer token, stored in
 `sync.json` (owner-readable only). "Sync this project" then keeps the open project in its
-room on the server: every save sends the new edits, edits from other machines land after
+room on the server: every save sends the new edits, edits from other computers land after
 a short pause in typing without moving the caret, custom words and attachments follow,
 and the project keeps working offline (changes go up on reconnect). `cloud.json` in the
 project folder holds the switch and the sync position. "On the server" in the same card
 lists every project the account can reach, own or shared; "Get a copy" downloads one this
-machine has no folder for and opens it in a new window, syncing from the start. The Rust client is
+computer has no folder for and opens it in a new window, syncing from the start. The Rust client is
 `wordy-sync::cloud`; its tests run against a local `wrangler dev --port 8787` and skip
 when there is none.
 
 Sharing happens on the website: under Account, each synced project lists its members, and
 the owner can invite an address as an editor or a reader. The emailed link signs the
 invitee in, or creates their account (with a passkey) if they are new, and adds the
-project to their account; a linked machine then opens it like any of its own. Readers
-see every change live but their own edits stay on their machine; the owner can change a
+project to their account; a linked computer then opens it like any of its own. Readers
+see every change live but their own edits stay on their computer; the owner can change a
 role or remove someone at any time, and open connections follow suit immediately.
 
 ## Web app

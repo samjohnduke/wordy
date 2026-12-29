@@ -343,7 +343,7 @@ impl SyncManager {
         }
         let root = storage::projects_root();
         if let Err(e) = std::fs::create_dir_all(&root) {
-            self.cloud_status = CloudStatus::Failed(format!("creating {}: {e}", root.display()));
+            self.cloud_status = CloudStatus::Failed(format!("Could not create {}: {e}", root.display()));
             cx.notify();
             return;
         }
@@ -379,7 +379,7 @@ impl SyncManager {
         if self.cloud_busy() {
             return;
         }
-        self.cloud_status = CloudStatus::Busy("Removing the device…".into());
+        self.cloud_status = CloudStatus::Busy("Removing the computer…".into());
         cx.notify();
         let client = self.cloud_client();
         let id = device_id.to_string();
@@ -396,7 +396,7 @@ impl SyncManager {
         self.cloud_projects.clear();
         self.save_config();
         self.cloud_status =
-            CloudStatus::Failed("This machine was unlinked on the website. Link it again to sign in.".into());
+            CloudStatus::Failed("This computer was unlinked on the website. Link it again to sign in.".into());
     }
 
     fn handle_cloud_msg(&mut self, msg: CloudMsg, cx: &mut Context<Self>) {
@@ -486,7 +486,7 @@ impl SyncManager {
                 self.cloud_status = match result {
                     Ok(()) => CloudStatus::Idle,
                     Err(e) => CloudStatus::Failed(format!(
-                        "Unlinked here, but the server could not be told ({e:#}). Remove this machine on the website too."
+                        "Unlinked here, but the server could not be told ({e:#}). Remove this computer on the website too."
                     )),
                 };
             }
@@ -529,11 +529,10 @@ impl SyncManager {
     pub fn cloud_sync_short(&self) -> Option<&'static str> {
         Some(match self.cloud_sync_status() {
             CloudSyncStatus::Off => return None,
-            CloudSyncStatus::Connecting => "cloud connecting",
-            CloudSyncStatus::Live { pending: true, .. } => "cloud syncing",
-            CloudSyncStatus::Live { read_only: true, .. } => "cloud read-only",
-            CloudSyncStatus::Live { .. } => "cloud live",
-            CloudSyncStatus::Offline(_) => "cloud offline",
+            CloudSyncStatus::Connecting => "connecting",
+            CloudSyncStatus::Live { pending: true, .. } => "syncing",
+            CloudSyncStatus::Live { .. } => "synced",
+            CloudSyncStatus::Offline(_) => "offline",
             CloudSyncStatus::Failed(_) => return None,
         })
     }

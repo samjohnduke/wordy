@@ -22,6 +22,7 @@ use gpui_kit::*;
 use wordy_doc::{NodeKind, Project, Space, TreeID};
 
 use crate::app::SharedProject;
+use crate::describe;
 use crate::side_panels::Side;
 use crate::workspace::match_rank;
 
@@ -84,18 +85,8 @@ pub fn first_scene(project: &Project) -> Result<Option<TreeID>> {
 struct Hit {
     id: TreeID,
     title: String,
-    kind: NodeKind,
     space: Space,
     has_body: bool,
-}
-
-impl Hit {
-    fn detail(&self) -> String {
-        match self.kind {
-            NodeKind::Entity => self.space.label().to_string(),
-            kind => format!("{} · {}", self.space.label(), kind.as_str()),
-        }
-    }
 }
 
 pub struct EmptyCenter {
@@ -111,7 +102,7 @@ pub struct EmptyCenter {
 
 impl EmptyCenter {
     pub fn new(project: SharedProject, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Jump to a scene, note or World page…"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Jump to a scene, character or note…"));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
                 this.selected = 0;
@@ -173,16 +164,14 @@ impl EmptyCenter {
             let Some(rank) = match_rank(&title, &query, &terms) else {
                 continue;
             };
-            let kind = n.kind();
             ranked.push((
                 rank,
                 order,
                 Hit {
                     id,
                     title,
-                    kind,
                     space: n.space(),
-                    has_body: kind.has_body(),
+                    has_body: n.kind().has_body(),
                 },
             ));
         }
@@ -233,7 +222,7 @@ impl Render for EmptyCenter {
             .into_iter()
             .enumerate()
             .map(|(ix, hit)| {
-                let detail = hit.detail();
+                let detail = describe::place_and_type(&self.project.project, hit.id);
                 h_flex()
                     .id(ElementId::Name(format!("empty-hit-{ix}").into()))
                     .w_full()

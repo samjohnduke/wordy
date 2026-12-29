@@ -103,7 +103,7 @@ function Sheet({ id, readOnly = false }: { id: NodeId; readOnly?: boolean }) {
         </select>
       </label>
       <div className="field">
-        <span>Also known as</span>
+        <span>Also called</span>
         <Chips
           values={node.aliases}
           label="name"

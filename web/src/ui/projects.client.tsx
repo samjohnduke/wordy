@@ -91,7 +91,7 @@ function Book({ project }: { project: Listed }) {
     >
       <span className="cover cloth" data-cloth={clothFor(id)}>
         <strong>{name || "Untitled"}</strong>
-        {!owner && <span>{role === "reader" ? "Shared, read only" : "Shared with you"}</span>}
+        {!owner && <span>{role === "reader" ? "Shared, view only" : "Shared with you"}</span>}
       </span>
       {words !== undefined && <span className="count">{plural(words, "word")}</span>}
       <small>{updatedAt ? `Edited ${ago(updatedAt)}` : "Only in this browser so far"}</small>

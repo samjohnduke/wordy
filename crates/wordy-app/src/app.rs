@@ -373,7 +373,7 @@ pub fn open_first_window(opened: Opened, notice: Option<String>, cx: &mut App) -
     // gets backed up and compacted so it never needs manual attention.
     let compacted = match opened.project.prune_if_old() {
         Ok(Some(r)) => Some(format!(
-            "compacted edit history older than {} days: project.loro {} → {}; the full file was backed up to snapshots/",
+            "Tidied away edit history older than {} days, so the project went from {} to {}. A full copy is kept with its backups",
             r.age_days,
             human_size(r.before.file_bytes),
             human_size(r.after.file_bytes)

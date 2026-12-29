@@ -28,8 +28,7 @@ use crate::app::{
     SpaceNotes, SpaceWorld, ToggleFocusMode, ToggleReference, ToggleSpellcheck, ToggleTheme, ToggleTypewriter, Zoom,
     QUICK_OPEN_CONTEXT,
 };
-use crate::describe;
-use crate::describe::grouped;
+use crate::describe::{self, count};
 use crate::keys::{shortcut, with_shortcut};
 use crate::layout::{Layout, ScenePosition};
 use crate::lock;
@@ -40,6 +39,7 @@ use crate::panels::reference::{ReferenceEvent, ReferencePanel};
 use crate::panels::settings::{Section, SettingsEvent, SettingsPanel};
 use crate::panels::sheet::SheetEvent;
 use crate::panels::sidebar::{SidebarEvent, SidebarPanel};
+use crate::panels::SHOW_IN_FILE_MANAGER;
 use crate::prefs::Prefs;
 use crate::projects::{self, KnownProject, Opened};
 use crate::side_panels::{Open, Side, SidePanels, Widths};
@@ -154,17 +154,17 @@ fn palette_actions(has_editor: bool) -> Vec<(&'static str, &'static str, Box<dyn
         ("Go", "Next document", Box::new(NextDocument)),
         ("Go", "Previous document", Box::new(PrevDocument)),
         ("Go", "Focus the sidebar", Box::new(FocusSidebar)),
-        ("View", "Toggle reference pane", Box::new(ToggleReference)),
-        ("View", "Toggle focus mode", Box::new(ToggleFocusMode)),
-        ("View", "Toggle typewriter scrolling", Box::new(ToggleTypewriter)),
-        ("View", "Toggle light / dark theme", Box::new(ToggleTheme)),
+        ("View", "Show or hide the reference pane", Box::new(ToggleReference)),
+        ("View", "Focus mode", Box::new(ToggleFocusMode)),
+        ("View", "Typewriter scrolling", Box::new(ToggleTypewriter)),
+        ("View", "Switch light or dark", Box::new(ToggleTheme)),
         ("Project", "Search the project", Box::new(SearchProject)),
-        ("Project", "New scene / entity / note", Box::new(NewItem)),
+        ("Project", "New scene or page", Box::new(NewItem)),
         ("Project", "Save now", Box::new(Save)),
-        ("Project", "Export book", Box::new(ExportBook)),
-        ("Project", "Toggle spellcheck", Box::new(ToggleSpellcheck)),
+        ("Project", "Export book…", Box::new(ExportBook)),
+        ("Project", "Check spelling while typing", Box::new(ToggleSpellcheck)),
         ("Project", "New project…", Box::new(NewProject)),
-        ("Project", "Open a project folder…", Box::new(OpenProjectFolder)),
+        ("Project", "Open project…", Box::new(OpenProjectFolder)),
     ];
     if has_editor {
         use wordy_editor::*;
@@ -190,10 +190,10 @@ fn palette_actions(has_editor: bool) -> Vec<(&'static str, &'static str, Box<dyn
             ("Format", "Quote", Box::new(SetQuote)),
             ("Format", "Scene break", Box::new(InsertSceneBreak)),
             ("Notes", "Add comment", Box::new(AddComment)),
-            ("Notes", "Edit comment at caret", Box::new(EditCommentAtCaret)),
+            ("Notes", "Edit comment at the cursor", Box::new(EditCommentAtCaret)),
             (
                 "Notes",
-                "Show / hide resolved comments",
+                "Show or hide resolved comments",
                 Box::new(ToggleResolvedComments),
             ),
             (
@@ -2275,11 +2275,11 @@ impl Workspace {
                     .item(PopupMenuItem::new("New project…").on_click(move |_, window, cx| {
                         t1.update(cx, |w, cx| w.begin_new_project(window, cx)).ok();
                     }))
-                    .item(PopupMenuItem::new("Open a folder…").on_click(move |_, window, cx| {
+                    .item(PopupMenuItem::new("Open project…").on_click(move |_, window, cx| {
                         t2.update(cx, |w, cx| w.pick_project_folder(window, cx)).ok();
                     }))
                     .separator()
-                    .item(PopupMenuItem::new("Show in file manager").on_click(move |_, _, cx| {
+                    .item(PopupMenuItem::new(SHOW_IN_FILE_MANAGER).on_click(move |_, _, cx| {
                         if let Some(dir) = &dir {
                             cx.reveal_path(dir);
                         }
@@ -2376,7 +2376,7 @@ impl Workspace {
                 Button::new("rail-home")
                     .ghost()
                     .icon(IconName::LayoutDashboard)
-                    .tooltip(with_shortcut("Home: today, goals, reports", &ShowHome, cx))
+                    .tooltip(with_shortcut("Home: today, goals and progress", &ShowHome, cx))
                     .toggled(home_active)
                     .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx))),
                 cx,
@@ -2402,7 +2402,7 @@ impl Workspace {
                     .ghost()
                     .icon(IconName::Settings)
                     .tooltip(with_shortcut(
-                        "Settings: account, export, appearance",
+                        "Settings: account, export and appearance",
                         &ShowSettings,
                         cx,
                     ))
@@ -2444,7 +2444,7 @@ impl Workspace {
 }
 
 pub fn words_label(n: usize) -> String {
-    format!("{} {}", grouped(n as i64), if n == 1 { "word" } else { "words" })
+    count(n, "word")
 }
 
 fn words_today_label(n: i64) -> String {

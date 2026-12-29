@@ -345,7 +345,7 @@ fn ask_version(app: &Path) -> Result<Version> {
         .stderr(Stdio::null());
     let mut child = start(&mut command)?;
     let status = wait(&mut child, VERSION_TIMEOUT)?;
-    ensure!(status.success(), "it does not run on this machine ({status})");
+    ensure!(status.success(), "it does not run on this computer ({status})");
     let mut said = String::new();
     child
         .stdout

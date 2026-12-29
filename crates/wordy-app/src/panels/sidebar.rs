@@ -199,7 +199,7 @@ pub struct SidebarPanel {
 
 impl SidebarPanel {
     pub fn new(project: SharedProject, space: Space, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search project… (#tag)"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search the project, or #tag"));
         let sub = cx.subscribe_in(&search, window, |this, input, ev: &InputEvent, _window, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.query = input.read(cx).value().trim().to_string();
@@ -374,7 +374,12 @@ impl SidebarPanel {
                             .gap_1()
                             .items_center()
                             .child(div().text_sm().font_semibold().child(hit.title))
-                            .child(div().text_xs().text_color(muted).child(hit.space)),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(describe::place_and_type(&self.project.project, id)),
+                            ),
                     )
                     .child(div().text_xs().text_color(muted).child(snippet))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_result(id, cx)))
@@ -1074,26 +1079,22 @@ impl SidebarPanel {
         }
 
         let mut menu = menu
-            .item(
-                PopupMenuItem::new(format!("New {}", leaf.default_title().trim_start_matches("New "))).on_click({
-                    let this = this.clone();
-                    move |_, window, cx| {
-                        this.update(cx, |s, cx| s.create(id, leaf, window, cx))
-                            .ok()
-                            .unwrap_or(())
-                    }
-                }),
-            )
-            .item(
-                PopupMenuItem::new(format!("New {}", container.default_title().trim_start_matches("New "))).on_click({
-                    let this = this.clone();
-                    move |_, window, cx| {
-                        this.update(cx, |s, cx| s.create(id, container, window, cx))
-                            .ok()
-                            .unwrap_or(())
-                    }
-                }),
-            )
+            .item(PopupMenuItem::new(leaf.default_title()).on_click({
+                let this = this.clone();
+                move |_, window, cx| {
+                    this.update(cx, |s, cx| s.create(id, leaf, window, cx))
+                        .ok()
+                        .unwrap_or(())
+                }
+            }))
+            .item(PopupMenuItem::new(container.default_title()).on_click({
+                let this = this.clone();
+                move |_, window, cx| {
+                    this.update(cx, |s, cx| s.create(id, container, window, cx))
+                        .ok()
+                        .unwrap_or(())
+                }
+            }))
             .separator()
             .item(PopupMenuItem::new("Rename").on_click({
                 let this = this.clone();
@@ -1107,11 +1108,11 @@ impl SidebarPanel {
                 let this = this.clone();
                 move |_, _, cx| this.update(cx, |s, cx| s.duplicate(id, cx)).ok().unwrap_or(())
             }))
-            .item(PopupMenuItem::new("Move Up").on_click({
+            .item(PopupMenuItem::new("Move up").on_click({
                 let this = this.clone();
                 move |_, _, cx| this.update(cx, |s, cx| s.move_by(id, -1, cx)).ok().unwrap_or(())
             }))
-            .item(PopupMenuItem::new("Move Down").on_click({
+            .item(PopupMenuItem::new("Move down").on_click({
                 let this = this.clone();
                 move |_, _, cx| this.update(cx, |s, cx| s.move_by(id, 1, cx)).ok().unwrap_or(())
             }));
@@ -1132,13 +1133,13 @@ impl SidebarPanel {
                     menu
                 }
             });
-            menu = menu.item(PopupMenuItem::new("Include in compile").checked(include).on_click({
+            menu = menu.item(PopupMenuItem::new("Include in the book").checked(include).on_click({
                 let this = this.clone();
                 move |_, _, cx| this.update(cx, |s, cx| s.toggle_compile(id, cx)).ok().unwrap_or(())
             }));
         }
 
-        menu.separator().item(PopupMenuItem::new("Move to Trash").on_click({
+        menu.separator().item(PopupMenuItem::new("Move to trash").on_click({
             let this = this.clone();
             move |_, _, cx| this.update(cx, |s, cx| s.trash(id, cx)).ok().unwrap_or(())
         }))
@@ -1393,7 +1394,7 @@ impl Render for SidebarPanel {
                                 .ghost()
                                 .xsmall()
                                 .label("+")
-                                .tooltip(format!("New {}", leaf.default_title().trim_start_matches("New ")))
+                                .tooltip(leaf.default_title())
                                 .on_click(cx.listener(|this, _, window, cx| this.new_leaf(window, cx)))
                                 .into_any_element()
                         })
@@ -1402,7 +1403,7 @@ impl Render for SidebarPanel {
                                 .ghost()
                                 .xsmall()
                                 .label("▣")
-                                .tooltip(format!("New {}", container.default_title().trim_start_matches("New ")))
+                                .tooltip(container.default_title())
                                 .on_click(cx.listener(|this, _, window, cx| this.new_container(window, cx))),
                         ),
                 )
@@ -1496,13 +1497,13 @@ impl Render for SidebarPanel {
                     .track_scroll(&self.scroll)
                     .when(searching && !filtering, |d| d.children(self.render_search_results(cx)))
                     .when(!searching && items.is_empty(), |d| {
-                        if filtering {
+                        if let Some((_, name)) = &self.mention_filter {
                             return d.child(
                                 div()
                                     .p_3()
                                     .text_sm()
                                     .text_color(muted)
-                                    .child("No scene mentions this entity yet."),
+                                    .child(format!("No scene mentions {name} yet.")),
                             );
                         }
                         // The welcome page already offers the first chapter.

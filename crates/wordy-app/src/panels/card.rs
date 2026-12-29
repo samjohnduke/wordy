@@ -79,7 +79,13 @@ fn facts(project: &Project, id: TreeID) -> Option<Facts> {
         .map(|t| templates::by_id(&t))
         .unwrap_or(templates::DEFAULT);
     let field = |key: &str| one_line(&node.field(key));
-    let mut line: Vec<String> = placing_fields(template).iter().map(|k| field(k)).collect();
+    let mut line: Vec<String> = placing_fields(template)
+        .iter()
+        .map(|k| match (*k, field(k)) {
+            ("age", age) if age.starts_with(|c: char| c.is_ascii_digit()) => format!("age {age}"),
+            (_, value) => value,
+        })
+        .collect();
     if line.first().is_none_or(|l| l.is_empty()) {
         line.splice(..line.len().min(1), [template.label.to_string()]);
     }
@@ -422,7 +428,7 @@ mod tests {
                 .unwrap();
         }
         let f = facts(&p, mara).unwrap();
-        assert_eq!(f.line, "Smuggler · 34");
+        assert_eq!(f.line, "Smuggler · age 34");
         assert_eq!(f.said, "MAH-ra");
         assert_eq!(f.also, "the Heron");
         assert_eq!(f.about, "Tall, with a burnt hand.");
@@ -438,7 +444,7 @@ mod tests {
         assert_eq!((f.line.as_str(), f.blank), ("Character", true));
 
         let f = facts(&p, add(&p, "Ines", "character", &[("age", "9")])).unwrap();
-        assert_eq!((f.line.as_str(), f.blank), ("Character · 9", false));
+        assert_eq!((f.line.as_str(), f.blank), ("Character · age 9", false));
     }
 
     #[test]

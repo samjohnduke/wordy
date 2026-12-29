@@ -17,8 +17,9 @@ use wordy_doc::momentum::today;
 use wordy_doc::storage;
 use wordy_export::{CompileOptions, Format};
 
-use super::{human_size, section, setting_bool, setting_str};
+use super::{human_size, section, setting_bool, setting_str, SHOW_IN_FILE_MANAGER};
 use crate::app::{self, CloseTab, SharedProject};
+use crate::describe::count;
 use crate::keys;
 use crate::prefs::{self, Appearance, ParagraphStyle, Prefs, TextPrefs, ThemeFamily, UserThemes};
 use crate::projects;
@@ -131,11 +132,11 @@ impl Section {
     /// One line under the page title.
     fn blurb(self) -> &'static str {
         match self {
-            Section::Account => "Your Wordy account, the machines linked to it, and syncing this project.",
-            Section::Export => "Compile the manuscript to a file, or zip the whole project.",
-            Section::Appearance => "How the app looks on this machine.",
-            Section::Text => "The type on the page you write on. Per machine, like Appearance.",
-            Section::Project => "This project's name, and the other projects on this machine.",
+            Section::Account => "Your Wordy account, the computers linked to it, and syncing this project.",
+            Section::Export => "Save your book as Word, ePub or PDF, or back up the whole project.",
+            Section::Appearance => "How the app looks on this computer.",
+            Section::Text => "The type on the page you write on. Kept on this computer, like Appearance.",
+            Section::Project => "This project's name, and the other projects on this computer.",
             Section::Shortcuts => "Every keyboard shortcut.",
             Section::Updates => "New versions of Wordy.",
             Section::Advanced => "Your own themes and fonts, and the server Wordy syncs with.",
@@ -257,7 +258,7 @@ impl SettingsPanel {
         let sync_name = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(device_name)
-                .placeholder("This machine's name")
+                .placeholder("This computer's name")
         });
         subs.push(
             cx.subscribe_in(&sync_name, window, |this, input, ev: &InputEvent, _, cx| {
@@ -376,7 +377,8 @@ impl SettingsPanel {
         let compiled = wordy_export::compile(&self.project.project, &opts);
         if compiled.chapters.is_empty() {
             self.set_status(
-                "Nothing to export: the manuscript has no included scenes with text.".into(),
+                "Nothing to export yet. Write something in a scene, and check that “Include in the book” is on for it."
+                    .into(),
                 None,
                 false,
                 cx,
@@ -423,7 +425,7 @@ impl SettingsPanel {
                     true,
                     cx,
                 ),
-                Err(e) => t.set_status(format!("Export failed: {e:#}"), None, false, cx),
+                Err(e) => t.set_status(format!("Could not export the book: {e:#}"), None, false, cx),
             })
             .ok();
         }));
@@ -435,7 +437,12 @@ impl SettingsPanel {
             return;
         }
         let Some(dir) = self.project.dir().cloned() else {
-            self.set_status("This project is not saved to disk yet.".into(), None, false, cx);
+            self.set_status(
+                "This project has not been saved yet, so there is nothing to back up.".into(),
+                None,
+                false,
+                cx,
+            );
             return;
         };
         // Flush pending edits so the archive is current, project.json included.
@@ -477,12 +484,12 @@ impl SettingsPanel {
                 .await;
             this.update(cx, |t, cx| match result {
                 Ok(n) => t.set_status(
-                    format!("Backed up {n} files to {}", path.display()),
+                    format!("Backed up {} to {}", count(n, "file"), path.display()),
                     Some(path),
                     true,
                     cx,
                 ),
-                Err(e) => t.set_status(format!("Backup failed: {e:#}"), None, false, cx),
+                Err(e) => t.set_status(format!("Could not back up the project: {e:#}"), None, false, cx),
             })
             .ok();
         }));
@@ -509,7 +516,7 @@ impl SettingsPanel {
                 Checkbox::new("export-scene-titles")
                     .checked(scene_titles)
                     .disabled(self.project.read_only())
-                    .label("Show scene titles (otherwise scenes are separated by #)")
+                    .label("Show scene titles (otherwise a mark separates the scenes)")
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         if let Err(e) = this
                             .project
@@ -523,10 +530,10 @@ impl SettingsPanel {
                     })),
             )
             .child(div().text_xs().text_color(muted).child(format!(
-                "{} chapters · {} scenes · {} words. Scenes and folders with “include in compile” off are skipped.",
-                compiled.chapters.len(),
-                compiled.scene_count(),
-                compiled.word_count()
+                "{} · {} · {}. Scenes and folders with “Include in the book” off are left out.",
+                count(compiled.chapters.len(), "chapter"),
+                count(compiled.scene_count(), "scene"),
+                count(compiled.word_count(), "word")
             )));
 
         let mut formats = h_flex().gap_2().flex_wrap();
@@ -540,21 +547,22 @@ impl SettingsPanel {
                     .on_click(cx.listener(move |this, _, _, cx| this.export(f, cx))),
             );
         }
-        let mut export_box = section("Export manuscript", cx)
-            .child(div().text_sm().text_color(muted).child(
-                "Standard manuscript format for Word, a reflowable EPUB for e-readers, a typeset A5 PDF, or plain Markdown.",
-            ))
-            .child(formats);
+        let mut export_box =
+            section("Export book", cx)
+                .child(div().text_sm().text_color(muted).child(
+                    "Word in standard manuscript format, ePub for e-readers, PDF typeset at A5, or plain Markdown.",
+                ))
+                .child(formats);
 
         let backup_box = section("Backup", cx)
             .child(div().text_sm().text_color(muted).child(
-                "A zip of the whole project folder (document, assets, dictionary, saved snapshots). Unzip it anywhere and open it as a project.",
+                "One .zip file with the whole project: your writing, attached files, dictionary and automatic backups. To use it, unzip it and open the folder as a project.",
             ))
             .child(
                 h_flex().child(
                     Button::new("export-zip")
                         .small()
-                        .label("Project backup (.zip)")
+                        .label("Back up project…")
                         .disabled(self.exporting)
                         .on_click(cx.listener(|this, _, _, cx| this.backup(cx))),
                 ),
@@ -578,7 +586,7 @@ impl SettingsPanel {
                         Button::new("export-reveal")
                             .ghost()
                             .xsmall()
-                            .label("Show in folder")
+                            .label(SHOW_IN_FILE_MANAGER)
                             .on_click(move |_, _, cx| cx.reveal_path(&path)),
                     )
                     .child(
@@ -623,13 +631,13 @@ impl SettingsPanel {
         match account {
             None => {
                 card = card.child(div().text_xs().text_color(muted).child(
-                    "Link this machine to your Wordy account to back projects up and sync them between machines. Sign-in happens in your browser with a passkey; nothing is typed here.",
+                    "Link this computer to your Wordy account to back projects up and sync them between computers. Sign-in happens in your browser with a passkey; nothing is typed here.",
                 ));
                 card = card.child(
                     h_flex()
                         .items_center()
                         .gap_3()
-                        .child(div().w(px(90.)).text_xs().text_color(muted).child("This machine"))
+                        .child(div().w(px(90.)).text_xs().text_color(muted).child("This computer"))
                         .child(
                             div()
                                 .w(px(360.))
@@ -685,7 +693,7 @@ impl SettingsPanel {
                                     .label(if matches!(status, CloudStatus::Starting) {
                                         "Asking for a code…"
                                     } else {
-                                        "Link this machine"
+                                        "Link this computer"
                                     })
                                     .disabled(busy)
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -698,7 +706,7 @@ impl SettingsPanel {
             }
             Some(acct) => {
                 card = card.child(div().text_sm().child(format!(
-                    "Signed in as {} on {server}. This machine is “{}”.",
+                    "Signed in as {} on {server}. This computer is “{}”.",
                     acct.email, acct.device_name
                 )));
                 let mut rows = v_flex().gap_1();
@@ -717,7 +725,7 @@ impl SettingsPanel {
                                 .child(format!("last seen {seen}")),
                         );
                     if d.current {
-                        row = row.child(div().text_xs().text_color(muted).child("this machine"));
+                        row = row.child(div().text_xs().text_color(muted).child("this computer"));
                     } else {
                         let (id, name) = (d.id.clone(), d.name.clone());
                         row = row.child(
@@ -730,7 +738,7 @@ impl SettingsPanel {
                                     super::confirm(
                                         &format!("Remove “{name}” from your account?"),
                                         "It stops syncing until you link it again. The projects on it stay there.",
-                                        "Remove machine",
+                                        "Remove computer",
                                         window,
                                         cx,
                                         move |this, cx| {
@@ -750,12 +758,12 @@ impl SettingsPanel {
                     h_flex().gap_2().child(
                         Button::new("cloud-unlink")
                             .small()
-                            .label("Unlink this machine…")
+                            .label("Unlink this computer…")
                             .disabled(busy)
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 super::confirm(
                                     &unlink_message,
-                                    "This machine stops syncing until you link it again. Your projects stay on it.",
+                                    "This computer stops syncing until you link it again. Your projects stay on it.",
                                     "Unlink",
                                     window,
                                     cx,
@@ -767,9 +775,9 @@ impl SettingsPanel {
                     ),
                 );
                 if !remote.is_empty() {
-                    card = card.child(div().mt_2().text_sm().font_semibold().child("On the server"));
+                    card = card.child(div().mt_2().text_sm().font_semibold().child("In your account"));
                     card = card.child(div().text_xs().text_color(muted).child(
-                        "Every project this account can reach. A copy lands in your projects folder with cloud sync on, and opens in a new window.",
+                        "Every project this account can reach. “Get a copy” puts one in your projects folder, keeps it synced, and opens it in a new window.",
                     ));
                     let mut rows = v_flex().gap_1();
                     for (i, p) in remote.iter().enumerate() {
@@ -778,13 +786,15 @@ impl SettingsPanel {
                             .items_center()
                             .gap_3()
                             .child(div().text_sm().font_semibold().w(px(200.)).child(p.name.clone()))
-                            .child(div().text_xs().text_color(muted).w(px(80.)).child(if p.owner {
-                                "yours".to_string()
+                            .child(div().text_xs().text_color(muted).w(px(110.)).child(if p.owner {
+                                "yours"
+                            } else if p.role == "reader" {
+                                "shared, view only"
                             } else {
-                                format!("shared, {}", p.role)
+                                "shared with you"
                             }));
                         if here {
-                            row = row.child(div().text_xs().text_color(muted).child("on this machine"));
+                            row = row.child(div().text_xs().text_color(muted).child("on this computer"));
                         } else {
                             let id = p.id.clone();
                             let name = p.name.clone();
@@ -806,9 +816,9 @@ impl SettingsPanel {
                 if syncable {
                     card = card.child(div().mt_2().text_sm().font_semibold().child("This project"));
                     let (line, danger) = match &project_status {
-                        CloudSyncStatus::Off if project_on => ("Cloud sync is on; starting…".to_string(), false),
+                        CloudSyncStatus::Off if project_on => ("Starting to sync…".to_string(), false),
                         CloudSyncStatus::Off => (
-                            "Kept on this machine only. Turn cloud sync on to keep a live copy on the server and on every linked machine; edits travel as you type."
+                            "Kept on this computer only. Turn on syncing to keep a copy on the server and on every linked computer, updated as you type."
                                 .to_string(),
                             false,
                         ),
@@ -825,11 +835,10 @@ impl SettingsPanel {
                             ..
                         } => (
                             format!(
-                                "Live{}: {} {} here{}.",
-                                if *read_only { " (read-only: shared with you as a reader)" } else { "" },
-                                devices,
-                                if *devices == 1 { "machine" } else { "machines" },
-                                if *pending { ", changes on their way" } else { "" }
+                                "{}. {} connected.{}",
+                                if *pending { "Syncing your changes" } else { "Synced" },
+                                count(*devices, "computer"),
+                                if *read_only { " View only: this project was shared with you to read." } else { "" }
                             ),
                             false,
                         ),
@@ -913,7 +922,7 @@ impl SettingsPanel {
             .child(div().text_xs().text_color(muted).child(prefs.theme.blurb(cx)));
         let theme_box = section("Light or dark", cx)
             .child(div().text_xs().text_color(muted).child(format!(
-                "Follow the system's light or dark setting, or pin one. The sun / moon button on the rail and {} flip between light and dark, and pin the result here.",
+                "Follow the system's light or dark setting, or choose one. The sun or moon button at the bottom left and {} switch between light and dark, and set the choice here.",
                 keys::shortcut(&app::ToggleTheme, cx)
             )))
             .child(h_flex().gap_2().flex_wrap().children(Appearance::ALL.into_iter().map(|a| {
@@ -986,7 +995,7 @@ impl SettingsPanel {
             );
         let font_box = section("Font", cx)
             .child(div().text_xs().text_color(muted).child(
-                "Any font installed on this machine. Libertinus Serif comes with Wordy and is what the PDF export uses.",
+                "Any font installed on this computer. Libertinus Serif comes with Wordy and is what the PDF export uses.",
             ))
             .child(Select::new(&self.font_select).id("text-font").w(px(360.)).placeholder("Font"))
             .child(preview);
@@ -1029,7 +1038,7 @@ impl SettingsPanel {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child("How one body paragraph is told from the next. Exports have their own setting."),
+                    .child("How one paragraph is told from the next. Exports have their own setting."),
             )
             .child(
                 h_flex()
@@ -1120,7 +1129,7 @@ impl SettingsPanel {
             };
             rows = rows.child(row);
         }
-        let projects_box = section("Projects on this machine", cx)
+        let projects_box = section("Projects on this computer", cx)
             .child(div().text_xs().text_color(muted).child(format!(
                 "Projects you have opened here, then the rest of {}. Opening one replaces this window after saving.",
                 storage::projects_root().display()
@@ -1141,7 +1150,7 @@ impl SettingsPanel {
                         Button::new("open-folder")
                             .outline()
                             .small()
-                            .label("Open a folder…")
+                            .label("Open project…")
                             .tooltip("An existing project folder, or an empty folder to start a project in")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenProjectFolder))),
                     )
@@ -1149,7 +1158,7 @@ impl SettingsPanel {
                         Button::new("reveal-project")
                             .ghost()
                             .small()
-                            .label("Show in file manager")
+                            .label(SHOW_IN_FILE_MANAGER)
                             .on_click(move |_, _, cx| cx.reveal_path(&dir))
                     })),
             );
@@ -1239,7 +1248,7 @@ impl SettingsPanel {
         let select = self.font_select.clone();
         let fonts_box = section("Your fonts", cx)
             .child(div().text_xs().text_color(muted).child(
-                "Drop .ttf, .otf or .ttc files in this folder and Wordy loads them at launch, no install needed. \
+                "Drop .ttf, .otf or .ttc files in this folder and Wordy loads them when it starts, no install needed. \
                  Reload after adding some.",
             ))
             .child(
@@ -1284,7 +1293,7 @@ impl SettingsPanel {
             );
         let server_box = section("Server", cx)
             .child(div().text_xs().text_color(muted).child(if linked {
-                "The server your account is on. To change it, unlink this machine under Account first."
+                "The server your account is on. To change it, unlink this computer under Account first."
             } else {
                 "Leave this as it is unless you run your own Wordy server."
             }))
@@ -1386,11 +1395,11 @@ impl SettingsPanel {
                 vec![
                     (
                         k(&[&app::QuickOpen]),
-                        "Palette: jump to any scene, entity, or note; type > for commands",
+                        "Quick open: jump to any scene, character or note; type > for commands",
                     ),
                     (
                         k(&[&app::FocusSidebar]),
-                        "Focus the sidebar (arrows move, Enter opens, F2 renames, Delete trashes, Esc returns)",
+                        "Focus the sidebar (arrows move, Enter opens, F2 renames, Delete moves to trash, Esc returns)",
                     ),
                     (
                         k(&[&app::SpaceManuscript, &app::SpaceWorld, &app::SpaceNotes]),
@@ -1405,7 +1414,7 @@ impl SettingsPanel {
                     (k(&[&app::ShowHome]), "Home tab"),
                     (k(&[&app::ShowSettings]), "Settings"),
                     (k(&[&app::SearchProject]), "Search the project"),
-                    (k(&[&app::ToggleReference]), "Show / hide the reference pane"),
+                    (k(&[&app::ToggleReference]), "Show or hide the reference pane"),
                 ],
             ),
             (
@@ -1417,7 +1426,7 @@ impl SettingsPanel {
                     ),
                     (
                         k(&[&app::ToggleTypewriter]),
-                        "Typewriter scrolling: the caret line stays centred",
+                        "Typewriter scrolling: the line you are writing stays centred",
                     ),
                     (
                         k(&[&wordy_editor::ShowNameCard]),
@@ -1432,8 +1441,8 @@ impl SettingsPanel {
                         .to_string(),
                         "Open the full sheet for a name",
                     ),
-                    (k(&[&app::NewItem]), "New scene / entity / note next to the selection"),
-                    (k(&[&app::Save]), "Save now and write a backup to snapshots/"),
+                    (k(&[&app::NewItem]), "New scene or page next to the selection"),
+                    (k(&[&app::Save]), "Save now and keep a backup"),
                     (
                         k(&[&app::Find, &app::Replace]),
                         "Find / find and replace in this document",
@@ -1476,9 +1485,12 @@ impl SettingsPanel {
                     ),
                     (
                         k(&[&wordy_editor::AddComment, &wordy_editor::EditCommentAtCaret]),
-                        "Add comment / edit comment at caret",
+                        "Add comment / edit comment at the cursor",
                     ),
-                    ("@".to_string(), "Mention an entity (type to filter, Enter to insert)"),
+                    (
+                        "[[".to_string(),
+                        "Link a character or place (type to filter, Enter to insert)",
+                    ),
                 ],
             ),
         ];

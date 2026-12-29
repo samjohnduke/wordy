@@ -370,7 +370,7 @@ sidebar and editor) is **intentional** and stays.
 - **Accept:** every editor command is reachable with the mouse and from the palette.
 
 ### Phase 10 — World space depth and versions (done 2026-10-03)
-- Entity sheet tabs: Fields / Relations / Appears in. Image attachments render inline at the top
+- Entity sheet tabs: About / Relations / Appears in. Image attachments render inline at the top
   of the sheet (first image = portrait).
 - "Appears in" rows filter the Manuscript sidebar to scenes mentioning that entity (clear button
   in the search box).
@@ -387,8 +387,7 @@ sidebar and editor) is **intentional** and stays.
   8px spacing scale; dashboard cards get titles, subtle borders and aligned numeric columns.
 - Empty states with an action: new project → "Create your first chapter" button; empty World →
   "Add a character"; empty Notes → "New note".
-- Reports: words per day (30 days), per week (26 weeks), and per session list; chapter table with
-  goal progress bars.
+- Home: words per day (last 30 days) and a chapter table with goal progress bars.
 - **Accept:** screenshots of every space look like one app, not a debug UI.
 
 ### Phase 12 — Infrastructure and robustness (done 2026-10-03)
@@ -459,7 +458,7 @@ roughly half the effort.
    beside the range; resolved comments hidden by default.
 4. **Reference pane:** read-only. Renders the same `Paragraphs` view without an input handler.
    Double-click or "Open" button opens the node in an editor tab.
-5. **Include in compile:** added in Phase 1 with the scene tree as a checkbox in the scene
+5. **Include in the book:** added in Phase 1 with the scene tree as a checkbox in the scene
    context menu and inspector. Export reads it in Phase 5.
 
 ### Phase 14 — Website and releases (2026-10-04)

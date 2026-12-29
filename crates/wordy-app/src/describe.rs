@@ -94,6 +94,11 @@ pub fn grouped(n: i64) -> String {
     out
 }
 
+/// "1 scene", "12 scenes".
+pub fn count(n: usize, noun: &str) -> String {
+    format!("{} {noun}{}", grouped(n as i64), if n == 1 { "" } else { "s" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +146,13 @@ mod tests {
         );
         assert_eq!(appearance(&p, &backlink(&p, ferry, 2)), "Chapter 3, The Ferry, twice");
         assert_eq!(appearance(&p, &backlink(&p, ferry, 3)), "Chapter 3, The Ferry, 3 times");
+    }
+
+    #[test]
+    fn counts_agree_with_their_number() {
+        assert_eq!(count(0, "scene"), "0 scenes");
+        assert_eq!(count(1, "scene"), "1 scene");
+        assert_eq!(count(1_200, "scene"), "1,200 scenes");
     }
 
     #[test]

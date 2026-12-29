@@ -1,7 +1,7 @@
 import { type KeyboardEvent, useMemo, useState } from "react";
 import { liveNodes, type OutlineNode, trail } from "../app/outline";
 import type { Dialog } from "../app/workspace";
-import { KIND_LABELS, SPACE_LABELS } from "../doc/schema";
+import { KIND_LABELS, SPACE_LABELS, templateById } from "../doc/schema";
 import { setLink } from "../editor/commands";
 import {
   useCanWrite,
@@ -119,7 +119,7 @@ function Picker({
             {node.title}
             <small>
               {[SPACE_LABELS[node.space], ...trail(outline, node.id)].join(" › ")} ·{" "}
-              {KIND_LABELS[node.kind]}
+              {node.kind === "entity" ? templateById(node.template).label : KIND_LABELS[node.kind]}
             </small>
           </li>
         ))}

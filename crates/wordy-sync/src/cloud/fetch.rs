@@ -90,7 +90,7 @@ fn fetch_into(server: &str, token: &str, project_id: &str, project_name: &str, d
         bail!("some of its edits are missing or damaged on the server. Open it in the newest Wordy on the computer it came from, let it sync, then try again");
     }
     if doc.get_map("project").is_empty() {
-        bail!("the server has no content for this project yet; sync it from the machine that has it first");
+        bail!("the server has no content for this project yet; sync it from the computer that has it first");
     }
 
     let snapshot = doc

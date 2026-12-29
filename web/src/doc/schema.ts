@@ -79,7 +79,7 @@ export interface Template {
 const line = (key: string, label: string): Field => ({ key, label, multiline: false });
 const long = (key: string, label: string): Field => ({ key, label, multiline: true });
 
-const CUSTOM: Template = { id: "custom", label: "Custom", fields: [long("notes", "Notes")] };
+const CUSTOM: Template = { id: "custom", label: "Other", fields: [long("notes", "Notes")] };
 
 export const TEMPLATES: Template[] = [
   {
@@ -97,7 +97,7 @@ export const TEMPLATES: Template[] = [
   },
   {
     id: "location",
-    label: "Location",
+    label: "Place",
     fields: [
       line("type", "Type"),
       line("region", "Region"),

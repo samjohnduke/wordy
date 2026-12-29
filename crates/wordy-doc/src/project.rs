@@ -125,7 +125,7 @@ impl Project {
                     }
                 }
                 let Some((doc, backup)) = found else {
-                    return Err(main_err.context("and no readable backup in snapshots/"));
+                    return Err(main_err.context("none of its automatic backups can be opened either"));
                 };
                 tracing::error!("{main_err:#}; recovering from {}", backup.display());
                 if main.exists() {

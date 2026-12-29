@@ -2885,7 +2885,7 @@ impl ProseEditor {
                 .child(Input::new(&picker.input).small())
                 .children(rows)
                 .when(candidates.is_empty(), |d| {
-                    d.child(div().text_xs().text_color(muted).child("No matching entities"))
+                    d.child(div().text_xs().text_color(muted).child("No matches."))
                 })
                 .when(linked && !pinning, |d| {
                     d.child(

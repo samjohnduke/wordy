@@ -204,7 +204,7 @@ function StatusBar() {
       )}
       {!focus && total !== undefined && <span>{plural(total, "word")} in the manuscript</span>}
       <span className="gap" />
-      {role === "reader" && <span>Read only</span>}
+      {role === "reader" && <span>View only</span>}
       {others.size > 0 && <span>Also here: {[...others.values()].join(", ")}</span>}
       <span data-sync={status}>{sync}</span>
       {focus && (

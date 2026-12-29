@@ -98,7 +98,7 @@ pub fn create_project(name: &str) -> Result<Opened> {
 }
 
 /// Open the project in `dir`, or turn an empty folder into a new project
-/// named after it, so "Open a folder" also works for keeping a project
+/// named after it, so "Open project" also works for keeping a project
 /// outside the projects root.
 pub fn open_or_create_in(dir: &Path) -> Result<Opened> {
     if storage::holds_project(dir) {
@@ -106,9 +106,8 @@ pub fn open_or_create_in(dir: &Path) -> Result<Opened> {
     }
     if !storage::is_vacant(dir)? {
         bail!(
-            "{} is not a Wordy project: it has no {} and is not empty",
-            dir.display(),
-            storage::SNAPSHOT_FILE
+            "{} is not a Wordy project. Choose a project folder, or an empty folder to start one in.",
+            dir.display()
         );
     }
     let name = project_name(dir);

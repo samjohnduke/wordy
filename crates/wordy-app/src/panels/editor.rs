@@ -346,7 +346,7 @@ impl EditorPanel {
         };
         let out_dir = self.project.dir().map(|d| d.join("exports"));
         let stamp = wordy_doc::chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-        self.notify_user("Rendering snippet…", cx);
+        self.notify_user("Making the picture…", cx);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -367,14 +367,14 @@ impl EditorPanel {
                     copy_png(png, cx);
                     let msg = match saved {
                         Some(p) => format!(
-                            "Snippet copied and saved to exports/{}",
+                            "Picture copied, and saved in the project's exports folder as {}",
                             p.file_name().unwrap_or_default().to_string_lossy()
                         ),
-                        None => "Snippet copied to clipboard".to_string(),
+                        None => "Picture copied".to_string(),
                     };
                     t.notify_user(msg, cx);
                 }
-                Err(e) => t.notify_user(format!("Snippet failed: {e:#}"), cx),
+                Err(e) => t.notify_user(format!("Could not make the picture: {e:#}"), cx),
             })
             .ok();
         })
@@ -392,7 +392,7 @@ impl EditorPanel {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(seed)
-                .placeholder("Version label")
+                .placeholder("Version name")
         });
         let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, _, cx| {
             if let InputEvent::PressEnter { .. } = ev {
@@ -570,7 +570,11 @@ impl EditorPanel {
                         .xsmall()
                         .label("Highlight")
                         .selected(highlight.is_some())
-                        .tooltip_with_action("Highlight colour (shortcut cycles)", &ToggleHighlight, ctx)
+                        .tooltip_with_action(
+                            "Highlight. The shortcut steps through the colours",
+                            &ToggleHighlight,
+                            ctx,
+                        )
                         .dropdown_menu(move |menu, _, _| highlight_menu(menu, highlight, &hl_weak))
                         .into_any_element(),
                 ),
@@ -591,7 +595,7 @@ impl EditorPanel {
                         .xsmall()
                         .label("Link")
                         .selected(marks.link.is_some())
-                        .tooltip_with_action("Link to a scene, entity, or note", &InsertLink, ctx)
+                        .tooltip_with_action("Link to a scene, character, place or note", &InsertLink, ctx)
                         .on_click(run(&weak, |e, window, cx| e.open_link_picker(window, cx)))
                         .into_any_element(),
                 ),
@@ -814,7 +818,10 @@ impl EditorPanel {
                 .ghost()
                 .xsmall()
                 .label(versions_label(&versions))
-                .tooltip("Saved versions of this page")
+                .tooltip(match details.status {
+                    Some(_) => "Earlier versions of this scene",
+                    None => "Earlier versions of this page",
+                })
                 .disabled(read_only && versions.is_empty())
                 .dropdown_menu(move |menu, window, cx| versions_menu(menu, &versions, read_only, &weak, window, cx))
                 .into_any_element(),

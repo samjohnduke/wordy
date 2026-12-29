@@ -314,8 +314,8 @@ async function organising(run) {
 
   step("search the project, organise, trash and restore");
   await a.press("Meta+Shift+f");
-  await a.see('[aria-label="Search the whole project"]');
-  await a.fill('[aria-label="Search the whole project"]', "water");
+  await a.see('[aria-label="Search the project"]');
+  await a.fill('[aria-label="Search the project"]', "water");
   await a.click(".result >> water");
   await a.click('.rail [aria-label="Manuscript"]');
   await menu(a, "Harbour", "Final");
@@ -436,7 +436,7 @@ async function organising(run) {
   await poll("joined", () => reader.eval(`document.body.innerText.includes("You are in")`));
   await reader.goto(url);
   await reads(reader, "the water went out");
-  await reader.see(".status >> Read only");
+  await reader.see(".status >> View only");
   equal(await reader.eval(`!!document.querySelector(".toolbar")`), false, "reader's toolbar");
   equal(
     await reader.eval(`document.querySelector(".prose").contentEditable`),

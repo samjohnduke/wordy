@@ -13,6 +13,7 @@ use wordy_doc::storage;
 
 use crate::app;
 use crate::lock::InUse;
+use crate::panels::SHOW_IN_FILE_MANAGER;
 use crate::projects::{self, Opened};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,7 +190,7 @@ impl ProblemWindow {
                     }));
                 }
                 let this = this.clone();
-                menu.item(PopupMenuItem::new("Open a folder…").on_click(move |_, window, cx| {
+                menu.item(PopupMenuItem::new("Open project…").on_click(move |_, window, cx| {
                     this.update(cx, |t, cx| t.pick_folder(window, cx)).ok();
                 }))
             })
@@ -245,14 +246,6 @@ impl Render for ProblemWindow {
             )
     }
 }
-
-const SHOW_IN_FILE_MANAGER: &str = if cfg!(target_os = "macos") {
-    "Show in Finder"
-} else if cfg!(windows) {
-    "Show in File Explorer"
-} else {
-    "Show in file manager"
-};
 
 #[cfg(test)]
 mod tests {

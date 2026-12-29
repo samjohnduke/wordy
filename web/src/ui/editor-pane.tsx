@@ -410,7 +410,7 @@ function Opening({ id }: { id: NodeId }) {
 }
 
 const BLOCK_LABELS: Record<Block, string> = {
-  p: "Body text",
+  p: "Paragraph",
   h1: "Heading 1",
   h2: "Heading 2",
   h3: "Heading 3",
@@ -485,7 +485,12 @@ function Toolbar({ node }: { node: NodeId }) {
             checked: highlight === color,
             run: () => run(setHighlight(color)),
           })),
-          { label: "None", swatch: "", checked: !highlight, run: () => run(setHighlight(null)) },
+          {
+            label: "No highlight",
+            swatch: "",
+            checked: !highlight,
+            run: () => run(setHighlight(null)),
+          },
         ]}
       >
         <Icon name="highlight" />
@@ -493,7 +498,7 @@ function Toolbar({ node }: { node: NodeId }) {
       <span className="divider" />
       <IconButton
         icon="link"
-        label="Link to the world (⌘K)"
+        label="Link a character or place (⌘K)"
         onClick={() => workspace.set({ dialog: { type: "link" } })}
       />
       <IconButton

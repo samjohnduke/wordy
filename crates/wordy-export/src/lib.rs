@@ -33,7 +33,7 @@ impl Format {
     pub fn label(self) -> &'static str {
         match self {
             Format::Docx => "Word (.docx)",
-            Format::Epub => "EPUB",
+            Format::Epub => "ePub",
             Format::Pdf => "PDF",
             Format::Markdown => "Markdown",
         }

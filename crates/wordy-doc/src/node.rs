@@ -105,12 +105,12 @@ impl NodeKind {
     }
     pub fn default_title(self) -> &'static str {
         match self {
-            NodeKind::Act => "New Act",
-            NodeKind::Chapter => "New Chapter",
-            NodeKind::Scene => "New Scene",
-            NodeKind::Folder => "New Folder",
-            NodeKind::Note => "New Note",
-            NodeKind::Entity => "New Entity",
+            NodeKind::Act => "New act",
+            NodeKind::Chapter => "New chapter",
+            NodeKind::Scene => "New scene",
+            NodeKind::Folder => "New folder",
+            NodeKind::Note => "New note",
+            NodeKind::Entity => "New character",
             NodeKind::Root => "Root",
             NodeKind::Trash => "Trash",
         }

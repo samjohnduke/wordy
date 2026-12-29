@@ -19,6 +19,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::empty::{EmptyCenter, EmptyCenterEvent};
+use crate::app::ToggleReference;
+use crate::keys::with_shortcut;
 use crate::side_panels::Side;
 
 const DRAG_PREVIEW_SIZE: Size<Pixels> = size(px(96.), px(30.));
@@ -104,7 +106,10 @@ impl WordyTabs {
                 .xsmall()
                 .ghost()
                 .tab_stop(false)
-                .tooltip(tooltip)
+                .tooltip(match side {
+                    Side::Left => tooltip.to_string(),
+                    Side::Right => with_shortcut(tooltip, &ToggleReference, cx),
+                })
                 .on_click(move |_, _, cx| empty.update(cx, |_, cx| cx.emit(EmptyCenterEvent::TogglePanel(side)))),
         )
     }
