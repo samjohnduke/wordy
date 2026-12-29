@@ -11,7 +11,7 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use wordy_doc::{NodeKind, Space, Status, TreeID};
+use wordy_doc::{NodeKind, Project, Space, Status, TreeID};
 
 use crate::app::{
     SharedProject, SidebarActivate, SidebarBack, SidebarDown, SidebarLeft, SidebarRename, SidebarRight, SidebarTrash,
@@ -32,6 +32,13 @@ pub enum SidebarEvent {
     LayoutChanged,
     /// A node's title changed from `from` to `to`.
     Renamed { id: TreeID, from: String, to: String },
+}
+
+/// Where a new item goes: beside the selection when that is in `space` and
+/// not in Trash, else at the top level of `space`.
+fn creation_anchor(project: &Project, selected: Option<TreeID>, space: Space) -> TreeID {
+    let root = project.root(space);
+    selected.filter(|id| project.is_descendant(*id, root)).unwrap_or(root)
 }
 
 /// The dragged row's floating preview.
@@ -549,7 +556,7 @@ impl SidebarPanel {
     /// Create the space's leaf kind next to the selection (or at the root).
     pub fn new_leaf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (leaf, _) = self.kinds();
-        let anchor = self.selected.unwrap_or_else(|| self.project.project.root(self.space));
+        let anchor = creation_anchor(&self.project.project, self.selected, self.space);
         self.create(anchor, leaf, window, cx);
     }
 
@@ -1109,10 +1116,7 @@ impl Render for SidebarPanel {
                             .xsmall()
                             .label("+")
                             .tooltip(format!("New {}", leaf.default_title().trim_start_matches("New ")))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let anchor = this.selected.unwrap_or(root);
-                                this.create(anchor, leaf, window, cx)
-                            })),
+                            .on_click(cx.listener(|this, _, window, cx| this.new_leaf(window, cx))),
                     )
                     .child(
                         Button::new("new-container")
@@ -1255,5 +1259,31 @@ impl Render for SidebarPanel {
                     }),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{creation_anchor, NodeKind, Project, Space};
+
+    #[test]
+    fn new_items_go_beside_a_live_selection_in_the_visible_space() {
+        let p = Project::new_in_memory("t").unwrap();
+        let root = p.root(Space::Manuscript);
+        let chapter = p.create_node(root, NodeKind::Chapter, "One").unwrap();
+        let scene = p.create_node(chapter, NodeKind::Scene, "Dawn").unwrap();
+        let anchor = |selected, space| creation_anchor(&p, selected, space);
+
+        assert_eq!(anchor(Some(scene), Space::Manuscript), scene);
+        assert_eq!(anchor(None, Space::Manuscript), root);
+        assert_eq!(anchor(Some(scene), Space::Notes), p.root(Space::Notes));
+
+        p.trash_node(chapter).unwrap();
+        assert_eq!(anchor(Some(chapter), Space::Manuscript), root);
+        assert_eq!(anchor(Some(scene), Space::Manuscript), root);
+
+        p.delete_node(chapter).unwrap();
+        assert_eq!(anchor(Some(chapter), Space::Manuscript), root);
+        assert_eq!(anchor(Some(scene), Space::Manuscript), root);
     }
 }
