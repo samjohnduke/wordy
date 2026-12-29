@@ -1,0 +1,166 @@
+# Desktop review
+
+Reviewed 29 December 2026 against 0.1.1 (`c462a08`). The aim is better, easier and clearer, not more
+features. The audience is authors.
+
+The page itself, the character sheets and the name recognition are good. The problems are around
+them: a few ways to lose or misplace work, a first launch that looks blank, and character details
+that are hard to reach while writing.
+
+Line numbers are from the reviewed commit. **Checked** says how a finding was confirmed: *live* in
+the running app, *code* by reading the lines, *reviewer* traced once and not rechecked. Tick an item
+when its fix is committed. If an item turns out to be wrong, say so here instead of ticking it.
+
+## Stage 1: protect the work
+
+- [ ] **1.1** With a manuscript item selected, + in World files the new character inside the
+  manuscript, where World does not show it (`sidebar.rs:1112`, `project.rs:485`). Use the selection
+  only if it is live and in the space on screen. *Live*
+- [ ] **1.2** A failed save shows only the usual "unsaved", nothing in focus mode, and closing,
+  quitting or switching project goes ahead anyway (`workspace.rs:317, 1701, 1785`). Show a banner in
+  every mode, retry automatically, and stop before closing. *Code*
+- [ ] **1.3** The toolbar's Comment and Link buttons open a box, then give the keyboard back to the
+  page, so typing should land in the scene (`panels/editor.rs:1109`). *Code, not tried*
+- [ ] **1.4** Reopened scenes start at the first character (`editor.rs:286`, `layout.rs:13`).
+  Remember the cursor and scroll position per scene. *Code*
+- [ ] **1.5** A project that will not open makes Wordy quit (`app.rs:298`). Show a window with Try
+  again, Open another project and Show in Finder. *Code*
+- [ ] **1.6** Synced edits that cannot be applied leave the queue and can be marked as received
+  (`sync.rs:88, 753`). A failed save after a sync is reported as saved. *Code*
+- [ ] **1.7** Nothing stops one project being open in two copies of Wordy, where the last save
+  probably wins. *Guard missing: code. Loss: not tested*
+- [ ] **1.8** Delete permanently, delete version, unlink and remove machine act on one click.
+  Confirm each. Move to Trash stays as it is. *Code*
+- [ ] **1.9** Restoring a version does not save the current text first. View can leave the version
+  hidden behind the Sheet tab. *Reviewer; View: code*
+- [ ] **1.10** Trashing a chapter leaves its open scenes editable (*reviewer*). Restore puts items at
+  the end of the space, not where they were (*code*).
+- [ ] **1.11** Someone with view-only access to a shared project can type edits that never sync.
+  Make the page read-only and say why. *Code*
+- [ ] **1.12** Being signed out or losing access only makes the sync word disappear. *Reviewer*
+
+## Stage 2: the first five minutes
+
+- [ ] **2.1** The welcome screen is painted over, so the centre looks blank (`panels/empty.rs`, and
+  `dock.rs:60` in gpui-component). *Live*
+- [ ] **2.2** Starting a book takes about six actions. One Start writing button should make Chapter 1
+  and a scene, with the cursor in it. *Live*
+- [ ] **2.3** With Settings in front, the Manuscript, World and Notes buttons seem dead
+  (`workspace.rs:465, 928`). *Live*
+- [ ] **2.4** Settings never show which option is on (`settings.rs:855`). *Live*
+- [ ] **2.5** There are no Mac menus. Add them for existing commands only, Export included. *Live*
+- [ ] **2.6** Closing the window on a Mac leaves Wordy running with no way to bring it back. *Code*
+- [ ] **2.7** Tooltips say Ctrl on a Mac. *Live*
+- [ ] **2.8** Quote is Shift-Cmd-Q, the Mac's Log Out. Replace is Cmd-H, which is Hide. *Code*
+- [ ] **2.9** Reword the interface using the table below. *Live*
+
+## Stage 3: characters while writing
+
+- [ ] **3.1** Characters called Will, Rose or May light up ordinary words (`mentions.rs:77`). A
+  capitalised name needs a capital in the text. Do this before the card. *Live*
+- [ ] **3.2** The character card, below.
+- [ ] **3.3** Clicking a name opens a side panel and shifts the text, even in focus mode
+  (`editor.rs:691`, `workspace.rs:610`). A plain click should only place the cursor. *Live*
+- [ ] **3.4** Reference and Sheet split one job. Reference is read-only and cuts off after about four
+  fields; Sheet is blank while a scene is open. Use one editable panel. *Live*
+- [ ] **3.5** Focus mode: Esc leaves, tabs are hidden, underlines in dimmed text are quieter, serious
+  problems still show, and the sidebar comes back after quitting in focus mode
+  (`workspace.rs:454, 1104`). *Live; sidebar: code*
+- [ ] **3.6** Renaming a character stops the old name being recognised, silently. Offer to keep it as
+  another name. *Code*
+- [ ] **3.7** A relation to a mistyped name does nothing, silently. *Code*
+- [ ] **3.8** World is one flat list with nothing to tell people, places and objects apart. *Live*
+- [ ] **3.9** The plus button in World always makes a character. *Reviewer*
+- [ ] **3.10** Appears in is sorted by title, not story order, and names no chapter. *Code*
+
+### The character card
+
+| Part | Design |
+|---|---|
+| Opens | After the pointer rests on a name for about 400 ms, in every mode. Also a shortcut for the name at the cursor. |
+| Shows | Portrait, name, other names, role, age, pronunciation, two lines of appearance, two or three relations. Blank fields are left out. Places show type, region and two lines. |
+| Leaves out | Backstory and the scene list. |
+| Position | Just below the line, flipping above near the bottom of the window. The text never moves. |
+| Closes | On typing, scrolling, Esc, or when the pointer leaves both the name and the card. |
+| Click | A plain click places the cursor. Cmd-click opens the full sheet. Keep open pins it to the side panel outside focus mode. |
+| Shared names | List each candidate with a role. |
+
+It must not open while dragging, typing or composing an accent, when text scrolls under a still
+pointer, or in the blank margin beside a line. It must never take the keyboard.
+
+## Stage 4: writing
+
+- [ ] **4.1** Interrupted dialogue gets a backwards closing quote after a dash (`typography.rs:10`).
+  *Code*
+- [ ] **4.2** Find misses "don't" because the text has curly quotes. *Code*
+- [ ] **4.3** Replace all changes parts of words: Sam to Tom turns "same" into "Tome". Show a count.
+  *Code*
+- [ ] **4.4** Cutting and pasting a paragraph drops its comments. *Code*
+- [ ] **4.5** No Page Up or Page Down (*code*), and no scrollbar (*reviewer*).
+- [ ] **4.6** Next scene on the last scene jumps to the first. *Code*
+- [ ] **4.7** Two toolbars are stacked above every scene. Merge them and move Snippet to a menu. *Live*
+- [ ] **4.8** Notes in the margin can vanish when the side panel is open. *Reviewer*
+- [ ] **4.9** Enter on an empty quote line makes another. Return to body text. *Reviewer*
+
+## Stage 5: finding your way
+
+- [ ] **5.1** Quick open cannot tell two scenes with the same name apart. Show the chapter, and the
+  type instead of "entity". Match other names. *Live; other names: reviewer*
+- [ ] **5.2** In a small window with both panels open the text is about three words wide. *Live*
+- [ ] **5.3** Long scene titles push other tabs out of sight. *Live*
+- [ ] **5.4** Status dots have no label and most are nearly invisible. *Live*
+- [ ] **5.5** Renaming an item also opens it. *Reviewer*
+- [ ] **5.6** Search ignores the details on character sheets. *Code*
+- [ ] **5.7** The sidebar does not scroll to the open scene. *Reviewer*
+- [ ] **5.8** New Chapter on a chapter nests inside it. *Reviewer*
+
+## Stage 6: Home, settings and export
+
+- [ ] **6.1** Typing 80,000 as a goal saves 80, and a badly formatted deadline is ignored silently.
+  *Code*
+- [ ] **6.2** Export is only in Settings, not in the command list. *Live*
+- [ ] **6.3** ePub and PDF print # between scenes. Use `* * *` there and keep # in Word. *Code*
+- [ ] **6.4** Private highlights are exported. *Code*
+- [ ] **6.5** Word headers take the last word of the author's name, so Le Guin becomes Guin. *Code*
+- [ ] **6.6** Trashing old scenes lowers today's count and can break a streak. *Code*
+- [ ] **6.7** Clicking anywhere on a tag deletes it. *Code*
+- [ ] **6.8** Reports says to set a goal on a chapter page, which does not exist. *Code*
+- [ ] **6.9** Small grey text is faint in the light themes, 3.7 to 4.9 against a 4.5 target.
+  *Reviewer*
+- [ ] **6.10** Cut the status bar to words, words today and the save state. *Live*
+- [ ] **6.11** Simplify Settings: remove Compact history, Scrollbars, account Refresh and theme
+  Reload; put server address, your themes and your fonts under Advanced; open on Text. *Live*
+- [ ] **6.12** Trim Reports: the 26-week chart, the sessions table and the second chapter table.
+  *Reviewer*
+
+## Words to change
+
+| Now | Better |
+|---|---|
+| Entity | Character, place or object |
+| New Entity | New character, New place |
+| Include in compile | Include in the book |
+| Compile the manuscript to a file | Save your book as Word, ePub or PDF |
+| Aliases | Also called |
+| Fields | About |
+| This machine | This computer |
+| Cloud live | Synced |
+| Live body matches this version | Nothing has changed since this version |
+| Saved versions of this body | Earlier versions of this scene |
+| @ Mention an entity | [[ Link a character or place |
+| 12 sc | 12 scenes |
+
+## Already good, leave alone
+
+- The page: typeface, spacing, light and dark.
+- Automatic name recognition, possessives included, and the "Which one?" picker.
+- Character sheets, and filtering the manuscript to one character's scenes.
+- Safe file writing, rolling backups, and updates that save first.
+- Quick open's speed and keyboard control.
+- No AI, free, and offline.
+
+## Left out on purpose
+
+Real gaps, but they lean towards more: rich text from Word, spelling beyond US English, moving
+several scenes at once, and changing unlinked names in the text after a rename. VoiceOver support
+needs testing before anything is promised.
