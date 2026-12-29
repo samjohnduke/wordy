@@ -23,6 +23,7 @@ use wordy_editor::{
 use wordy_export::{SnippetOptions, SnippetSize};
 
 use crate::app::{CloseFind, CloseTab, Find, FindNext, FindPrev, Replace, SharedProject, EDITOR_PANEL_CONTEXT};
+use crate::describe::grouped;
 use crate::layout::ScenePosition;
 use crate::menus;
 use crate::panels::bar::{bar, Part, BOX_CONTEXT};
@@ -744,7 +745,12 @@ impl EditorPanel {
         };
         let words = self.word_count(cx);
         let words_label = match details.goal {
-            Some(g) => format!("{words} / {g} · {}%", (words as i64 * 100 / g).min(999)),
+            Some(g) => format!(
+                "{} / {} · {}%",
+                grouped(words as i64),
+                grouped(g),
+                (words as i64 * 100 / g).min(999)
+            ),
             None => crate::workspace::words_label(words),
         };
         let tags_popover = Popover::new("meta-tags-box")
@@ -757,10 +763,7 @@ impl EditorPanel {
                     .label(tags_label(&details.tags))
                     .tooltip("Tags"),
             )
-            .content({
-                let tag_box = tag_box.clone();
-                move |_, _, cx| tag_box(cx)
-            });
+            .content(move |_, _, cx| tag_box(cx));
         right.push((Part::Tags, tags_popover.into_any_element()));
 
         let (goal, goal_error) = (meta.goal.clone(), meta.goal_error);
@@ -772,7 +775,7 @@ impl EditorPanel {
                     .ghost()
                     .xsmall()
                     .label(words_label)
-                    .tooltip("Word goal and tags"),
+                    .tooltip("Word goal"),
             )
             .content(move |_, _, cx| {
                 v_flex()
@@ -786,7 +789,6 @@ impl EditorPanel {
                             .child(div().w(px(80.)).child(Input::new(&goal).xsmall().readonly(read_only))),
                     )
                     .children(goal_error.map(|help| div().text_color(cx.theme().danger).child(help)))
-                    .child(tag_box(cx))
             });
         right.push((Part::Words, words_popover.into_any_element()));
 
@@ -1464,11 +1466,9 @@ fn versions_menu(
 
 /// The tags themselves while they are short, else how many there are.
 fn tags_label(tags: &[String]) -> String {
-    let all = tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ");
-    match all.chars().count() {
+    match tags.len() {
         0 => "Tags".to_string(),
-        1..=24 => all,
-        _ => format!("Tags ({})", tags.len()),
+        n => format!("Tags ({n})"),
     }
 }
 

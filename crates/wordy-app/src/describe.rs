@@ -81,6 +81,19 @@ pub fn in_story_order(mut list: Vec<Backlink>, order: &[TreeID]) -> Vec<Backlink
     list
 }
 
+/// A count with its thousands set apart: 80,000.
+pub fn grouped(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::from(if n < 0 { "-" } else { "" });
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

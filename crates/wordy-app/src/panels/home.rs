@@ -17,6 +17,7 @@ use wordy_doc::{Goals, NodeKind, Space, Status, TreeID};
 
 use super::section;
 use crate::app::{CloseTab, SharedProject};
+use crate::describe::grouped;
 
 pub enum HomeEvent {
     /// Open a node in an editor tab.
@@ -253,7 +254,7 @@ impl HomePanel {
                 .into_any_element();
         }
         let label = match goal.filter(|g| *g > 0) {
-            Some(g) => format!("{}% of {g}", (words as i64 * 100 / g).min(999)),
+            Some(g) => format!("{}% of {}", (words as i64 * 100 / g).min(999), grouped(g)),
             None => "Set goal".to_string(),
         };
         Button::new(ElementId::Name(format!("dash-goal-{chapter}").into()))
@@ -294,7 +295,7 @@ impl HomePanel {
                     .child(title),
             )
             .child(div().w(px(70.)).text_color(muted).child(format!("{scenes} sc")))
-            .child(div().w(px(80.)).text_right().child(format!("{words}")))
+            .child(div().w(px(80.)).text_right().child(grouped(words as i64)))
             .child(h_flex().w(px(130.)).justify_end().children(goal))
             .on_click(on_click)
     }
@@ -325,19 +326,18 @@ impl HomePanel {
                     format!("{streak}"),
                     if streak == 1 { "day streak" } else { "days streak" },
                 ))
-                .child(big(format!("{manuscript}"), "manuscript words")),
+                .child(big(grouped(manuscript), "manuscript words")),
         );
         if let Some(d) = goals.daily {
             let pct = ((words_today.max(0) as f32 / d as f32) * 100.).min(100.);
             today_box = today_box.child(
                 v_flex()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format!("Daily goal: {words_today} / {d}")),
-                    )
+                    .child(div().text_xs().text_color(muted).child(format!(
+                        "Daily goal: {} / {}",
+                        grouped(words_today),
+                        grouped(d)
+                    )))
                     .child(Progress::new("daily-progress").value(pct).color(theme.primary)),
             );
         }
@@ -349,12 +349,11 @@ impl HomePanel {
             goal_box = goal_box.child(
                 v_flex()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format!("Manuscript: {manuscript} / {m}")),
-                    )
+                    .child(div().text_xs().text_color(muted).child(format!(
+                        "Manuscript: {} / {}",
+                        grouped(manuscript),
+                        grouped(m)
+                    )))
                     .child(Progress::new("ms-progress").value(pct).color(theme.primary)),
             );
             if let Some(dl) = goals.deadline {
@@ -362,9 +361,10 @@ impl HomePanel {
                 let line = match goals.required_pace(manuscript, today) {
                     Some(pace) if days >= 0 => {
                         format!(
-                            "Deadline {} · {} days left · {pace} words/day needed",
+                            "Deadline {} · {} days left · {} words/day needed",
                             date_str(dl),
-                            days + 1
+                            days + 1,
+                            grouped(pace)
                         )
                     }
                     _ if days < 0 => format!("Deadline {} passed", date_str(dl)),

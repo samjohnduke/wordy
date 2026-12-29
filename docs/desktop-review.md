@@ -85,7 +85,7 @@ are also in 0.1.1. *Reproduced* means in a test, not in the running app.
 - [x] **3.2** The character card, below.
 - [x] **3.3** Clicking a name opens a side panel and shifts the text, even in focus mode
   (`editor.rs:691`, `workspace.rs:610`). A plain click should only place the cursor. *Live*
-- [ ] **3.4** Reference and Sheet split one job. Reference is read-only and cuts off after about four
+- [x] **3.4** Reference and Sheet split one job. Reference is read-only and cuts off after about four
   fields; Sheet is blank while a scene is open. Use one editable panel. *Live*
 - [x] **3.5** Focus mode: Esc leaves, tabs are hidden, underlines in dimmed text are quieter, serious
   problems still show, and the sidebar comes back after quitting in focus mode
@@ -122,7 +122,7 @@ pointer, or in the blank margin beside a line. It must never take the keyboard.
 - [x] **4.4** Cutting and pasting a paragraph drops its comments. *Code*
 - [ ] **4.5** No Page Up or Page Down (*code*), and no scrollbar (*reviewer*).
 - [x] **4.6** Next scene on the last scene jumps to the first. *Code*
-- [ ] **4.7** Two toolbars are stacked above every scene. Merge them and move Snippet to a menu. *Live*
+- [x] **4.7** Two toolbars are stacked above every scene. Merge them and move Snippet to a menu. *Live*
 - [ ] **4.8** Notes in the margin can vanish when the side panel is open. *Reviewer*
 - [x] **4.9** Enter on an empty quote line makes another. Return to body text. *Reviewer*
 
@@ -130,9 +130,9 @@ pointer, or in the blank margin beside a line. It must never take the keyboard.
 
 - [x] **5.1** Quick open cannot tell two scenes with the same name apart. Show the chapter, and the
   type instead of "entity". Match other names. *Live; other names: reviewer*
-- [ ] **5.2** In a small window with both panels open the text is about three words wide. *Live*
-- [ ] **5.3** Long scene titles push other tabs out of sight. *Live*
-- [ ] **5.4** Status dots have no label and most are nearly invisible. *Live*
+- [x] **5.2** In a small window with both panels open the text is about three words wide. *Live*
+- [x] **5.3** Long scene titles push other tabs out of sight. *Live*
+- [x] **5.4** Status dots have no label and most are nearly invisible. *Live*
 - [x] **5.5** Renaming an item also opens it. *Reviewer*
 - [x] **5.6** Search ignores the details on character sheets. *Code*
 - [x] **5.7** The sidebar does not scroll to the open scene. *Reviewer*
@@ -151,7 +151,7 @@ pointer, or in the blank margin beside a line. It must never take the keyboard.
 - [x] **6.8** Reports says to set a goal on a chapter page, which does not exist. *Code*
 - [x] **6.9** Small grey text is faint in the light themes, 3.7 to 4.9 against a 4.5 target.
   *Reviewer*
-- [ ] **6.10** Cut the status bar to words, words today and the save state. *Live*
+- [x] **6.10** Cut the status bar to words, words today and the save state. *Live*
 - [x] **6.11** Simplify Settings: remove Compact history, Scrollbars, account Refresh and theme
   Reload; put server address, your themes and your fonts under Advanced; open on Text. *Live*
 - [x] **6.12** Trim Reports: the 26-week chart, the sessions table and the second chapter table.

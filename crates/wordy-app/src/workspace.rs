@@ -29,6 +29,7 @@ use crate::app::{
     QUICK_OPEN_CONTEXT,
 };
 use crate::describe;
+use crate::describe::grouped;
 use crate::keys::{shortcut, with_shortcut};
 use crate::layout::{Layout, ScenePosition};
 use crate::lock;
@@ -2443,7 +2444,7 @@ impl Workspace {
 }
 
 pub fn words_label(n: usize) -> String {
-    format!("{n} {}", if n == 1 { "word" } else { "words" })
+    format!("{} {}", grouped(n as i64), if n == 1 { "word" } else { "words" })
 }
 
 fn words_today_label(n: i64) -> String {
@@ -2722,6 +2723,7 @@ mod tests {
         assert_eq!(words_label(0), "0 words");
         assert_eq!(words_label(1), "1 word");
         assert_eq!(words_label(2), "2 words");
+        assert_eq!(words_label(81_204), "81,204 words");
         assert_eq!(words_today_label(0), "0 words today");
         assert_eq!(words_today_label(1), "+1 word today");
         assert_eq!(words_today_label(-1), "-1 word today");

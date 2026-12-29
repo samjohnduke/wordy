@@ -27,18 +27,17 @@ pub enum Part {
     Comment,
     Link,
     Clear,
+    /// Tags and the word count never fold: a box open over either would close.
     Tags,
-    /// Never folds: with `Tags` gone, it is the way to them.
     Words,
     Status,
     Versions,
 }
 
 /// What an author misses least goes first.
-const FOLD_ORDER: [Part; 11] = [
+const FOLD_ORDER: [Part; 10] = [
     Part::Clear,
     Part::MoreMarks,
-    Part::Tags,
     Part::Link,
     Part::Versions,
     Part::Highlight,
@@ -141,7 +140,7 @@ mod tests {
         (Part::Comment, px(62.)),
         (Part::Link, px(32.)),
         (Part::Clear, px(38.)),
-        (Part::Tags, px(120.)),
+        (Part::Tags, px(60.)),
         (Part::Words, px(110.)),
         (Part::Status, px(42.)),
         (Part::Versions, px(76.)),
