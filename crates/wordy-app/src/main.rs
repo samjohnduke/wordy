@@ -32,6 +32,7 @@ fn main() {
         gpui_kit::init(cx);
         wordy_editor::init(cx);
         app::init(cx);
+        panels::bar::init(cx);
         let notice = updates::init(cx);
         app::open_main_window(notice, cx);
     });

@@ -4,7 +4,8 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Selectable as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -20,6 +21,7 @@ use wordy_export::{SnippetOptions, SnippetSize};
 
 use crate::app::{CloseFind, CloseTab, Find, FindNext, FindPrev, Replace, SharedProject, EDITOR_PANEL_CONTEXT};
 use crate::layout::ScenePosition;
+use crate::panels::bar::{bar, Part, BOX_CONTEXT};
 use crate::panels::card::NameCard;
 
 pub enum EditorPanelEvent {
@@ -48,7 +50,7 @@ struct FindBar {
     _subs: Vec<Subscription>,
 }
 
-/// The status / goal / tags / versions strip above a scene or note.
+/// The inputs behind a scene or note's word goal, tags and versions.
 struct MetaBar {
     goal: Entity<InputState>,
     tag: Entity<InputState>,
@@ -65,10 +67,10 @@ pub struct EditorPanel {
     find: Option<FindBar>,
     /// The card about the name the editor is pointing out.
     card: Option<NameCard>,
-    /// Transient message in the meta bar (e.g. "Snippet copied").
+    /// Transient message over the page (e.g. "Snippet copied").
     notice: Option<String>,
     _notice_task: Option<Task<()>>,
-    /// Focus mode hides the meta bar and dims paragraphs away from the caret.
+    /// Focus mode hides the bar and dims paragraphs away from the caret.
     focus_mode: bool,
     /// The only tab in the centre, so the tab bar needs its own close button.
     sole_tab: bool,
@@ -238,7 +240,7 @@ impl EditorPanel {
         self.meta_changed(cx);
     }
 
-    /// Show `text` in the meta bar for a few seconds.
+    /// Show `text` over the page for a few seconds.
     fn notify_user(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.notice = Some(text.into());
         cx.notify();
@@ -431,9 +433,9 @@ impl EditorPanel {
         self.meta_changed(cx);
     }
 
-    /// Formatting toolbar: block style, inline marks, highlight colour,
-    /// comment, link, clear. Every button reflects the style at the caret.
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Formatting, then the page's word count, tags, status and versions, in
+    /// one row. A sheet (no `meta`) has only the formatting.
+    fn render_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.focus_mode {
             return None;
         }
@@ -447,370 +449,367 @@ impl EditorPanel {
         let weak = cx.weak_entity();
         let ctx = Some(wordy_editor::KEY_CONTEXT);
 
-        let sep = || div().w(px(1.)).h(px(14.)).mx_1().bg(border);
-        let mark_button = |id: &'static str,
-                           label: &'static str,
-                           tip: &'static str,
-                           action: &dyn Action,
-                           on: bool,
-                           key: &'static str| {
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .compact()
-                .label(label)
-                .selected(on)
-                .tooltip_with_action(tip, action, ctx)
-                .on_click(run(&weak, move |e, _, cx| e.toggle_mark(key, cx)))
+        let mark_items: [MarkItem; 5] = [
+            ("B", "Bold", &ToggleBold, marks.bold, "bold"),
+            ("I", "Italic", &ToggleItalic, marks.italic, "italic"),
+            ("U", "Underline", &ToggleUnderline, marks.underline, "underline"),
+            ("S", "Strikethrough", &ToggleStrike, marks.strike, "strike"),
+            ("Aa", "Small caps", &ToggleSmallCaps, marks.smallcaps, "smallcaps"),
+        ];
+        let mark_buttons = |items: &[MarkItem]| {
+            h_flex()
+                .gap_0p5()
+                .children(items.iter().map(|&(label, tip, action, on, key)| {
+                    Button::new(key)
+                        .ghost()
+                        .xsmall()
+                        .compact()
+                        .label(label)
+                        .selected(on)
+                        .tooltip_with_action(tip, action, ctx)
+                        .on_click(run(&weak, move |e, _, cx| e.toggle_mark(key, cx)))
+                }))
+                .into_any_element()
         };
 
         let block_weak = weak.clone();
-        let block_menu = Button::new("tb-block")
-            .ghost()
-            .xsmall()
-            .label(block.label())
-            .tooltip("Paragraph style")
-            .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu;
-                for (b, action) in [
-                    (Block::Paragraph, &SetParagraph as &dyn Action),
-                    (Block::H1, &SetHeading1),
-                    (Block::H2, &SetHeading2),
-                    (Block::H3, &SetHeading3),
-                    (Block::Quote, &SetQuote),
-                ] {
-                    menu = menu.item(
-                        PopupMenuItem::new(b.label())
-                            .action(action.boxed_clone())
-                            .checked(b == block)
-                            .on_click(run(&block_weak, move |e, _, cx| {
-                                // `set_block` toggles a repeated style back to a
-                                // paragraph; picking the current one is a no-op.
-                                if e.current_block() != b || b == Block::Paragraph {
-                                    e.set_block(b, cx);
-                                }
-                            })),
-                    );
-                }
-                menu.separator().item(
-                    PopupMenuItem::new(Block::Break.label())
-                        .action(InsertSceneBreak.boxed_clone())
-                        .on_click(run(&block_weak, |e, _, cx| e.insert_scene_break(cx))),
-                )
-            });
-
         let hl_weak = weak.clone();
-        let hl_label = match highlight {
-            Some(h) => format!("Highlight · {}", h.label()),
-            None => "Highlight".to_string(),
-        };
-        let highlight_menu = Button::new("tb-highlight")
-            .ghost()
-            .xsmall()
-            .label(hl_label)
-            .selected(highlight.is_some())
-            .tooltip_with_action("Highlight colour (shortcut cycles)", &ToggleHighlight, ctx)
-            .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu;
-                for h in Highlight::ALL {
-                    menu = menu.item(
-                        PopupMenuItem::new(h.label())
-                            .checked(highlight == Some(h))
-                            .on_click(run(&hl_weak, move |e, _, cx| e.set_highlight(Some(h), cx))),
-                    );
-                }
-                menu.separator().item(
-                    PopupMenuItem::new("No highlight")
-                        .checked(highlight.is_none())
-                        .on_click(run(&hl_weak, |e, _, cx| e.set_highlight(None, cx))),
-                )
-            });
+        let left = vec![
+            (
+                Part::Block,
+                h_flex()
+                    .gap_1()
+                    .child(
+                        // One width for every style, so the row holds still as the caret moves.
+                        div().w(px(80.)).child(
+                            Button::new("tb-block")
+                                .ghost()
+                                .xsmall()
+                                .label(block.label())
+                                .tooltip("Paragraph style")
+                                .dropdown_menu(move |menu, _, _| block_menu(menu, block, &block_weak)),
+                        ),
+                    )
+                    .child(div().w(px(1.)).h(px(14.)).bg(border))
+                    .into_any_element(),
+            ),
+            (Part::Marks, mark_buttons(&mark_items[..3])),
+            (Part::MoreMarks, mark_buttons(&mark_items[3..])),
+            (
+                Part::Highlight,
+                Button::new("tb-highlight")
+                    .ghost()
+                    .xsmall()
+                    .label("Highlight")
+                    .selected(highlight.is_some())
+                    .tooltip_with_action("Highlight colour (shortcut cycles)", &ToggleHighlight, ctx)
+                    .dropdown_menu(move |menu, _, _| highlight_menu(menu, highlight, &hl_weak))
+                    .into_any_element(),
+            ),
+            (
+                Part::Comment,
+                Button::new("tb-comment")
+                    .ghost()
+                    .xsmall()
+                    .label("Comment")
+                    .tooltip_with_action("Add a comment on the selection", &AddComment, ctx)
+                    .on_click(run(&weak, |e, window, cx| e.add_comment(window, cx)))
+                    .into_any_element(),
+            ),
+            (
+                Part::Link,
+                Button::new("tb-link")
+                    .ghost()
+                    .xsmall()
+                    .label("Link")
+                    .selected(marks.link.is_some())
+                    .tooltip_with_action("Link to a scene, entity, or note", &InsertLink, ctx)
+                    .on_click(run(&weak, |e, window, cx| e.open_link_picker(window, cx)))
+                    .into_any_element(),
+            ),
+            (
+                Part::Clear,
+                Button::new("tb-clear")
+                    .ghost()
+                    .xsmall()
+                    .label("Clear")
+                    .tooltip_with_action("Clear formatting", &ClearFormatting, ctx)
+                    .on_click(run(&weak, |e, _, cx| e.clear_formatting(cx)))
+                    .into_any_element(),
+            ),
+        ];
 
+        let details = self.page_details();
+        let right = details.as_ref().map(|d| self.render_details(d, cx)).unwrap_or_default();
+
+        let mark_items = mark_items.map(|(_, name, action, on, key)| (name, action.boxed_clone(), on, key));
+        let link = marks.link.is_some();
+        let menu = move |away: &[Part]| {
+            if away.is_empty() && details.is_none() {
+                return None;
+            }
+            let away = away.to_vec();
+            let button = Button::new("tb-more")
+                .ghost()
+                .xsmall()
+                .icon(IconName::Ellipsis)
+                .tooltip("More")
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, cx| {
+                    let has = |part| away.contains(&part);
+                    if has(Part::Block) {
+                        let weak = weak.clone();
+                        menu = menu.submenu("Paragraph style", window, cx, move |menu, _, _| {
+                            block_menu(menu, block, &weak)
+                        });
+                    }
+                    for (ix, (name, action, on, key)) in mark_items.iter().enumerate() {
+                        if has(if ix < 3 { Part::Marks } else { Part::MoreMarks }) {
+                            let key = *key;
+                            menu = menu.item(
+                                PopupMenuItem::new(*name)
+                                    .action(action.boxed_clone())
+                                    .checked(*on)
+                                    .on_click(run(&weak, move |e, _, cx| e.toggle_mark(key, cx))),
+                            );
+                        }
+                    }
+                    if has(Part::Highlight) {
+                        let weak = weak.clone();
+                        menu = menu.submenu("Highlight", window, cx, move |menu, _, _| {
+                            highlight_menu(menu, highlight, &weak)
+                        });
+                    }
+                    if has(Part::Comment) {
+                        menu = menu.item(
+                            PopupMenuItem::new("Comment")
+                                .action(AddComment.boxed_clone())
+                                .on_click(run(&weak, |e, window, cx| e.add_comment(window, cx))),
+                        );
+                    }
+                    if has(Part::Link) {
+                        menu = menu.item(
+                            PopupMenuItem::new("Link")
+                                .action(InsertLink.boxed_clone())
+                                .checked(link)
+                                .on_click(run(&weak, |e, window, cx| e.open_link_picker(window, cx))),
+                        );
+                    }
+                    if has(Part::Clear) {
+                        menu = menu.item(
+                            PopupMenuItem::new("Clear formatting")
+                                .action(ClearFormatting.boxed_clone())
+                                .on_click(run(&weak, |e, _, cx| e.clear_formatting(cx))),
+                        );
+                    }
+                    let Some(details) = &details else {
+                        return menu;
+                    };
+                    if !menu.is_empty() {
+                        menu = menu.separator();
+                    }
+                    if let (true, Some(status)) = (has(Part::Status), details.status) {
+                        let weak = weak.clone();
+                        menu = menu.submenu("Scene status", window, cx, move |menu, _, _| {
+                            status_menu(menu, status, &weak)
+                        });
+                    }
+                    if has(Part::Versions) {
+                        let (weak, versions) = (weak.clone(), details.versions.clone());
+                        menu = menu.submenu(versions_label(&versions), window, cx, move |menu, window, cx| {
+                            versions_menu(menu, &versions, &weak, window, cx)
+                        });
+                    }
+                    let weak = weak.clone();
+                    menu.submenu("Snippet picture", window, cx, move |menu, _, _| {
+                        snippet_menu(menu, &weak)
+                    })
+                });
+            Some(button.into_any_element())
+        };
+
+        let row = div()
+            .w_full()
+            .border_b_1()
+            .border_color(border)
+            .child(bar(left, right, menu));
+        Some(
+            v_flex()
+                .w_full()
+                .child(row)
+                .children(self.render_version_label(cx))
+                .into_any_element(),
+        )
+    }
+
+    fn page_details(&self) -> Option<PageDetails> {
+        self.meta.as_ref()?;
+        let id = self.node?;
+        let node = self.project.project.node(id).ok()?;
+        Some(PageDetails {
+            status: (node.kind() == NodeKind::Scene).then(|| node.status()),
+            goal: node.word_goal().filter(|g| *g > 0),
+            tags: node.tags(),
+            versions: self.project.project.versions_for(id),
+        })
+    }
+
+    fn render_details(&self, details: &PageDetails, cx: &mut Context<Self>) -> Vec<(Part, AnyElement)> {
+        let Some(meta) = &self.meta else {
+            return Vec::new();
+        };
+        let weak = cx.weak_entity();
+        let mut right = Vec::new();
+
+        let tag_box = {
+            let (tags, input, weak) = (details.tags.clone(), meta.tag.clone(), weak.clone());
+            move |cx: &App| render_tags(&tags, &input, &weak, cx)
+        };
+        let words = self.word_count(cx);
+        let words_label = match details.goal {
+            Some(g) => format!("{words} / {g} · {}%", (words as i64 * 100 / g).min(999)),
+            None => format!("{words} words"),
+        };
+        let tags_popover = Popover::new("meta-tags-box")
+            .anchor(Anchor::TopRight)
+            .track_focus(&meta.tag.focus_handle(cx))
+            .trigger(
+                Button::new("meta-tags")
+                    .ghost()
+                    .xsmall()
+                    .label(tags_label(&details.tags))
+                    .tooltip("Tags"),
+            )
+            .content({
+                let tag_box = tag_box.clone();
+                move |_, _, cx| tag_box(cx)
+            });
+        right.push((Part::Tags, tags_popover.into_any_element()));
+
+        let goal = meta.goal.clone();
+        let words_popover = Popover::new("meta-words-box")
+            .anchor(Anchor::TopRight)
+            .track_focus(&meta.goal.focus_handle(cx))
+            .trigger(
+                Button::new("meta-words")
+                    .ghost()
+                    .xsmall()
+                    .label(words_label)
+                    .tooltip("Word goal and tags"),
+            )
+            .content(move |_, _, cx| {
+                v_flex()
+                    .key_context(BOX_CONTEXT)
+                    .gap_2()
+                    .text_xs()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().text_color(cx.theme().muted_foreground).child("Word goal"))
+                            .child(div().w(px(80.)).child(Input::new(&goal).xsmall())),
+                    )
+                    .child(tag_box(cx))
+            });
+        right.push((Part::Words, words_popover.into_any_element()));
+
+        if let Some(status) = details.status {
+            let weak = weak.clone();
+            right.push((
+                Part::Status,
+                Button::new("meta-status")
+                    .ghost()
+                    .xsmall()
+                    .label(status.label())
+                    .tooltip("Scene status")
+                    .dropdown_menu(move |menu, _, _| status_menu(menu, status, &weak))
+                    .into_any_element(),
+            ));
+        }
+
+        let versions = details.versions.clone();
+        right.push((
+            Part::Versions,
+            Button::new("meta-versions")
+                .ghost()
+                .xsmall()
+                .label(versions_label(&versions))
+                .tooltip("Saved versions of this page")
+                .dropdown_menu(move |menu, window, cx| versions_menu(menu, &versions, &weak, window, cx))
+                .into_any_element(),
+        ));
+        right
+    }
+
+    fn render_version_label(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (input, _) = self.meta.as_ref()?.version_label.as_ref()?;
+        let theme = cx.theme();
         Some(
             h_flex()
                 .w_full()
                 .items_center()
-                .gap_0p5()
-                .px_2()
-                .py_0p5()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .text_xs()
                 .border_b_1()
-                .border_color(border)
-                .child(block_menu)
-                .child(sep())
-                .child(mark_button("tb-bold", "B", "Bold", &ToggleBold, marks.bold, "bold"))
-                .child(mark_button(
-                    "tb-italic",
-                    "I",
-                    "Italic",
-                    &ToggleItalic,
-                    marks.italic,
-                    "italic",
-                ))
-                .child(mark_button(
-                    "tb-underline",
-                    "U",
-                    "Underline",
-                    &ToggleUnderline,
-                    marks.underline,
-                    "underline",
-                ))
-                .child(mark_button(
-                    "tb-strike",
-                    "S",
-                    "Strikethrough",
-                    &ToggleStrike,
-                    marks.strike,
-                    "strike",
-                ))
-                .child(mark_button(
-                    "tb-smallcaps",
-                    "Aa",
-                    "Small caps",
-                    &ToggleSmallCaps,
-                    marks.smallcaps,
-                    "smallcaps",
-                ))
-                .child(sep())
-                .child(highlight_menu)
-                .child(sep())
+                .border_color(theme.border)
                 .child(
-                    Button::new("tb-comment")
-                        .ghost()
-                        .xsmall()
-                        .label("Comment")
-                        .tooltip_with_action("Add a comment on the selection", &AddComment, ctx)
-                        .on_click(run(&weak, |e, window, cx| e.add_comment(window, cx))),
+                    div()
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .child("Save version as"),
                 )
                 .child(
-                    Button::new("tb-link")
-                        .ghost()
-                        .xsmall()
-                        .label("Link")
-                        .selected(marks.link.is_some())
-                        .tooltip_with_action("Link to a scene, entity, or note", &InsertLink, ctx)
-                        .on_click(run(&weak, |e, window, cx| e.open_link_picker(window, cx))),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .max_w(px(260.))
+                        .child(Input::new(input).small()),
                 )
-                .child(div().flex_1())
                 .child(
-                    Button::new("tb-clear")
+                    Button::new("ver-save")
+                        .primary()
+                        .xsmall()
+                        .label("Save")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let label = this
+                                .meta
+                                .as_ref()
+                                .and_then(|m| m.version_label.as_ref())
+                                .map(|(i, _)| i.read(cx).value().trim().to_string())
+                                .unwrap_or_default();
+                            this.save_version(&label, cx);
+                        })),
+                )
+                .child(
+                    Button::new("ver-cancel")
                         .ghost()
                         .xsmall()
-                        .label("Clear")
-                        .tooltip_with_action("Clear formatting", &ClearFormatting, ctx)
-                        .on_click(run(&weak, |e, _, cx| e.clear_formatting(cx))),
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_save_version(cx))),
                 )
                 .into_any_element(),
         )
     }
 
-    fn render_meta_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.focus_mode {
-            return None;
-        }
-        let meta = self.meta.as_ref()?;
-        let id = self.node?;
-        let node = self.project.project.node(id).ok()?;
+    fn render_notice(&self, cx: &App) -> Option<impl IntoElement> {
+        let notice = self.notice.clone()?;
         let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let is_scene = node.kind() == NodeKind::Scene;
-        let weak = cx.weak_entity();
-
-        let mut bar = h_flex()
-            .w_full()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .text_xs()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.secondary.opacity(0.4));
-
-        if is_scene {
-            let current = node.status();
-            let w = weak.clone();
-            bar = bar.child(
-                Button::new("meta-status")
-                    .ghost()
-                    .xsmall()
-                    .label(current.label())
-                    .tooltip("Scene status")
-                    .dropdown_menu(move |menu, _, _| {
-                        let mut menu = menu;
-                        for st in Status::ALL {
-                            let w = w.clone();
-                            menu = menu.item(PopupMenuItem::new(st.label()).checked(st == current).on_click(
-                                move |_, _, cx| w.update(cx, |p, cx| p.set_status(st, cx)).ok().unwrap_or(()),
-                            ));
-                        }
-                        menu
-                    }),
-            );
-        }
-
-        // Word goal
-        let words = self.word_count(cx);
-        let goal_txt = match node.word_goal() {
-            Some(g) if g > 0 => format!("{words} / {g} · {}%", (words as i64 * 100 / g).min(999)),
-            _ => format!("{words} words"),
-        };
-        bar = bar
-            .child(div().text_color(muted).child(goal_txt))
-            .child(div().w(px(64.)).child(Input::new(&meta.goal).xsmall()));
-
-        // Tags
-        let mut tags = h_flex().gap_1().items_center().flex_wrap();
-        for (ix, tag) in node.tags().into_iter().enumerate() {
-            let t = tag.clone();
-            tags = tags.child(
-                h_flex()
-                    .id(ElementId::Name(format!("tag-{ix}").into()))
-                    .items_center()
-                    .gap_0p5()
-                    .px_1p5()
-                    .rounded_full()
-                    .bg(theme.accent)
-                    .text_color(theme.accent_foreground)
-                    .child(format!("#{tag}"))
-                    .child(
-                        div()
-                            .text_color(muted)
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(theme.foreground))
-                            .child("×"),
-                    )
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove_tag(&t, cx))),
-            );
-        }
-        tags = tags.child(div().w(px(80.)).child(Input::new(&meta.tag).xsmall()));
-        bar = bar.child(tags).child(div().flex_1());
-
-        if let Some(notice) = &self.notice {
-            bar = bar.child(div().text_color(muted).child(notice.clone()));
-        }
-
-        // Snippet image of the selection.
-        let ws = weak.clone();
-        bar = bar.child(
-            Button::new("meta-snippet")
-                .ghost()
-                .xsmall()
-                .label("Snippet")
-                .tooltip("Copy the selected text as a shareable PNG card")
-                .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu;
-                    for (size, dark, label) in [
-                        (SnippetSize::Square, false, "Square · light"),
-                        (SnippetSize::Square, true, "Square · dark"),
-                        (SnippetSize::Wide, false, "Wide · light"),
-                        (SnippetSize::Wide, true, "Wide · dark"),
-                    ] {
-                        let w = ws.clone();
-                        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                            w.update(cx, |p, cx| p.make_snippet(size, dark, cx)).ok().unwrap_or(())
-                        }));
-                    }
-                    menu
-                }),
-        );
-
-        // Versions
-        let versions = self.project.project.versions_for(id);
-        let count = versions.len();
-        let w = weak.clone();
-        bar = bar.child(
-            Button::new("meta-versions")
-                .ghost()
-                .xsmall()
-                .label(if count == 0 {
-                    "Versions".to_string()
-                } else {
-                    format!("Versions ({count})")
-                })
-                .tooltip("Saved versions of this body")
-                .dropdown_menu(move |menu, window, cx| {
-                    let w0 = w.clone();
-                    let mut menu = menu.item(PopupMenuItem::new("Save version…").on_click(move |_, window, cx| {
-                        w0.update(cx, |p, cx| p.begin_save_version(window, cx))
-                            .ok()
-                            .unwrap_or(())
-                    }));
-                    if !versions.is_empty() {
-                        menu = menu.separator();
-                    }
-                    for v in versions.iter().cloned() {
-                        let when = wordy_doc::chrono::DateTime::from_timestamp_millis(v.created)
-                            .map(|d| {
-                                d.with_timezone(&wordy_doc::chrono::Local)
-                                    .format("%b %-d, %H:%M")
-                                    .to_string()
-                            })
-                            .unwrap_or_default();
-                        let label = format!("{} · {when}", v.label);
-                        let w = w.clone();
-                        menu = menu.submenu(label, window, cx, move |menu, _, _| {
-                            let (v1, v2, v3) = (v.clone(), v.clone(), v.clone());
-                            let (w1, w2, w3) = (w.clone(), w.clone(), w.clone());
-                            menu.item(PopupMenuItem::new("View").on_click(move |_, _, cx| {
-                                w1.update(cx, |_, cx| cx.emit(EditorPanelEvent::ViewVersion(v1.clone())))
-                                    .ok()
-                                    .unwrap_or(())
-                            }))
-                            .item(PopupMenuItem::new("Restore").on_click(move |_, _, cx| {
-                                w2.update(cx, |p, cx| p.restore_version(&v2, cx)).ok().unwrap_or(())
-                            }))
-                            .separator()
-                            .item(PopupMenuItem::new("Delete…").on_click(move |_, window, cx| {
-                                w3.update(cx, |p, cx| p.ask_to_delete_version(&v3, window, cx))
-                                    .ok()
-                                    .unwrap_or(())
-                            }))
-                        });
-                    }
-                    menu
-                }),
-        );
-
-        let mut out = v_flex().w_full().child(bar);
-        if let Some((input, _)) = &meta.version_label {
-            out = out.child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .text_xs()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(div().text_color(muted).child("Save version as"))
-                    .child(div().w(px(260.)).child(Input::new(input).small()))
-                    .child(
-                        Button::new("ver-save")
-                            .primary()
-                            .xsmall()
-                            .label("Save")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let label = this
-                                    .meta
-                                    .as_ref()
-                                    .and_then(|m| m.version_label.as_ref())
-                                    .map(|(i, _)| i.read(cx).value().trim().to_string())
-                                    .unwrap_or_default();
-                                this.save_version(&label, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("ver-cancel")
-                            .ghost()
-                            .xsmall()
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_save_version(cx))),
-                    ),
-            );
-        }
-        Some(out.into_any_element())
+        Some(
+            div()
+                .absolute()
+                .top_2()
+                .right_5()
+                .max_w(relative(0.8))
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(notice),
+        )
     }
 
     /// Push the current entity list into the editor (names changed somewhere).
@@ -883,7 +882,7 @@ impl EditorPanel {
         cx.emit(EditorPanelEvent::KeepOpen(id));
     }
 
-    /// Focus mode: no meta bar, inactive paragraphs dimmed.
+    /// Focus mode: no bar, inactive paragraphs dimmed.
     pub fn set_focus_mode(&mut self, on: bool, cx: &mut Context<Self>) {
         self.focus_mode = on;
         self.dismiss_name_card(cx);
@@ -1186,14 +1185,21 @@ impl Render for EditorPanel {
                     }
                 }))
                 .children(self.render_find_bar(cx))
-                .children(self.render_toolbar(cx))
-                .children(self.render_meta_bar(cx))
+                .children(self.render_bar(cx))
                 .children(
                     self.card
                         .as_ref()
                         .map(|card| card.render(&editor, !self.focus_mode, cx)),
                 )
-                .child(div().flex_1().min_h_0().w_full().child(editor))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(editor)
+                        .children(self.render_notice(cx)),
+                )
                 .into_any_element(),
             None => div()
                 .size_full()
@@ -1219,6 +1225,195 @@ fn keep_current_text(project: &Project, v: &Version) -> anyhow::Result<()> {
         project.save_version(v.node, &format!("Before restoring {}", v.label))?;
     }
     Ok(())
+}
+
+/// Short label, full name, action, whether it is on at the caret, mark key.
+type MarkItem<'a> = (&'static str, &'static str, &'a dyn Action, bool, &'static str);
+
+/// What the bar shows about a scene or note, beside its formatting.
+struct PageDetails {
+    /// Scenes only.
+    status: Option<Status>,
+    goal: Option<i64>,
+    tags: Vec<String>,
+    versions: Vec<Version>,
+}
+
+fn block_menu(mut menu: PopupMenu, block: Block, weak: &WeakEntity<EditorPanel>) -> PopupMenu {
+    for (b, action) in [
+        (Block::Paragraph, &SetParagraph as &dyn Action),
+        (Block::H1, &SetHeading1),
+        (Block::H2, &SetHeading2),
+        (Block::H3, &SetHeading3),
+        (Block::Quote, &SetQuote),
+    ] {
+        menu = menu.item(
+            PopupMenuItem::new(b.label())
+                .action(action.boxed_clone())
+                .checked(b == block)
+                .on_click(run(weak, move |e, _, cx| {
+                    // `set_block` toggles a repeated style back to a
+                    // paragraph; picking the current one is a no-op.
+                    if e.current_block() != b || b == Block::Paragraph {
+                        e.set_block(b, cx);
+                    }
+                })),
+        );
+    }
+    menu.separator().item(
+        PopupMenuItem::new(Block::Break.label())
+            .action(InsertSceneBreak.boxed_clone())
+            .on_click(run(weak, |e, _, cx| e.insert_scene_break(cx))),
+    )
+}
+
+fn highlight_menu(mut menu: PopupMenu, highlight: Option<Highlight>, weak: &WeakEntity<EditorPanel>) -> PopupMenu {
+    for h in Highlight::ALL {
+        menu = menu.item(
+            PopupMenuItem::new(h.label())
+                .checked(highlight == Some(h))
+                .on_click(run(weak, move |e, _, cx| e.set_highlight(Some(h), cx))),
+        );
+    }
+    menu.separator().item(
+        PopupMenuItem::new("No highlight")
+            .checked(highlight.is_none())
+            .on_click(run(weak, |e, _, cx| e.set_highlight(None, cx))),
+    )
+}
+
+fn status_menu(mut menu: PopupMenu, current: Status, weak: &WeakEntity<EditorPanel>) -> PopupMenu {
+    for st in Status::ALL {
+        let w = weak.clone();
+        menu = menu.item(
+            PopupMenuItem::new(st.label())
+                .checked(st == current)
+                .on_click(move |_, _, cx| w.update(cx, |p, cx| p.set_status(st, cx)).ok().unwrap_or(())),
+        );
+    }
+    menu
+}
+
+fn snippet_menu(mut menu: PopupMenu, weak: &WeakEntity<EditorPanel>) -> PopupMenu {
+    for (size, dark, label) in [
+        (SnippetSize::Square, false, "Square · light"),
+        (SnippetSize::Square, true, "Square · dark"),
+        (SnippetSize::Wide, false, "Wide · light"),
+        (SnippetSize::Wide, true, "Wide · dark"),
+    ] {
+        let w = weak.clone();
+        menu = menu.item(
+            PopupMenuItem::new(label)
+                .on_click(move |_, _, cx| w.update(cx, |p, cx| p.make_snippet(size, dark, cx)).ok().unwrap_or(())),
+        );
+    }
+    menu
+}
+
+fn versions_label(versions: &[Version]) -> String {
+    match versions.len() {
+        0 => "Versions".to_string(),
+        n => format!("Versions ({n})"),
+    }
+}
+
+fn versions_menu(
+    menu: PopupMenu,
+    versions: &[Version],
+    weak: &WeakEntity<EditorPanel>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let w0 = weak.clone();
+    let mut menu = menu.item(PopupMenuItem::new("Save version…").on_click(move |_, window, cx| {
+        w0.update(cx, |p, cx| p.begin_save_version(window, cx))
+            .ok()
+            .unwrap_or(())
+    }));
+    if !versions.is_empty() {
+        menu = menu.separator();
+    }
+    for v in versions.iter().cloned() {
+        let when = wordy_doc::chrono::DateTime::from_timestamp_millis(v.created)
+            .map(|d| {
+                d.with_timezone(&wordy_doc::chrono::Local)
+                    .format("%b %-d, %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default();
+        let label = format!("{} · {when}", v.label);
+        let w = weak.clone();
+        menu = menu.submenu(label, window, cx, move |menu, _, _| {
+            let (v1, v2, v3) = (v.clone(), v.clone(), v.clone());
+            let (w1, w2, w3) = (w.clone(), w.clone(), w.clone());
+            menu.item(PopupMenuItem::new("View").on_click(move |_, _, cx| {
+                w1.update(cx, |_, cx| cx.emit(EditorPanelEvent::ViewVersion(v1.clone())))
+                    .ok()
+                    .unwrap_or(())
+            }))
+            .item(
+                PopupMenuItem::new("Restore")
+                    .on_click(move |_, _, cx| w2.update(cx, |p, cx| p.restore_version(&v2, cx)).ok().unwrap_or(())),
+            )
+            .separator()
+            .item(PopupMenuItem::new("Delete…").on_click(move |_, window, cx| {
+                w3.update(cx, |p, cx| p.ask_to_delete_version(&v3, window, cx))
+                    .ok()
+                    .unwrap_or(())
+            }))
+        });
+    }
+    menu
+}
+
+/// The tags themselves while they are short, else how many there are.
+fn tags_label(tags: &[String]) -> String {
+    let all = tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ");
+    match all.chars().count() {
+        0 => "Tags".to_string(),
+        1..=24 => all,
+        _ => format!("Tags ({})", tags.len()),
+    }
+}
+
+fn render_tags(
+    tags: &[String],
+    input: &Entity<InputState>,
+    weak: &WeakEntity<EditorPanel>,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let (muted, foreground) = (theme.muted_foreground, theme.foreground);
+    h_flex()
+        .key_context(BOX_CONTEXT)
+        .max_w(px(240.))
+        .gap_1()
+        .items_center()
+        .flex_wrap()
+        .text_xs()
+        .children(tags.iter().enumerate().map(|(ix, tag)| {
+            let (weak, t) = (weak.clone(), tag.clone());
+            h_flex()
+                .id(ElementId::Name(format!("tag-{ix}").into()))
+                .items_center()
+                .gap_0p5()
+                .px_1p5()
+                .rounded_full()
+                .bg(theme.accent)
+                .text_color(theme.accent_foreground)
+                .child(format!("#{tag}"))
+                .child(
+                    div()
+                        .text_color(muted)
+                        .hover(move |s| s.text_color(foreground))
+                        .child("×"),
+                )
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    weak.update(cx, |p, cx| p.remove_tag(&t, cx)).ok();
+                })
+        }))
+        .child(div().w(px(80.)).child(Input::new(input).xsmall()))
 }
 
 /// A toolbar click handler: hand focus back to the page so typing continues
