@@ -29,7 +29,7 @@ use crate::app::{
 use crate::layout::{Layout, ScenePosition};
 use crate::lock;
 use crate::panels::editor::{EditorPanel, EditorPanelEvent};
-use crate::panels::empty::{EmptyCenter, EmptyCenterEvent, WordyDockRenderer};
+use crate::panels::empty::{self, EmptyCenter, EmptyCenterEvent, WordyDockRenderer};
 use crate::panels::home::{HomeEvent, HomePanel};
 use crate::panels::reference::{ReferenceEvent, ReferencePanel};
 use crate::panels::settings::{Section, SettingsEvent, SettingsPanel};
@@ -295,7 +295,7 @@ pub struct Workspace {
     reference: Entity<ReferencePanel>,
     /// Right-dock tab: the sheet of the entity in the active editor.
     sheet: Entity<SheetPanel>,
-    /// Overlaid on the centre while no tab is open.
+    /// Fills the centre while no tab is open.
     empty: Entity<EmptyCenter>,
     home: Option<Entity<HomePanel>>,
     settings: Option<Entity<SettingsPanel>>,
@@ -436,6 +436,7 @@ impl Workspace {
         );
         let empty_sub = cx.subscribe_in(&empty, window, |this, _, ev: &EmptyCenterEvent, window, cx| match ev {
             EmptyCenterEvent::Open { id, space, has_body } => this.jump_to(*id, *space, *has_body, window, cx),
+            EmptyCenterEvent::StartWriting => this.start_writing(window, cx),
         });
         let sheet_sub = cx.subscribe_in(&sheet, window, |this, sheet, ev: &SheetEvent, window, cx| match ev {
             SheetEvent::Changed => {
@@ -1234,6 +1235,21 @@ impl Workspace {
         self.layout_changed(cx);
         self.reveal_sheet(id, window, cx);
         cx.notify();
+    }
+
+    fn start_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
+        match empty::first_scene(&self.project.project) {
+            Ok(Some(scene)) => {
+                self.on_tree_changed(cx);
+                self.set_space(Space::Manuscript, cx);
+                self.open_node(scene, window, cx);
+            }
+            Ok(None) => {}
+            Err(e) => tracing::error!("start writing: {e:#}"),
+        }
     }
 
     fn close_nodes(&mut self, ids: Vec<TreeID>, window: &mut Window, cx: &mut Context<Self>) {

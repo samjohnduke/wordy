@@ -1,18 +1,21 @@
-//! What the centre shows when no tab is open: a short line and a search box
-//! that jumps to any scene, entity or note. It is not a panel, so it carries
-//! no tab bar; the dock renderer overlays it on an empty centre.
+//! What the centre shows when no tab is open: a button that starts an empty
+//! book, else a short line and a search box that jumps to any scene, note or
+//! World page. It is not a panel, so it carries no tab bar; the dock renderer
+//! draws it in the empty centre.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
+use anyhow::Result;
 use gpui_kit::base::dock::{DockArea, DockAreaRenderer, DockContext, NodeId, PanelState, PanelView, TabGroupRenderer};
 use gpui_kit::base::ResizeHandleContext;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::DockSkin;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use wordy_doc::{Space, TreeID};
+use wordy_doc::{NodeKind, Project, Space, TreeID};
 
 use crate::app::SharedProject;
 use crate::workspace::match_rank;
@@ -24,14 +27,56 @@ const EMPTY_LIMIT: usize = 8;
 pub enum EmptyCenterEvent {
     /// A match was chosen; the workspace opens it like a palette hit.
     Open { id: TreeID, space: Space, has_body: bool },
+    /// Make the first chapter and scene, and open the scene.
+    StartWriting,
+}
+
+/// What the empty centre offers.
+#[derive(Debug, PartialEq, Eq)]
+enum Offer {
+    StartWriting,
+    PickAPage,
+    /// Someone else's book, with nothing in it yet.
+    NothingYet,
+}
+
+fn offer(project: &Project, read_only: bool) -> Offer {
+    let unwritten = project.children(project.root(Space::Manuscript)).is_empty();
+    match (unwritten, read_only) {
+        (true, false) => Offer::StartWriting,
+        (true, true) if project.all_nodes().is_empty() => Offer::NothingYet,
+        _ => Offer::PickAPage,
+    }
+}
+
+/// Give an empty manuscript its first chapter and scene, and return the
+/// scene. `None` when the manuscript already has something in it.
+pub fn first_scene(project: &Project) -> Result<Option<TreeID>> {
+    let root = project.root(Space::Manuscript);
+    if !project.children(root).is_empty() {
+        return Ok(None);
+    }
+    let chapter = project.create_node(root, NodeKind::Chapter, "Chapter 1")?;
+    let scene = project.create_node(chapter, NodeKind::Scene, "Scene 1")?;
+    project.commit_meta();
+    Ok(Some(scene))
 }
 
 struct Hit {
     id: TreeID,
     title: String,
-    kind: &'static str,
+    kind: NodeKind,
     space: Space,
     has_body: bool,
+}
+
+impl Hit {
+    fn detail(&self) -> String {
+        match self.kind {
+            NodeKind::Entity => self.space.label().to_string(),
+            kind => format!("{} · {}", self.space.label(), kind.as_str()),
+        }
+    }
 }
 
 pub struct EmptyCenter {
@@ -40,12 +85,14 @@ pub struct EmptyCenter {
     selected: usize,
     /// Set by the workspace: true only while no editor or Home tab is open.
     shown: bool,
+    /// Holds the keyboard while there is no search box to type in.
+    focus: FocusHandle,
     _sub: Subscription,
 }
 
 impl EmptyCenter {
     pub fn new(project: SharedProject, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Jump to a scene, entity, or note…"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Jump to a scene, note or World page…"));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
                 this.selected = 0;
@@ -59,6 +106,7 @@ impl EmptyCenter {
             input,
             selected: 0,
             shown: false,
+            focus: cx.focus_handle(),
             _sub: sub,
         }
     }
@@ -74,8 +122,17 @@ impl EmptyCenter {
         }
     }
 
-    /// Put the caret in the search box with the last query cleared.
+    fn offer(&self) -> Offer {
+        offer(&self.project.project, self.project.read_only())
+    }
+
+    /// Put the caret in the search box, if there is one, with the last query
+    /// cleared.
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.offer() != Offer::PickAPage {
+            window.focus(&self.focus, cx);
+            return;
+        }
         self.selected = 0;
         self.input.update(cx, |s, cx| {
             s.set_value("", window, cx);
@@ -104,7 +161,7 @@ impl EmptyCenter {
                 Hit {
                     id,
                     title,
-                    kind: kind.as_str(),
+                    kind,
                     space: n.space(),
                     has_body: kind.has_body(),
                 },
@@ -157,7 +214,7 @@ impl Render for EmptyCenter {
             .into_iter()
             .enumerate()
             .map(|(ix, hit)| {
-                let detail = format!("{} · {}", hit.space.label(), hit.kind);
+                let detail = hit.detail();
                 h_flex()
                     .id(ElementId::Name(format!("empty-hit-{ix}").into()))
                     .w_full()
@@ -189,9 +246,16 @@ impl Render for EmptyCenter {
             })
             .collect();
         let none = searching && rows.is_empty();
+        let offer = self.offer();
+        let line = match offer {
+            Offer::StartWriting => "Your book starts here, with Chapter 1 and a blank scene.",
+            Offer::PickAPage => "Pick a page from the sidebar, or search.",
+            Offer::NothingYet => "There is nothing in this book yet.",
+        };
 
         v_flex()
             .id("empty-center")
+            .track_focus(&self.focus)
             .size_full()
             .items_center()
             .justify_center()
@@ -210,40 +274,45 @@ impl Render for EmptyCenter {
                 this.step(delta, cx);
                 cx.stop_propagation();
             }))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
-                    .child("Nothing open. Pick something from the sidebar, or search."),
-            )
-            .child(
-                v_flex()
-                    .w(px(440.))
-                    .max_w_full()
-                    .gap_1()
-                    .child(Input::new(&self.input).small())
-                    .when(searching, |d| {
-                        d.child(
-                            v_flex()
-                                .w_full()
-                                .p_1()
-                                .gap_1()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(border)
-                                .bg(popover)
-                                .children(rows)
-                                .when(none, |d| {
-                                    d.child(div().px_2().py_1().text_sm().text_color(muted).child("No matches."))
-                                }),
-                        )
-                    }),
-            )
+            .child(div().text_sm().text_color(muted).child(line))
+            .when(offer == Offer::StartWriting, |d| {
+                d.child(
+                    Button::new("start-writing")
+                        .primary()
+                        .label("Start writing")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EmptyCenterEvent::StartWriting))),
+                )
+            })
+            .when(offer == Offer::PickAPage, |d| {
+                d.child(
+                    v_flex()
+                        .w(px(440.))
+                        .max_w_full()
+                        .gap_1()
+                        .child(Input::new(&self.input).small())
+                        .when(searching, |d| {
+                            d.child(
+                                v_flex()
+                                    .w_full()
+                                    .p_1()
+                                    .gap_1()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(popover)
+                                    .children(rows)
+                                    .when(none, |d| {
+                                        d.child(div().px_2().py_1().text_sm().text_color(muted).child("No matches."))
+                                    }),
+                            )
+                        }),
+                )
+            })
     }
 }
 
 /// The app's dock appearance: gpui-component's skin, plus the empty-centre
-/// view laid over the centre while no tab is open and Wordy's own tab bars
+/// view in the centre while no tab is open and Wordy's own tab bars
 /// (see `panels::tabs`). Every other hook is the skin's.
 pub struct WordyDockRenderer {
     skin: Rc<DockSkin>,
@@ -263,15 +332,19 @@ impl DockAreaRenderer for WordyDockRenderer {
     }
 
     fn split_frame(&self, node: NodeId, axis: Axis, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-        self.skin.split_frame(node, axis, window, cx)
-    }
-
-    fn center_frame(&self, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-        let frame = self.skin.center_frame(window, cx).relative();
+        // The centre with no tabs is a bare split, and the split's background
+        // hides anything drawn behind it in `center_frame`.
+        let frame = self.skin.split_frame(node, axis, window, cx);
         if !self.empty.read(cx).shown() {
             return frame;
         }
-        frame.child(div().absolute().inset_0().size_full().child(self.empty.clone()))
+        frame
+            .relative()
+            .child(div().absolute().inset_0().size_full().child(self.empty.clone()))
+    }
+
+    fn center_frame(&self, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        self.skin.center_frame(window, cx)
     }
 
     fn render_split_handle(
@@ -296,5 +369,35 @@ impl DockAreaRenderer for WordyDockRenderer {
             self.skin.tab_group_renderer(),
             self.area.clone(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{first_scene, offer, NodeKind, Offer, Project, Space};
+
+    #[test]
+    fn an_empty_book_starts_with_one_chapter_and_scene() {
+        let p = Project::new_in_memory("t").unwrap();
+        assert_eq!(offer(&p, false), Offer::StartWriting);
+
+        let scene = first_scene(&p).unwrap().unwrap();
+        assert_eq!(p.manuscript_scenes(), [scene]);
+        let chapter = p.node(scene).unwrap().parent().unwrap();
+        assert_eq!(p.node(chapter).unwrap().title(), "Chapter 1");
+        assert_eq!(p.children(p.root(Space::Manuscript)), [chapter]);
+
+        assert_eq!(offer(&p, false), Offer::PickAPage);
+        assert_eq!(first_scene(&p).unwrap(), None);
+        assert_eq!(p.manuscript_scenes(), [scene]);
+    }
+
+    #[test]
+    fn a_view_only_book_is_never_offered_a_first_chapter() {
+        let p = Project::new_in_memory("t").unwrap();
+        assert_eq!(offer(&p, true), Offer::NothingYet);
+        p.create_node(p.root(Space::Notes), NodeKind::Note, "Plan").unwrap();
+        assert_eq!(offer(&p, true), Offer::PickAPage);
+        assert_eq!(offer(&p, false), Offer::StartWriting);
     }
 }
