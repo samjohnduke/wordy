@@ -1,12 +1,23 @@
 //! Per-project window layout, saved next to the project as `layout.json`.
 //! Derived state: safe to delete, and never synced.
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use wordy_doc::TreeID;
+use wordy_doc::{Project, TreeID};
 
 pub const LAYOUT_FILE: &str = "layout.json";
+
+/// Where the writer was in one scene.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ScenePosition {
+    /// Code points into the text.
+    pub caret: usize,
+    /// Pixels from the top of the page.
+    pub scroll: f32,
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -32,6 +43,8 @@ pub struct Layout {
     pub focus_mode: bool,
     /// Collapsed containers in the sidebar trees.
     pub collapsed: Vec<String>,
+    /// By `TreeID` string, for open and closed scenes alike.
+    pub positions: BTreeMap<String, ScenePosition>,
 }
 
 impl Layout {
@@ -51,6 +64,25 @@ impl Layout {
         wordy_doc::storage::write_atomic(&dir.join(LAYOUT_FILE), text.as_bytes())
     }
 
+    /// `positions` as stored, without scenes that are gone or in Trash.
+    pub fn store_positions(
+        positions: &HashMap<TreeID, ScenePosition>,
+        project: &Project,
+    ) -> BTreeMap<String, ScenePosition> {
+        positions
+            .iter()
+            .filter(|(id, _)| project.is_live(**id))
+            .map(|(id, pos)| (id.to_string(), *pos))
+            .collect()
+    }
+
+    pub fn load_positions(&self) -> HashMap<TreeID, ScenePosition> {
+        self.positions
+            .iter()
+            .filter_map(|(id, pos)| Some((TreeID::try_from(id.as_str()).ok()?, *pos)))
+            .collect()
+    }
+
     pub fn ids(list: &[String]) -> Vec<TreeID> {
         list.iter().filter_map(|s| TreeID::try_from(s.as_str()).ok()).collect()
     }
@@ -59,6 +91,7 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wordy_doc::{NodeKind, Space};
 
     #[test]
     fn round_trip_and_tolerates_missing_fields() {
@@ -76,9 +109,30 @@ mod tests {
         let partial = Layout::load(&dir).unwrap();
         assert_eq!(partial.space, "notes");
         assert!(partial.tabs.is_empty());
+        assert!(partial.positions.is_empty());
         std::fs::write(dir.join(LAYOUT_FILE), "not json").unwrap();
         assert_eq!(Layout::load(&dir), None);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn scene_positions_survive_a_relaunch_until_the_scene_goes() {
+        let p = Project::new_in_memory("t").unwrap();
+        let root = p.root(Space::Manuscript);
+        let kept = p.create_node(root, NodeKind::Scene, "Dawn").unwrap();
+        let trashed = p.create_node(root, NodeKind::Scene, "Dusk").unwrap();
+        p.trash_node(trashed).unwrap();
+        let pos = ScenePosition {
+            caret: 120,
+            scroll: 843.5,
+        };
+        let layout = Layout {
+            positions: Layout::store_positions(&HashMap::from([(kept, pos), (trashed, pos)]), &p),
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&layout).unwrap();
+        let back: Layout = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.load_positions(), HashMap::from([(kept, pos)]));
     }
 
     fn tempfile_dir() -> std::path::PathBuf {

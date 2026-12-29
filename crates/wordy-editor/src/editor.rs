@@ -714,6 +714,19 @@ impl ProseEditor {
         self.paras.clone()
     }
 
+    /// The caret, in code points, and how far the page is scrolled.
+    pub fn view_position(&self) -> (usize, Pixels) {
+        (self.sel.head, self.scroll_y)
+    }
+
+    /// Go back to an earlier `view_position`. The caret is clamped here, the
+    /// scroll at the next layout.
+    pub fn set_view_position(&mut self, caret: usize, scroll: Pixels, cx: &mut Context<Self>) {
+        self.set_selection(Selection::caret(caret), cx);
+        self.scroll_y = scroll;
+        self.scroll_to_cursor = false;
+    }
+
     /// Toggle typewriter scrolling and re-centre the caret.
     pub fn set_typewriter(&mut self, on: bool, cx: &mut Context<Self>) {
         self.typewriter = on;

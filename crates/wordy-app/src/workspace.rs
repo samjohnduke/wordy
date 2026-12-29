@@ -26,7 +26,7 @@ use crate::app::{
     SharedProject, ShowHome, ShowSettings, SpaceManuscript, SpaceNotes, SpaceWorld, ToggleFocusMode, ToggleReference,
     ToggleSpellcheck, ToggleTheme, ToggleTypewriter, QUICK_OPEN_CONTEXT,
 };
-use crate::layout::Layout;
+use crate::layout::{Layout, ScenePosition};
 use crate::panels::editor::{EditorPanel, EditorPanelEvent};
 use crate::panels::empty::{EmptyCenter, EmptyCenterEvent, WordyDockRenderer};
 use crate::panels::home::{HomeEvent, HomePanel};
@@ -290,6 +290,9 @@ pub struct Workspace {
     editors: HashMap<TreeID, Entity<EditorPanel>>,
     /// Open editor tabs in opening order, for Ctrl-Tab cycling.
     tab_order: Vec<TreeID>,
+    /// Where each scene was left. An open scene's entry is only as fresh as
+    /// its last close; `scene_positions` has the current ones.
+    positions: HashMap<TreeID, ScenePosition>,
     active: Option<TreeID>,
     /// Focus mode: rail, status bar and both docks hidden; meta bars gone;
     /// paragraphs away from the caret dimmed.
@@ -460,6 +463,7 @@ impl Workspace {
             sync,
             editors: HashMap::new(),
             tab_order: Vec::new(),
+            positions: HashMap::new(),
             active: None,
             focus_mode: false,
             docks_before_focus: (true, false),
@@ -524,7 +528,28 @@ impl Workspace {
             typewriter: self.typewriter,
             focus_mode: self.focus_mode,
             collapsed: sidebar.collapsed_ids().iter().map(|id| id.to_string()).collect(),
+            positions: Layout::store_positions(&self.scene_positions(cx), &self.project.project),
         }
+    }
+
+    fn scene_positions(&self, cx: &App) -> HashMap<TreeID, ScenePosition> {
+        let mut positions = self.positions.clone();
+        positions.extend(
+            self.editors
+                .iter()
+                .filter_map(|(id, panel)| Some((*id, panel.read(cx).position(cx)?))),
+        );
+        positions
+    }
+
+    /// Drop a tab's editor, remembering where the writer was in it.
+    fn take_editor(&mut self, id: TreeID, cx: &App) -> Option<Entity<EditorPanel>> {
+        let panel = self.editors.remove(&id)?;
+        self.tab_order.retain(|t| *t != id);
+        if let Some(position) = panel.read(cx).position(cx) {
+            self.positions.insert(id, position);
+        }
+        Some(panel)
     }
 
     /// Something layout-ish changed: write `layout.json` after a short pause.
@@ -641,6 +666,7 @@ impl Workspace {
             .collect();
         self.sidebar.update(cx, |s, cx| s.set_collapsed(collapsed, cx));
         self.typewriter = layout.typewriter;
+        self.positions = layout.load_positions();
         if layout.home_open {
             self.show_home(window, cx);
         }
@@ -1105,8 +1131,7 @@ impl Workspace {
                     cx.notify();
                 }
                 EditorPanelEvent::Closed => {
-                    this.editors.remove(&id);
-                    this.tab_order.retain(|t| *t != id);
+                    this.take_editor(id, cx);
                     if this.active == Some(id) {
                         this.active = None;
                     }
@@ -1122,9 +1147,13 @@ impl Workspace {
         self.editors.insert(id, panel.clone());
         self.tab_order.push(id);
         let (focus_mode, typewriter) = (self.focus_mode, self.typewriter);
+        let position = self.positions.get(&id).copied();
         panel.update(cx, |p, cx| {
             p.set_focus_mode(focus_mode, cx);
             p.set_typewriter(typewriter, cx);
+            if let Some(position) = position {
+                p.set_position(position, cx);
+            }
         });
 
         let pid = PanelId::from(panel.entity_id());
@@ -1140,8 +1169,7 @@ impl Workspace {
     }
 
     fn close_node(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(panel) = self.editors.remove(&id) {
-            self.tab_order.retain(|t| *t != id);
+        if let Some(panel) = self.take_editor(id, cx) {
             self.dock.update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
         }
         if self.active == Some(id) {
@@ -1298,8 +1326,7 @@ impl Workspace {
         let ix = items.iter().position(|i| *i == cur).unwrap_or(0);
         match cur {
             Tab::Node(id) => {
-                if let Some(panel) = self.editors.remove(&id) {
-                    self.tab_order.retain(|t| *t != id);
+                if let Some(panel) = self.take_editor(id, cx) {
                     self.dock.update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
                 }
                 self.active = None;

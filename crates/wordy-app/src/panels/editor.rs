@@ -19,6 +19,7 @@ use wordy_editor::{
 use wordy_export::{SnippetOptions, SnippetSize};
 
 use crate::app::{CloseFind, CloseTab, Find, FindNext, FindPrev, Replace, SharedProject, EDITOR_PANEL_CONTEXT};
+use crate::layout::ScenePosition;
 
 pub enum EditorPanelEvent {
     /// The body changed.
@@ -820,6 +821,20 @@ impl EditorPanel {
     pub fn set_typewriter(&mut self, on: bool, cx: &mut Context<Self>) {
         if let Some(editor) = &self.editor {
             editor.update(cx, |e, cx| e.set_typewriter(on, cx));
+        }
+    }
+
+    pub fn position(&self, cx: &App) -> Option<ScenePosition> {
+        let (caret, scroll) = self.editor.as_ref()?.read(cx).view_position();
+        Some(ScenePosition {
+            caret,
+            scroll: scroll.into(),
+        })
+    }
+
+    pub fn set_position(&self, position: ScenePosition, cx: &mut App) {
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |e, cx| e.set_view_position(position.caret, px(position.scroll), cx));
         }
     }
 
