@@ -10,6 +10,7 @@ use wordy_doc::{Block, Highlight, Marks, Paragraph as DocParagraph};
 
 use crate::compile::Compiled;
 
+const MANUSCRIPT_SEPARATOR: &str = "#";
 const FONT: &str = "Times New Roman";
 /// Half-points.
 const SIZE: usize = 24;
@@ -18,6 +19,7 @@ const DOUBLE: i32 = 480;
 const INCH: i32 = 1440;
 
 pub fn render(c: &Compiled) -> Result<Vec<u8>> {
+    let separator = c.separator_or(MANUSCRIPT_SEPARATOR);
     let mut docx = Docx::new()
         .default_fonts(RunFonts::new().ascii(FONT).hi_ansi(FONT).cs(FONT))
         .default_size(SIZE)
@@ -80,10 +82,10 @@ pub fn render(c: &Compiled) -> Result<Vec<u8>> {
             if c.scene_titles && (chapter.scenes.len() > 1 || scene.title != chapter.title) {
                 docx = docx.add_paragraph(centered(&scene.title, true).keep_next(true));
             } else if i > 0 {
-                docx = docx.add_paragraph(centered(&c.separator, false));
+                docx = docx.add_paragraph(centered(separator, false));
             }
             for p in &scene.paragraphs {
-                docx = docx.add_paragraph(body_paragraph(p, &c.separator));
+                docx = docx.add_paragraph(body_paragraph(p, separator));
             }
         }
     }
@@ -229,7 +231,7 @@ pub(crate) mod tests {
             title: "The Lighthouse & the Sea".into(),
             author: "Ada Example".into(),
             scene_titles: false,
-            separator: "#".into(),
+            separator: None,
             chapters: vec![
                 Chapter {
                     title: "One".into(),
@@ -253,6 +255,22 @@ pub(crate) mod tests {
                 },
             ],
         }
+    }
+
+    fn document_xml(c: &Compiled) -> String {
+        let mut zip = zip::ZipArchive::new(Cursor::new(render(c).unwrap())).unwrap();
+        let mut doc = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut doc).unwrap();
+        doc
+    }
+
+    #[test]
+    fn scenes_are_separated_by_a_hash_unless_the_author_chose() {
+        let mut c = sample();
+        assert!(document_xml(&c).contains(">#</w:t>"));
+        c.separator = Some("~".into());
+        let doc = document_xml(&c);
+        assert!(doc.contains(">~</w:t>") && !doc.contains(">#</w:t>"));
     }
 
     #[test]

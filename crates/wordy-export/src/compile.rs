@@ -10,8 +10,9 @@ pub struct CompileOptions {
     pub author: String,
     /// Print scene titles as sub-headings (otherwise scenes are separated by `separator`).
     pub scene_titles: bool,
-    /// Text of the scene separator, e.g. `#` or `* * *`.
-    pub separator: String,
+    /// The author's own scene separator, used in every format. `None` gives
+    /// each format its usual one.
+    pub separator: Option<String>,
 }
 
 impl Default for CompileOptions {
@@ -20,7 +21,7 @@ impl Default for CompileOptions {
             title: String::new(),
             author: String::new(),
             scene_titles: false,
-            separator: "#".to_string(),
+            separator: None,
         }
     }
 }
@@ -55,11 +56,18 @@ pub struct Compiled {
     pub title: String,
     pub author: String,
     pub scene_titles: bool,
-    pub separator: String,
+    pub separator: Option<String>,
     pub chapters: Vec<Chapter>,
 }
 
+/// The scene separator of a finished book. Manuscript format has its own.
+pub(crate) const BOOK_SEPARATOR: &str = "* * *";
+
 impl Compiled {
+    pub(crate) fn separator_or<'a>(&'a self, usual: &'a str) -> &'a str {
+        self.separator.as_deref().unwrap_or(usual)
+    }
+
     pub fn word_count(&self) -> usize {
         self.chapters.iter().map(|c| c.word_count()).sum()
     }

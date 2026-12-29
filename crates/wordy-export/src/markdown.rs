@@ -4,9 +4,13 @@ use std::fmt::Write as _;
 
 use wordy_doc::{Block, Marks};
 
-use crate::compile::Compiled;
+use crate::compile::{Compiled, BOOK_SEPARATOR};
 
 pub fn render(c: &Compiled) -> String {
+    let separator = match &c.separator {
+        Some(own) => esc(own),
+        None => BOOK_SEPARATOR.to_string(),
+    };
     let mut s = format!("# {}\n\n", c.title);
     if !c.author.is_empty() {
         let _ = writeln!(s, "*{}*\n", c.author);
@@ -17,7 +21,7 @@ pub fn render(c: &Compiled) -> String {
             if c.scene_titles && (chapter.scenes.len() > 1 || scene.title != chapter.title) {
                 let _ = writeln!(s, "### {}\n", scene.title);
             } else if i > 0 {
-                s.push_str("* * *\n\n");
+                let _ = writeln!(s, "{separator}\n");
             }
             for p in &scene.paragraphs {
                 let inner: String = p.runs.iter().map(|r| styled(&esc(&r.text), &r.marks)).collect();
@@ -34,7 +38,9 @@ pub fn render(c: &Compiled) -> String {
                     Block::Quote => {
                         let _ = writeln!(s, "> {inner}\n");
                     }
-                    Block::Break => s.push_str("* * *\n\n"),
+                    Block::Break => {
+                        let _ = writeln!(s, "{separator}\n");
+                    }
                 }
             }
         }
@@ -90,5 +96,13 @@ mod tests {
         assert!(md.contains("Hello \\<world\\> ***loud***\n"));
         assert!(md.contains("> Quoted"));
         assert!(md.contains("* * *"));
+    }
+
+    #[test]
+    fn own_separator_replaces_the_usual_one() {
+        let mut c = crate::docx::tests::sample();
+        c.separator = Some("~".into());
+        let md = super::render(&c);
+        assert!(md.contains("\n~\n") && !md.contains("* * *"));
     }
 }
