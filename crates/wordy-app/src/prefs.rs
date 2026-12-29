@@ -122,7 +122,7 @@ impl ThemeFamily {
         let registry = ThemeRegistry::global(cx);
         let stock = || {
             (
-                registry.default_light_theme().clone(),
+                readable_stock_light(registry.default_light_theme()),
                 registry.default_dark_theme().clone(),
             )
         };
@@ -140,6 +140,16 @@ impl ThemeFamily {
                 .unwrap_or_else(stock),
         }
     }
+}
+
+/// The stock light theme with its small grey and red text dark enough to read.
+fn readable_stock_light(stock: &ThemeConfig) -> Rc<ThemeConfig> {
+    let mut theme = stock.clone();
+    // gpui-component puts its own copy back over any theme with a registered name.
+    theme.name = "Wordy Default Light".into();
+    theme.colors.muted_foreground = Some("#666666".into());
+    theme.colors.danger = Some("#df1313".into());
+    Rc::new(theme)
 }
 
 /// The bundled theme files, one set per family.
@@ -369,7 +379,7 @@ pub fn save_theme_copy(family: &ThemeFamily, cx: &App) -> Result<PathBuf> {
                     author: None,
                     url: None,
                     themes: vec![
-                        registry.default_light_theme().as_ref().clone(),
+                        readable_stock_light(registry.default_light_theme()).as_ref().clone(),
                         registry.default_dark_theme().as_ref().clone(),
                     ],
                 };
@@ -726,5 +736,28 @@ impl Prefs {
         if Prefs::global(cx).appearance == Appearance::System {
             Prefs::apply(Some(window), cx);
         }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/contrast/mod.rs"]
+mod contrast;
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::{try_parse_color, ThemeColor, ThemeConfig};
+    use gpui_kit::SharedString;
+
+    use super::{contrast, readable_stock_light};
+
+    #[test]
+    fn small_text_is_readable_in_the_stock_theme() {
+        let config = readable_stock_light(&ThemeConfig::default());
+        let color = |hex: &Option<SharedString>| try_parse_color(hex.as_ref().unwrap()).unwrap();
+        let mut light = ThemeColor::light().as_ref().clone();
+        light.muted_foreground = color(&config.colors.muted_foreground);
+        light.danger = color(&config.colors.danger);
+        contrast::assert_small_text_is_readable("Default Light", &light);
+        contrast::assert_small_text_is_readable("Default Dark", &ThemeColor::dark());
     }
 }
