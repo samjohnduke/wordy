@@ -213,6 +213,17 @@ enum Tab {
     Node(TreeID),
 }
 
+/// The place `delta` away from `cur` in a list of `len`, or `None` past either
+/// end. With nothing current, the end that `delta` starts from.
+fn step(cur: Option<usize>, delta: isize, len: usize) -> Option<usize> {
+    let next = match cur {
+        Some(ix) => ix.checked_add_signed(delta)?,
+        None if delta > 0 => 0,
+        None => len.checked_sub(1)?,
+    };
+    (next < len).then_some(next)
+}
+
 /// Which fixed page was last in front; decides between Home and Settings
 /// when no document is active.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1432,14 +1443,9 @@ impl Workspace {
             });
             docs
         };
-        if docs.is_empty() {
-            return;
-        }
         let cur = self.active.and_then(|a| docs.iter().position(|d| *d == a));
-        let next = match cur {
-            Some(ix) => (ix as isize + delta).rem_euclid(docs.len() as isize) as usize,
-            None if delta > 0 => 0,
-            None => docs.len() - 1,
+        let Some(next) = step(cur, delta, docs.len()) else {
+            return;
         };
         let id = docs[next];
         self.open_node(id, window, cx);
@@ -2508,7 +2514,18 @@ mod tests {
     use anyhow::Context as _;
     use std::io::{Error, ErrorKind};
 
-    use super::SaveProblem;
+    use super::{step, SaveProblem};
+
+    #[test]
+    fn next_and_previous_stop_at_the_ends() {
+        assert_eq!(step(Some(0), 1, 3), Some(1));
+        assert_eq!(step(Some(2), 1, 3), None);
+        assert_eq!(step(Some(0), -1, 3), None);
+        assert_eq!(step(None, 1, 3), Some(0));
+        assert_eq!(step(None, -1, 3), Some(2));
+        assert_eq!(step(None, 1, 0), None);
+        assert_eq!(step(None, -1, 0), None);
+    }
 
     #[test]
     fn a_failed_save_says_why_when_the_error_does() {
