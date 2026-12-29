@@ -21,6 +21,7 @@ use wordy_doc::loro::{CommitOptions, ContainerTrait as _, LoroDoc, LoroText, Lor
 use wordy_doc::{Block, Comments, Highlight, Marks, Paragraph, Paragraphs, Run, BULK_ORIGIN, META_ORIGIN};
 use wordy_doc::{EntityNames, Matcher, TreeID};
 
+use crate::anchor::RangeAnchor;
 use crate::element::{FrameLayout, ProseElement};
 use crate::hover::{Name, NameHover, Over};
 use crate::ime::{self, Composition};
@@ -105,6 +106,7 @@ fn name_beside(names: &[MentionSpan], cp: usize) -> Option<&MentionSpan> {
 /// The right-click menu over a misspelled word.
 struct SpellPopup {
     range: Range<usize>,
+    anchor: RangeAnchor,
     word: String,
     suggestions: Vec<String>,
 }
@@ -113,6 +115,8 @@ struct SpellPopup {
 struct LinkPicker {
     /// Text the link will cover; empty means insert the entity's title here.
     range: Range<usize>,
+    anchor: RangeAnchor,
+    window: AnyWindowHandle,
     input: Entity<InputState>,
     query: String,
     /// Only these entities (pinning an ambiguous mention).
@@ -245,6 +249,7 @@ pub struct ProseEditor {
     sel: Selection,
     goal_x: Option<Pixels>,
     marked: Option<Range<usize>>,
+    marked_anchor: Option<RangeAnchor>,
     pub focus: FocusHandle,
     pub style: EditorStyle,
     pub(crate) scroll_y: Rc<Cell<Pixels>>,
@@ -361,6 +366,7 @@ impl ProseEditor {
             sel: Selection::default(),
             goal_x: None,
             marked: None,
+            marked_anchor: None,
             focus: cx.focus_handle(),
             style: cx.try_global::<EditorStyle>().cloned().unwrap_or_default(),
             scroll_y: Rc::new(Cell::new(px(0.))),
@@ -460,7 +466,9 @@ impl ProseEditor {
 
     /// Re-read the text after another editor changed it.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let pending = self.pending.take();
         self.refresh(cx);
+        self.pending = pending;
         self.scroll_to_cursor = false;
     }
 
@@ -776,6 +784,8 @@ impl ProseEditor {
             _ => {}
         });
         self.link_picker = Some(LinkPicker {
+            anchor: RangeAnchor::new(&self.text, &range),
+            window: window.window_handle(),
             range,
             input,
             query: String::new(),
@@ -1076,11 +1086,7 @@ impl ProseEditor {
         let max = self.paras.max_cursor();
         self.sel.anchor = self.sel.anchor.min(max);
         self.sel.head = self.sel.head.min(max);
-        if let Some(m) = &self.marked {
-            if m.end > max {
-                self.marked = None;
-            }
-        }
+        self.follow_text(cx);
         self.pending = None;
         self.recompute_matches();
         self.rescan_mentions();
@@ -1091,12 +1097,44 @@ impl ProseEditor {
         cx.notify();
     }
 
+    /// Move the ranges being composed, linked or corrected to where their text
+    /// is now, or drop them if it is gone.
+    fn follow_text(&mut self, cx: &mut Context<Self>) {
+        let find = |a: &RangeAnchor| a.find(&self.doc, &self.text);
+        self.marked = self
+            .marked
+            .take()
+            .and_then(|_| self.marked_anchor.as_ref().and_then(find));
+        self.spell_popup = self.spell_popup.take().and_then(|p| {
+            let range = find(&p.anchor)?;
+            Some(SpellPopup { range, ..p })
+        });
+        let Some(p) = self.link_picker.take() else {
+            return;
+        };
+        if let Some(range) = find(&p.anchor) {
+            self.link_picker = Some(LinkPicker { range, ..p });
+            return;
+        }
+        let focus = self.focus.clone();
+        cx.defer(move |cx| {
+            p.window
+                .update(cx, |_, window, cx| {
+                    if p.input.focus_handle(cx).is_focused(window) {
+                        window.focus(&focus, cx);
+                    }
+                })
+                .ok();
+        });
+    }
+
     fn set_selection(&mut self, sel: Selection, cx: &mut Context<Self>) {
         let max = self.paras.max_cursor();
         let sel = Selection {
             anchor: sel.anchor.min(max),
             head: sel.head.min(max),
         };
+        self.marked = None;
         if sel != self.sel {
             self.sel = sel;
             self.pending = None;
@@ -2306,7 +2344,9 @@ impl ProseEditor {
             cx.emit(EditorEvent::SelectionChanged);
         }
         self.scroll_to_cursor = false;
+        self.marked = None;
         self.spell_popup = Some(SpellPopup {
+            anchor: RangeAnchor::new(&self.text, &r),
             range: r,
             word,
             suggestions,
@@ -2472,6 +2512,7 @@ impl ProseEditor {
     }
 
     fn set_composition(&mut self, st: Composition) {
+        self.marked_anchor = st.marked.as_ref().map(|r| RangeAnchor::new(&self.text, r));
         self.marked = st.marked;
         self.sel = st.sel;
     }

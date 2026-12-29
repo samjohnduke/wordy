@@ -5,6 +5,7 @@
 //! out, paints, and hit-tests it. Keyboard behavior is expressed as gpui
 //! actions bound under the `ProseEditor` key context.
 
+mod anchor;
 mod editor;
 mod element;
 mod hover;
