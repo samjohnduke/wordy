@@ -91,7 +91,7 @@ impl Project {
 
     /// Create a new project folder at `dir` and write the first snapshot.
     pub fn create(dir: &Path, name: &str) -> Result<Self> {
-        if dir.exists() && dir.read_dir()?.next().is_some() {
+        if !storage::is_vacant(dir)? {
             bail!("{} already exists and is not empty", dir.display());
         }
         std::fs::create_dir_all(dir.join("assets"))?;
@@ -844,6 +844,34 @@ mod tests {
         let held = ours.import_many(&[updates[2].clone(), updates[1].clone()]).unwrap();
         assert!(held.is_empty(), "order does not matter");
         assert_eq!(titles(&ours), ["One", "Two", "Three"]);
+    }
+
+    #[test]
+    fn a_folder_left_by_an_unfinished_start_can_be_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Novel");
+        for sub in ["assets", "snapshots"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        std::fs::write(dir.join("assets/map.png"), "a map").unwrap();
+        assert!(Project::create(&dir, "Novel").is_err());
+        assert_eq!(std::fs::read(dir.join("assets/map.png")).unwrap(), b"a map");
+        std::fs::remove_file(dir.join("assets/map.png")).unwrap();
+        std::fs::create_dir(dir.join("Research")).unwrap();
+        assert!(Project::create(&dir, "Novel").is_err());
+        std::fs::remove_dir(dir.join("Research")).unwrap();
+
+        Project::create(&dir, "Novel").unwrap();
+        assert_eq!(Project::open(&dir).unwrap().name(), "Novel");
+    }
+
+    #[test]
+    fn a_failed_write_leaves_nothing_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("project.loro");
+        std::fs::create_dir(&path).unwrap();
+        assert!(storage::write_atomic(&path, b"text").is_err());
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     #[test]

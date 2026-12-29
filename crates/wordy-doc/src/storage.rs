@@ -63,6 +63,23 @@ pub fn free_project_dir(root: &Path, name: &str) -> PathBuf {
         .expect("an unused folder name")
 }
 
+/// Whether a project can start in `dir`: it does not exist, is empty, or
+/// holds only the empty folders of one that was never finished.
+pub fn is_vacant(dir: &Path) -> std::io::Result<bool> {
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let ours = [ASSETS_DIR, BACKUP_DIR].iter().any(|name| entry.file_name() == *name);
+        if !ours || !entry.file_type()?.is_dir() || std::fs::read_dir(entry.path())?.next().is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// List project folders under the root (anything containing project.loro).
 pub fn list_projects(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -84,14 +101,16 @@ pub fn list_projects(root: &Path) -> Vec<PathBuf> {
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write as _;
     let tmp = path.with_extension("tmp");
-    {
-        let mut f = std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
-        f.write_all(bytes)
-            .with_context(|| format!("writing {}", tmp.display()))?;
-        f.sync_all().with_context(|| format!("syncing {}", tmp.display()))?;
+    let mut f = std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    let written = f
+        .write_all(bytes)
+        .with_context(|| format!("writing {}", tmp.display()))
+        .and_then(|()| f.sync_all().with_context(|| format!("syncing {}", tmp.display())))
+        .and_then(|()| std::fs::rename(&tmp, path).with_context(|| format!("renaming into {}", path.display())));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, path).with_context(|| format!("renaming into {}", path.display()))?;
-    Ok(())
+    written
 }
 
 /// Save snapshot + JSON mirror.

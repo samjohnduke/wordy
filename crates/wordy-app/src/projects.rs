@@ -92,8 +92,7 @@ pub fn open_or_create_in(dir: &Path) -> Result<Opened> {
     if storage::snapshot_path(dir).exists() {
         return open(dir);
     }
-    let empty = dir.read_dir().map(|mut rd| rd.next().is_none()).unwrap_or(true);
-    if !empty {
+    if !storage::is_vacant(dir)? {
         bail!(
             "{} is not a Wordy project: it has no {} and is not empty",
             dir.display(),
