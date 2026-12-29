@@ -17,7 +17,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::rc::Rc;
 use wordy_doc::momentum::today;
-use wordy_doc::{storage, NodeKind, Space, TreeID, Version, BULK_ORIGIN};
+use wordy_doc::{storage, NodeKind, Project, Space, TreeID, Version, BULK_ORIGIN};
 use wordy_editor::SpellState;
 
 use crate::app::{
@@ -29,7 +29,7 @@ use crate::app::{
 use crate::layout::{Layout, ScenePosition};
 use crate::lock;
 use crate::panels::editor::{EditorPanel, EditorPanelEvent};
-use crate::panels::empty::{self, EmptyCenter, EmptyCenterEvent, WordyDockRenderer};
+use crate::panels::empty::{self, EmptyCenter, EmptyCenterEvent, Shown, WordyDockRenderer};
 use crate::panels::home::{HomeEvent, HomePanel};
 use crate::panels::reference::{ReferenceEvent, ReferencePanel};
 use crate::panels::settings::{Section, SettingsEvent, SettingsPanel};
@@ -224,6 +224,12 @@ fn step(cur: Option<usize>, delta: isize, len: usize) -> Option<usize> {
     (next < len).then_some(next)
 }
 
+/// The page of `space` most recently in front; `recent` lists it last.
+fn last_page(project: &Project, recent: &[TreeID], space: Space) -> Option<TreeID> {
+    let in_space = |id: &TreeID| project.node(*id).is_ok_and(|n| n.space() == space);
+    recent.iter().copied().rev().find(in_space)
+}
+
 /// Which fixed page was last in front; decides between Home and Settings
 /// when no document is active.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -308,6 +314,11 @@ pub struct Workspace {
     /// its last close; `scene_positions` has the current ones.
     positions: HashMap<TreeID, ScenePosition>,
     active: Option<TreeID>,
+    /// Open documents, the one most recently in front last.
+    recent: Vec<TreeID>,
+    /// The writer left Home or Settings for a space with no page open, so
+    /// the empty centre covers that tab.
+    covered: bool,
     /// Focus mode: rail, status bar and both docks hidden; meta bars gone;
     /// paragraphs away from the caret dimmed.
     focus_mode: bool,
@@ -437,6 +448,12 @@ impl Workspace {
         let empty_sub = cx.subscribe_in(&empty, window, |this, _, ev: &EmptyCenterEvent, window, cx| match ev {
             EmptyCenterEvent::Open { id, space, has_body } => this.jump_to(*id, *space, *has_body, window, cx),
             EmptyCenterEvent::StartWriting => this.start_writing(window, cx),
+            EmptyCenterEvent::Uncover => {
+                this.covered = false;
+                this.layout_changed(cx);
+                this.focus_active(window, cx);
+                cx.notify();
+            }
         });
         let sheet_sub = cx.subscribe_in(&sheet, window, |this, sheet, ev: &SheetEvent, window, cx| match ev {
             SheetEvent::Changed => {
@@ -495,6 +512,8 @@ impl Workspace {
             tab_order: Vec::new(),
             positions: HashMap::new(),
             active: None,
+            recent: Vec::new(),
+            covered: false,
             focus_mode: false,
             docks_before_focus: (true, false),
             right_parked: false,
@@ -577,6 +596,7 @@ impl Workspace {
     fn take_editor(&mut self, id: TreeID, cx: &App) -> Option<Entity<EditorPanel>> {
         let panel = self.editors.remove(&id)?;
         self.tab_order.retain(|t| *t != id);
+        self.recent.retain(|t| *t != id);
         if let Some(position) = panel.read(cx).position(cx) {
             self.positions.insert(id, position);
         }
@@ -624,8 +644,12 @@ impl Workspace {
                 });
             }
         }
-        let none_open = self.editors.is_empty() && self.home.is_none() && self.settings.is_none();
-        self.empty.update(cx, |e, cx| e.set_shown(none_open, cx));
+        let shown = match self.fixed_in_front() {
+            _ if self.tab_items().is_empty() => Shown::Alone,
+            Some((_, page)) if self.covered => Shown::Over(page),
+            _ => Shown::No,
+        };
+        self.empty.update(cx, |e, cx| e.set_shown(shown, cx));
         let sole = self.tab_items().len() == 1;
         for panel in self.editors.values() {
             panel.update(cx, |p, cx| p.set_sole_tab(sole, cx));
@@ -874,6 +898,7 @@ impl Workspace {
         if let Some(home) = self.home.clone() {
             let pid = PanelId::from(home.entity_id());
             self.dock.update(cx, |dock, cx| dock.select_panel(pid, window, cx));
+            self.covered = false;
             home.update(cx, |_, cx| cx.notify());
             self.layout_changed(cx);
             return;
@@ -889,7 +914,7 @@ impl Workspace {
             }
             HomeEvent::Changed => this.on_edited(cx),
             HomeEvent::Activated => {
-                this.active = None;
+                this.bring_to_front(None);
                 this.front = Fixed::Home;
                 this.layout_changed(cx);
                 cx.notify();
@@ -920,6 +945,7 @@ impl Workspace {
         if let Some(settings) = self.settings.clone() {
             let pid = PanelId::from(settings.entity_id());
             self.dock.update(cx, |dock, cx| dock.select_panel(pid, window, cx));
+            self.covered = false;
             settings.update(cx, |s, cx| {
                 if let Some(section) = section {
                     s.show_section(section, cx);
@@ -936,7 +962,7 @@ impl Workspace {
         let sub = cx.subscribe_in(&settings, window, |this, _, ev: &SettingsEvent, window, cx| match ev {
             SettingsEvent::Changed => this.on_edited(cx),
             SettingsEvent::Activated => {
-                this.active = None;
+                this.bring_to_front(None);
                 this.front = Fixed::Settings;
                 this.layout_changed(cx);
                 cx.notify();
@@ -1134,7 +1160,7 @@ impl Workspace {
             let pid = PanelId::from(panel.entity_id());
             self.dock.update(cx, |dock, cx| dock.select_panel(pid, window, cx));
             panel.update(cx, |p, cx| p.focus_editor(window, cx));
-            self.active = Some(id);
+            self.bring_to_front(Some(id));
             self.layout_changed(cx);
             self.reveal_sheet(id, window, cx);
             cx.notify();
@@ -1194,7 +1220,7 @@ impl Workspace {
                 }
                 EditorPanelEvent::ViewVersion(v) => this.view_version(v.clone(), window, cx),
                 EditorPanelEvent::Activated => {
-                    this.active = Some(id);
+                    this.bring_to_front(Some(id));
                     this.sidebar.update(cx, |s, cx| s.select(Some(id), cx));
                     this.layout_changed(cx);
                     cx.notify();
@@ -1231,7 +1257,7 @@ impl Workspace {
             dock.select_panel(pid, window, cx);
         });
         panel.update(cx, |p, cx| p.focus_editor(window, cx));
-        self.active = Some(id);
+        self.bring_to_front(Some(id));
         self.layout_changed(cx);
         self.reveal_sheet(id, window, cx);
         cx.notify();
@@ -1336,6 +1362,8 @@ impl Workspace {
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(panel) = self.active.and_then(|id| self.editors.get(&id)).cloned() {
             panel.update(cx, |p, cx| p.focus_editor(window, cx));
+        } else if self.covered {
+            self.empty.update(cx, |e, cx| e.focus(window, cx));
         } else if let Some(Tab::Settings) = self.current_tab() {
             if let Some(settings) = &self.settings {
                 let f = settings.read(cx).focus_handle(cx);
@@ -1369,10 +1397,33 @@ impl Workspace {
         if let Some(id) = self.active {
             return Some(Tab::Node(id));
         }
-        match (self.front, self.home.is_some(), self.settings.is_some()) {
-            (Fixed::Settings, _, true) | (Fixed::Home, false, true) => Some(Tab::Settings),
-            (_, true, _) => Some(Tab::Home),
-            _ => None,
+        if self.covered {
+            return None;
+        }
+        self.fixed_in_front().map(|(tab, _)| tab)
+    }
+
+    /// Home or Settings, whichever the centre shows when no document is active.
+    fn fixed_in_front(&self) -> Option<(Tab, PanelId)> {
+        let home = self.home.as_ref().map(|h| (Tab::Home, PanelId::from(h.entity_id())));
+        let settings = self
+            .settings
+            .as_ref()
+            .map(|s| (Tab::Settings, PanelId::from(s.entity_id())));
+        match self.front {
+            _ if self.active.is_some() => None,
+            Fixed::Home => home.or(settings),
+            Fixed::Settings => settings.or(home),
+        }
+    }
+
+    /// A document came to the front, or with `None` Home or Settings did.
+    fn bring_to_front(&mut self, document: Option<TreeID>) {
+        self.active = document;
+        self.covered = false;
+        if let Some(id) = document {
+            self.recent.retain(|t| *t != id);
+            self.recent.push(id);
         }
     }
 
@@ -1491,7 +1542,24 @@ impl Workspace {
 
     fn space_shortcut(&mut self, space: Space, window: &mut Window, cx: &mut Context<Self>) {
         self.open_left_dock(window, cx);
+        self.go_to_space(space, window, cx);
+    }
+
+    /// Show `space` in the sidebar and, from Home or Settings, its last open
+    /// page in the centre.
+    fn go_to_space(&mut self, space: Space, window: &mut Window, cx: &mut Context<Self>) {
         self.set_space(space, cx);
+        if self.active.is_some() {
+            return;
+        }
+        if let Some(id) = last_page(&self.project.project, &self.recent, space) {
+            self.open_node(id, window, cx);
+            return;
+        }
+        self.covered = self.fixed_in_front().is_some();
+        self.layout_changed(cx);
+        self.empty.update(cx, |e, cx| e.focus(window, cx));
+        cx.notify();
     }
 
     // ----- quick open --------------------------------------------------------
@@ -2274,7 +2342,7 @@ impl Workspace {
                         .icon(icon)
                         .tooltip(label)
                         .toggled(active)
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_space(space, cx))),
+                        .on_click(cx.listener(move |this, _, window, cx| this.go_to_space(space, window, cx))),
                     cx,
                 )
             }))
@@ -2530,7 +2598,24 @@ mod tests {
     use anyhow::Context as _;
     use std::io::{Error, ErrorKind};
 
-    use super::{step, SaveProblem};
+    use super::{last_page, step, NodeKind, Project, SaveProblem, Space};
+
+    #[test]
+    fn a_space_remembers_its_own_last_page() {
+        let p = Project::new_in_memory("t").unwrap();
+        let scene = |title| {
+            p.create_node(p.root(Space::Manuscript), NodeKind::Scene, title)
+                .unwrap()
+        };
+        let (dawn, dusk) = (scene("Dawn"), scene("Dusk"));
+        let ada = p.create_node(p.root(Space::World), NodeKind::Entity, "Ada").unwrap();
+
+        let recent = [dusk, dawn, ada];
+        assert_eq!(last_page(&p, &recent, Space::Manuscript), Some(dawn));
+        assert_eq!(last_page(&p, &recent, Space::World), Some(ada));
+        assert_eq!(last_page(&p, &recent, Space::Notes), None);
+        assert_eq!(last_page(&p, &[], Space::Manuscript), None);
+    }
 
     #[test]
     fn next_and_previous_stop_at_the_ends() {

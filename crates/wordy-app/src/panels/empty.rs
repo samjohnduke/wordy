@@ -1,13 +1,16 @@
 //! What the centre shows when no tab is open: a button that starts an empty
 //! book, else a short line and a search box that jumps to any scene, note or
 //! World page. It is not a panel, so it carries no tab bar; the dock renderer
-//! draws it in the empty centre.
+//! draws it in the empty centre, or in place of Home or Settings after a move
+//! to a space with no page open.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
-use gpui_kit::base::dock::{DockArea, DockAreaRenderer, DockContext, NodeId, PanelState, PanelView, TabGroupRenderer};
+use gpui_kit::base::dock::{
+    DockArea, DockAreaRenderer, DockContext, NodeId, PanelId, PanelState, PanelView, TabGroupRenderer,
+};
 use gpui_kit::base::ResizeHandleContext;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::DockSkin;
@@ -29,6 +32,18 @@ pub enum EmptyCenterEvent {
     Open { id: TreeID, space: Space, has_body: bool },
     /// Make the first chapter and scene, and open the scene.
     StartWriting,
+    /// The tab this covers was clicked.
+    Uncover,
+}
+
+/// Where the empty centre is drawn, if anywhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    No,
+    /// No tab is open.
+    Alone,
+    /// In place of this tab's page.
+    Over(PanelId),
 }
 
 /// What the empty centre offers.
@@ -83,8 +98,8 @@ pub struct EmptyCenter {
     project: SharedProject,
     input: Entity<InputState>,
     selected: usize,
-    /// Set by the workspace: true only while no editor or Home tab is open.
-    shown: bool,
+    /// Set by the workspace.
+    shown: Shown,
     /// Holds the keyboard while there is no search box to type in.
     focus: FocusHandle,
     _sub: Subscription,
@@ -105,17 +120,17 @@ impl EmptyCenter {
             project,
             input,
             selected: 0,
-            shown: false,
+            shown: Shown::No,
             focus: cx.focus_handle(),
             _sub: sub,
         }
     }
 
-    pub fn shown(&self) -> bool {
-        self.shown
+    pub fn covers(&self, panel: PanelId) -> bool {
+        self.shown == Shown::Over(panel)
     }
 
-    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+    pub fn set_shown(&mut self, shown: Shown, cx: &mut Context<Self>) {
         if self.shown != shown {
             self.shown = shown;
             cx.notify();
@@ -335,7 +350,7 @@ impl DockAreaRenderer for WordyDockRenderer {
         // The centre with no tabs is a bare split, and the split's background
         // hides anything drawn behind it in `center_frame`.
         let frame = self.skin.split_frame(node, axis, window, cx);
-        if !self.empty.read(cx).shown() {
+        if self.empty.read(cx).shown != Shown::Alone {
             return frame;
         }
         frame
@@ -368,6 +383,7 @@ impl DockAreaRenderer for WordyDockRenderer {
         Rc::new(super::tabs::WordyTabs::new(
             self.skin.tab_group_renderer(),
             self.area.clone(),
+            self.empty.clone(),
         ))
     }
 }

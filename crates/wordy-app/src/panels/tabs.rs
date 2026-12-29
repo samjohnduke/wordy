@@ -17,24 +17,35 @@ use gpui_kit::component::{h_flex, ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::empty::{EmptyCenter, EmptyCenterEvent};
+
 const DRAG_PREVIEW_SIZE: Size<Pixels> = size(px(96.), px(30.));
 
 /// One tab group's bar, built per group so the scroll position is its own.
 pub struct WordyTabs {
     skin: Rc<dyn TabGroupRenderer>,
     area: WeakEntity<DockArea>,
+    empty: Entity<EmptyCenter>,
     scroll_handle: ScrollHandle,
     last_active_ix: Cell<Option<usize>>,
 }
 
 impl WordyTabs {
-    pub fn new(skin: Rc<dyn TabGroupRenderer>, area: WeakEntity<DockArea>) -> Self {
+    pub fn new(skin: Rc<dyn TabGroupRenderer>, area: WeakEntity<DockArea>, empty: Entity<EmptyCenter>) -> Self {
         Self {
             skin,
             area,
+            empty,
             scroll_handle: ScrollHandle::default(),
             last_active_ix: Cell::new(None),
         }
+    }
+
+    /// Whether the empty centre stands in for this group's page.
+    fn covered(&self, group: &TabGroupContext, cx: &App) -> bool {
+        group
+            .active_panel()
+            .is_some_and(|panel| self.empty.read(cx).covers(panel.panel_id(cx)))
     }
 
     /// The collapse button for a side dock, drawn in the centre group nearest
@@ -140,6 +151,9 @@ impl TabGroupRenderer for WordyTabs {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
+        if self.covered(group, cx) {
+            return self.empty.clone().into_any_element();
+        }
         self.skin.render_active_panel(panel, group, window, cx)
     }
 
@@ -171,11 +185,12 @@ impl TabGroupRenderer for WordyTabs {
         let displayed = group.active_panel().map(|panel| panel.panel_id(cx));
         let displayed_ix =
             displayed.and_then(|displayed| group.panels().iter().position(|panel| panel.panel_id(cx) == displayed));
-        // A collapsed group shows no tab as active: the strip is a way back
-        // in, not a selection.
+        let covered = self.covered(group, cx);
+        // A collapsed or covered group shows no tab as active: the strip is a
+        // way back in, not a selection.
         let selected = displayed_ix
             .and_then(|d| visible.iter().position(|ix| *ix == d))
-            .filter(|_| !collapsed);
+            .filter(|_| !collapsed && !covered);
 
         // Bring a newly displayed tab into view.
         if self.last_active_ix.replace(Some(active_ix)) != Some(active_ix) {
@@ -225,7 +240,14 @@ impl TabGroupRenderer for WordyTabs {
                     })
                     .on_click({
                         let group = group.clone();
-                        move |_, window, cx| group.select_tab(ix, window, cx)
+                        let empty = self.empty.clone();
+                        move |_, window, cx| {
+                            if covered && ix == active_ix {
+                                empty.update(cx, |_, cx| cx.emit(EmptyCenterEvent::Uncover));
+                            } else {
+                                group.select_tab(ix, window, cx);
+                            }
+                        }
                     })
                     .when_some(drag, |this, drag| {
                         this.on_drag(drag, move |drag, offset, _, cx| {
