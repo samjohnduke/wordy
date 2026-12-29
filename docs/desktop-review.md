@@ -58,12 +58,12 @@ when its fix is committed. If an item turns out to be wrong, say so here instead
 
 - [x] **3.1** Characters called Will, Rose or May light up ordinary words (`mentions.rs:77`). A
   capitalised name needs a capital in the text. Do this before the card. *Live*
-- [ ] **3.2** The character card, below.
-- [ ] **3.3** Clicking a name opens a side panel and shifts the text, even in focus mode
+- [x] **3.2** The character card, below.
+- [x] **3.3** Clicking a name opens a side panel and shifts the text, even in focus mode
   (`editor.rs:691`, `workspace.rs:610`). A plain click should only place the cursor. *Live*
 - [ ] **3.4** Reference and Sheet split one job. Reference is read-only and cuts off after about four
   fields; Sheet is blank while a scene is open. Use one editable panel. *Live*
-- [ ] **3.5** Focus mode: Esc leaves, tabs are hidden, underlines in dimmed text are quieter, serious
+- [x] **3.5** Focus mode: Esc leaves, tabs are hidden, underlines in dimmed text are quieter, serious
   problems still show, and the sidebar comes back after quitting in focus mode
   (`workspace.rs:454, 1104`). *Live; sidebar: code*
 - [ ] **3.6** Renaming a character stops the old name being recognised, silently. Offer to keep it as
