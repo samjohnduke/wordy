@@ -22,6 +22,7 @@ use crate::app::SharedProject;
 use crate::describe;
 use crate::keys::shortcut;
 use crate::menus;
+use crate::panels::fields;
 
 #[derive(Clone)]
 pub enum SheetEvent {
@@ -82,6 +83,8 @@ enum FieldInput {
 struct Field {
     spec: FieldSpec,
     input: FieldInput,
+    /// Text as last read, to tell whether the writer has typed here since.
+    seen: String,
     _sub: Subscription,
 }
 
@@ -188,6 +191,7 @@ impl EntitySheet {
                 let value = input.read(cx).value().to_string();
                 this.commit_aliases(&value, cx);
             }
+            this.catch_up_after(ev, cx);
         });
         let mut subs = vec![sub];
         let page = super::reference::read_only_page(&project, id, cx);
@@ -241,14 +245,21 @@ impl EntitySheet {
         cx.notify();
     }
 
+    /// A field left alone while its writer was in it can show what came in meanwhile.
+    fn catch_up_after(&mut self, ev: &InputEvent, cx: &mut Context<Self>) {
+        if matches!(ev, InputEvent::Blur) {
+            self.stale = true;
+            cx.notify();
+        }
+    }
+
     fn read_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(node) = self.project.project.node(self.id) else {
             return;
         };
         let aliases = node.aliases().join(", ");
-        if self.aliases.read(cx).value() == self.aliases_seen && aliases != self.aliases_seen {
-            self.aliases_seen = aliases.clone();
-            self.aliases.update(cx, |s, cx| s.set_value(aliases, window, cx));
+        if self.aliases.read(cx).value() == self.aliases_seen {
+            fields::show_around_caret(&self.aliases, &mut self.aliases_seen, aliases, window, cx);
         }
         if !self
             .fields
@@ -256,22 +267,20 @@ impl EntitySheet {
             .map(|f| f.spec.key)
             .eq(self.template().fields.iter().map(|s| s.key))
         {
-            self.build_fields(window, cx);
+            let typing = self.fields.iter().any(|f| match &f.input {
+                FieldInput::Single(s) => fields::is_busy(s, &f.seen, window, cx),
+                FieldInput::Multi(s) => fields::is_busy(s, &f.seen, window, cx),
+            });
+            if !typing {
+                self.build_fields(window, cx);
+            }
             return;
         }
-        for f in &self.fields {
-            let value = node.field(f.spec.key);
+        for f in &mut self.fields {
+            let now = node.field(f.spec.key);
             match &f.input {
-                FieldInput::Single(s) => s.update(cx, |s, cx| {
-                    if s.value() != value && !s.focus_handle(cx).is_focused(window) {
-                        s.set_value(value, window, cx);
-                    }
-                }),
-                FieldInput::Multi(s) => s.update(cx, |s, cx| {
-                    if s.value() != value && !s.focus_handle(cx).is_focused(window) {
-                        s.set_value(value, window, cx);
-                    }
-                }),
+                FieldInput::Single(s) => fields::show_around_caret(s, &mut f.seen, now, window, cx),
+                FieldInput::Multi(s) => fields::show_around_caret(s, &mut f.seen, now, window, cx),
             }
         }
     }
@@ -297,6 +306,7 @@ impl EntitySheet {
         };
         for spec in self.template().fields {
             let value = node.field(spec.key);
+            let seen = value.clone();
             let key = spec.key;
             let (input, sub) = if spec.multiline {
                 let state = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12).default_value(value));
@@ -305,6 +315,7 @@ impl EntitySheet {
                         let v = input.read(cx).value().to_string();
                         this.set_field(key, &v, cx);
                     }
+                    this.catch_up_after(ev, cx);
                 });
                 (FieldInput::Multi(state), sub)
             } else {
@@ -314,12 +325,14 @@ impl EntitySheet {
                         let v = input.read(cx).value().to_string();
                         this.set_field(key, &v, cx);
                     }
+                    this.catch_up_after(ev, cx);
                 });
                 (FieldInput::Single(state), sub)
             };
             self.fields.push(Field {
                 spec: *spec,
                 input,
+                seen,
                 _sub: sub,
             });
         }

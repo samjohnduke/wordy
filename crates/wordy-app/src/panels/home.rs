@@ -15,7 +15,7 @@ use wordy_doc::chrono::{Duration, NaiveDate};
 use wordy_doc::momentum::{date_str, parse_deadline, parse_goal, today};
 use wordy_doc::{Goals, NodeKind, Space, Status, TreeID};
 
-use super::section;
+use super::{fields, section};
 use crate::app::{CloseTab, SharedProject};
 use crate::describe::{count, grouped};
 
@@ -94,6 +94,8 @@ struct GoalField {
 struct ChapterGoal {
     chapter: TreeID,
     input: Entity<InputState>,
+    /// Text it opened with, so leaving it untouched cannot undo a synced change.
+    seen: String,
     error: Option<&'static str>,
     _sub: Subscription,
 }
@@ -193,14 +195,39 @@ impl HomePanel {
         }
     }
 
+    /// Save every goal typed but not yet left. One that makes no sense keeps its old value.
+    pub fn save_goals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for kind in GoalKind::ALL {
+            self.save_goal(kind, window, cx);
+        }
+        self.save_chapter_goal(cx);
+    }
+
+    fn refresh_goals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let read_only = self.project.read_only();
+        let goals = self.project.project.goals();
+        for field in &mut self.goal_fields {
+            let now = field.kind.text(&goals);
+            if fields::show_unless_edited(&field.input, &mut field.saved, now, read_only, window, cx) {
+                field.error = None;
+            }
+        }
+        if read_only {
+            self.chapter_goal = None;
+        }
+    }
+
     fn edit_chapter_goal(&mut self, chapter: TreeID, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         let Ok(node) = self.project.project.node(chapter) else {
             return;
         };
         let current = node.word_goal().map(|g| g.to_string()).unwrap_or_default();
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .default_value(current)
+                .default_value(current.clone())
                 .placeholder("e.g. 5,000")
         });
         input.update(cx, |s, cx| {
@@ -215,6 +242,7 @@ impl HomePanel {
         self.chapter_goal = Some(ChapterGoal {
             chapter,
             input,
+            seen: current,
             error: None,
             _sub: sub,
         });
@@ -226,7 +254,12 @@ impl HomePanel {
             return;
         };
         cx.notify();
-        let goal = match parse_goal(&edit.input.read(cx).value()) {
+        let text = edit.input.read(cx).value();
+        if self.project.read_only() || text.trim() == edit.seen {
+            self.chapter_goal = None;
+            return;
+        }
+        let goal = match parse_goal(&text) {
             Ok(goal) => goal,
             Err(help) => {
                 edit.error = Some(help);
@@ -247,20 +280,23 @@ impl HomePanel {
     }
 
     fn chapter_goal_cell(&self, chapter: TreeID, words: usize, goal: Option<i64>, cx: &Context<Self>) -> AnyElement {
+        let progress = goal
+            .filter(|g| *g > 0)
+            .map(|g| format!("{}% of {}", (words as i64 * 100 / g).min(999), grouped(g)));
+        if self.project.read_only() {
+            let muted = cx.theme().muted_foreground;
+            return div().text_xs().text_color(muted).children(progress).into_any_element();
+        }
         if let Some(edit) = self.chapter_goal.as_ref().filter(|e| e.chapter == chapter) {
             return div()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(Input::new(&edit.input).xsmall())
                 .into_any_element();
         }
-        let label = match goal.filter(|g| *g > 0) {
-            Some(g) => format!("{}% of {}", (words as i64 * 100 / g).min(999), grouped(g)),
-            None => "Set goal".to_string(),
-        };
         Button::new(ElementId::Name(format!("dash-goal-{chapter}").into()))
             .ghost()
             .xsmall()
-            .label(label)
+            .label(progress.unwrap_or_else(|| "Set goal".to_string()))
             .tooltip("Word goal for this chapter")
             .on_click(cx.listener(move |this, _, window, cx| this.edit_chapter_goal(chapter, window, cx)))
             .into_any_element()
@@ -617,9 +653,7 @@ impl gpui_kit::component::dock::BasePanel for HomePanel {
         }
     }
     fn on_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for kind in GoalKind::ALL {
-            self.save_goal(kind, window, cx);
-        }
+        self.save_goals(window, cx);
         cx.emit(HomeEvent::Closed);
     }
 }
@@ -662,7 +696,8 @@ impl Panel for HomePanel {
 impl EventEmitter<HomeEvent> for HomePanel {}
 
 impl Render for HomePanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_goals(window, cx);
         let body = v_flex()
             .gap_3()
             .w_full()

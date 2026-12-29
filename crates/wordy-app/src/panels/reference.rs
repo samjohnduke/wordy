@@ -97,11 +97,16 @@ impl ReferencePanel {
             .is_ok_and(|n| n.kind() == NodeKind::Entity)
     }
 
+    /// Save what is typed in the sheet but not yet saved.
+    pub fn flush(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, sheet, _)) = &self.sheet {
+            sheet.update(cx, |s, cx| s.flush(cx));
+        }
+    }
+
     fn set_entry(&mut self, id: Option<TreeID>, cx: &mut Context<Self>) {
         if self.entry != id {
-            if let Some((_, sheet, _)) = &self.sheet {
-                sheet.update(cx, |s, cx| s.flush(cx));
-            }
+            self.flush(cx);
             self.entry = id;
         }
         cx.notify();

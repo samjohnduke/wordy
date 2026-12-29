@@ -28,6 +28,7 @@ use crate::layout::ScenePosition;
 use crate::menus;
 use crate::panels::bar::{bar, Part, BOX_CONTEXT};
 use crate::panels::card::NameCard;
+use crate::panels::fields;
 
 pub enum EditorPanelEvent {
     /// The body changed.
@@ -234,7 +235,22 @@ impl EditorPanel {
         cx.notify();
     }
 
-    fn save_goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn refresh_goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(meta), Some(id)) = (&mut self.meta, self.node) else {
+            return;
+        };
+        let Ok(node) = self.project.project.node(id) else {
+            return;
+        };
+        let now = node.word_goal().map(|g| g.to_string()).unwrap_or_default();
+        let read_only = self.project.read_only();
+        if fields::show_unless_edited(&meta.goal, &mut meta.goal_saved, now, read_only, window, cx) {
+            meta.goal_error = None;
+        }
+    }
+
+    /// Save the goal if it was typed but not yet left. One that makes no sense keeps its old value.
+    pub fn save_goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.read_only() {
             return;
         }
@@ -1260,7 +1276,9 @@ impl Panel for EditorPanel {
 }
 
 impl Render for EditorPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_goal(window, cx);
+        let read_only = self.project.read_only();
         match self.editor.clone() {
             Some(editor) => menus::edit_commands(v_flex(), editor.read(cx).is_read_only())
                 .id("editor-panel")
@@ -1268,7 +1286,9 @@ impl Render for EditorPanel {
                 .size_full()
                 .bg(cx.theme().background)
                 .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(false, window, cx)))
-                .on_action(cx.listener(|this, _: &Replace, window, cx| this.open_find(true, window, cx)))
+                .when(!read_only, |d| {
+                    d.on_action(cx.listener(|this, _: &Replace, window, cx| this.open_find(true, window, cx)))
+                })
                 .on_action(cx.listener(|this, _: &FindNext, _, cx| this.step(1, cx)))
                 .on_action(cx.listener(|this, _: &FindPrev, _, cx| this.step(-1, cx)))
                 .on_action(cx.listener(|this, _: &CloseFind, window, cx| {

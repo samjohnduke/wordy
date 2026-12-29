@@ -2,6 +2,7 @@ pub mod bar;
 pub mod card;
 pub mod editor;
 pub mod empty;
+pub mod fields;
 pub mod home;
 pub mod reference;
 pub mod settings;

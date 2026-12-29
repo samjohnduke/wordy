@@ -17,7 +17,7 @@ use wordy_doc::momentum::today;
 use wordy_doc::storage;
 use wordy_export::{CompileOptions, Format};
 
-use super::{human_size, section, setting_bool, setting_str, SHOW_IN_FILE_MANAGER};
+use super::{fields, human_size, section, setting_bool, setting_str, SHOW_IN_FILE_MANAGER};
 use crate::app::{self, CloseTab, SharedProject};
 use crate::describe::count;
 use crate::keys;
@@ -213,6 +213,8 @@ impl SettingsPanel {
                     }
                     cx.emit(SettingsEvent::Changed);
                 }
+            } else if matches!(ev, InputEvent::Blur) {
+                cx.notify();
             }
         }));
         for (input, key) in [
@@ -233,6 +235,8 @@ impl SettingsPanel {
                             tracing::error!("export setting: {e:#}");
                         }
                         this.changed(cx);
+                    } else if matches!(ev, InputEvent::Blur) {
+                        cx.notify();
                     }
                 }),
             );
@@ -341,6 +345,19 @@ impl SettingsPanel {
         self.project.project.commit_meta();
         cx.emit(SettingsEvent::Changed);
         cx.notify();
+    }
+
+    /// The name and the export details may have changed on another device.
+    fn refresh_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.project.project.settings_map();
+        let stored = |key| setting_str(&settings, key).unwrap_or_default();
+        for (input, now) in [
+            (&self.name, self.project.project.name()),
+            (&self.export_title, stored(export_keys::TITLE)),
+            (&self.export_author, stored(export_keys::AUTHOR)),
+        ] {
+            fields::show_unless_focused(input, now.trim(), window, cx);
+        }
     }
 
     fn compile_options(&self, cx: &App) -> CompileOptions {
@@ -501,13 +518,14 @@ impl SettingsPanel {
         let opts = self.compile_options(cx);
         let compiled = wordy_export::compile(&self.project.project, &opts);
         let scene_titles = opts.scene_titles;
+        let read_only = self.project.read_only();
 
         let field = |label: &str, input: &Entity<InputState>| {
             h_flex()
                 .items_center()
                 .gap_3()
                 .child(div().w(px(70.)).text_xs().text_color(muted).child(label.to_string()))
-                .child(div().w(px(360.)).child(Input::new(input).small()))
+                .child(div().w(px(360.)).child(Input::new(input).small().readonly(read_only)))
         };
         let manuscript = section("Manuscript", cx)
             .child(field("Title", &self.export_title))
@@ -515,9 +533,12 @@ impl SettingsPanel {
             .child(
                 Checkbox::new("export-scene-titles")
                     .checked(scene_titles)
-                    .disabled(self.project.read_only())
+                    .disabled(read_only)
                     .label("Show scene titles (otherwise a mark separates the scenes)")
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        if this.project.read_only() {
+                            return;
+                        }
                         if let Err(e) = this
                             .project
                             .project
@@ -1556,7 +1577,8 @@ impl Panel for SettingsPanel {
 }
 
 impl Render for SettingsPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_fields(window, cx);
         let theme = cx.theme().clone();
         let current = self.section;
         let body = match current {
