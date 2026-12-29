@@ -31,6 +31,7 @@ gpui_kit::actions!(
         SearchProject,
         ShowHome,
         ShowSettings,
+        ExportBook,
         ToggleFocusMode,
         ToggleTypewriter,
         ToggleSpellcheck,

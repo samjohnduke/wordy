@@ -21,10 +21,10 @@ use wordy_doc::{storage, NodeKind, Project, Space, TreeID, Version, BULK_ORIGIN}
 use wordy_editor::SpellState;
 
 use crate::app::{
-    self, CloseQuickOpen, CloseTab, Find, FindNext, FindPrev, FocusSidebar, NewItem, NewProject, NextDocument, NextTab,
-    OpenProjectFolder, PrevDocument, PrevTab, QuickOpen, QuickOpenDown, QuickOpenUp, Replace, Save, SearchProject,
-    SharedProject, ShowHome, ShowSettings, SpaceManuscript, SpaceNotes, SpaceWorld, ToggleFocusMode, ToggleReference,
-    ToggleSpellcheck, ToggleTheme, ToggleTypewriter, QUICK_OPEN_CONTEXT,
+    self, CloseQuickOpen, CloseTab, ExportBook, Find, FindNext, FindPrev, FocusSidebar, NewItem, NewProject,
+    NextDocument, NextTab, OpenProjectFolder, PrevDocument, PrevTab, QuickOpen, QuickOpenDown, QuickOpenUp, Replace,
+    Save, SearchProject, SharedProject, ShowHome, ShowSettings, SpaceManuscript, SpaceNotes, SpaceWorld,
+    ToggleFocusMode, ToggleReference, ToggleSpellcheck, ToggleTheme, ToggleTypewriter, QUICK_OPEN_CONTEXT,
 };
 use crate::layout::{Layout, ScenePosition};
 use crate::panels::editor::{EditorPanel, EditorPanelEvent};
@@ -129,6 +129,7 @@ fn palette_actions(has_editor: bool) -> Vec<(&'static str, &'static str, Box<dyn
         ("Project", "Search the project", Box::new(SearchProject)),
         ("Project", "New scene / entity / note", Box::new(NewItem)),
         ("Project", "Save now", Box::new(Save)),
+        ("Project", "Export book", Box::new(ExportBook)),
         ("Project", "Toggle spellcheck", Box::new(ToggleSpellcheck)),
         ("Project", "New project…", Box::new(NewProject)),
         ("Project", "Open a project folder…", Box::new(OpenProjectFolder)),
@@ -926,6 +927,10 @@ impl Workspace {
 
     fn on_show_settings(&mut self, _: &ShowSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.show_settings(None, window, cx);
+    }
+
+    fn on_export_book(&mut self, _: &ExportBook, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings(Some(Section::Export), window, cx);
     }
 
     /// Home and Settings read the project on render; poke them after a change.
@@ -2283,6 +2288,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::search_project))
             .on_action(cx.listener(Self::on_show_home))
             .on_action(cx.listener(Self::on_show_settings))
+            .on_action(cx.listener(Self::on_export_book))
             .on_action(cx.listener(Self::toggle_focus_mode))
             .on_action(cx.listener(Self::toggle_typewriter))
             .on_action(cx.listener(Self::toggle_spellcheck))
