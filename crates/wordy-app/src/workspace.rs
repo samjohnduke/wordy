@@ -2301,6 +2301,7 @@ impl Render for Workspace {
             });
         let notice = self.notice.clone();
         let update = updates::ready(cx);
+        let sync_off = self.sync.read(cx).sync_off_reason();
         let focus_mode = self.focus_mode;
 
         v_flex()
@@ -2412,6 +2413,18 @@ impl Render for Workspace {
                                     .hover(|s| s.underline())
                                     .child(format!("Restart to update to {version}"))
                                     .on_click(|_, _, cx| updates::restart(cx))
+                            }))
+                            .children(sync_off.map(|reason| {
+                                div()
+                                    .id("status-sync-off")
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .text_color(cx.theme().danger)
+                                    .hover(|s| s.underline())
+                                    .child(reason)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.show_settings(Some(Section::Account), window, cx)
+                                    }))
                             }))
                             .child(
                                 div()

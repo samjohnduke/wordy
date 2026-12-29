@@ -512,7 +512,8 @@ impl SyncManager {
         }
     }
 
-    /// A few words for the status bar; nothing when cloud sync is off.
+    /// A few words for the status bar; nothing when cloud sync is off or has
+    /// stopped (see `sync_off_reason`).
     pub fn cloud_sync_short(&self) -> Option<&'static str> {
         Some(match self.cloud_sync_status() {
             CloudSyncStatus::Off => return None,
@@ -521,8 +522,17 @@ impl SyncManager {
             CloudSyncStatus::Live { read_only: true, .. } => "cloud read-only",
             CloudSyncStatus::Live { .. } => "cloud live",
             CloudSyncStatus::Offline(_) => "cloud offline",
-            CloudSyncStatus::Failed(_) => "cloud stopped",
+            CloudSyncStatus::Failed(_) => return None,
         })
+    }
+
+    /// Why this project has stopped syncing, when the writer has to act.
+    pub fn sync_off_reason(&self) -> Option<&'static str> {
+        sync_off_reason(
+            self.cloud_enabled,
+            self.config.cloud.is_some(),
+            &self.cloud_sync_status(),
+        )
     }
 
     /// Turn cloud sync on or off for this project (remembered in `cloud.json`).
@@ -847,6 +857,15 @@ impl SyncManager {
     }
 }
 
+fn sync_off_reason(enabled: bool, signed_in: bool, status: &CloudSyncStatus) -> Option<&'static str> {
+    match status {
+        _ if !enabled => None,
+        _ if !signed_in => Some("Sync off: sign in again"),
+        CloudSyncStatus::Failed(_) => Some("Sync off: no access to this project"),
+        _ => None,
+    }
+}
+
 /// Import what is in the inbox; whatever fails stays there.
 fn apply_updates(project: &Project, inbox: &mut Inbox) -> usize {
     inbox.apply(|updates| {
@@ -862,3 +881,24 @@ fn apply_updates(project: &Project, inbox: &mut Inbox) -> usize {
 }
 
 impl EventEmitter<SyncEvent> for SyncManager {}
+
+#[cfg(test)]
+mod tests {
+    use super::{sync_off_reason, CloudSyncStatus};
+
+    #[test]
+    fn only_a_project_that_should_sync_says_it_stopped() {
+        let off = CloudSyncStatus::Off;
+        let refused = CloudSyncStatus::Failed("no access (HTTP 403)".into());
+        assert_eq!(sync_off_reason(false, false, &off), None, "never signed in");
+        assert_eq!(sync_off_reason(false, true, &off), None, "not synced");
+        assert_eq!(sync_off_reason(true, false, &off), Some("Sync off: sign in again"));
+        assert_eq!(
+            sync_off_reason(true, true, &refused),
+            Some("Sync off: no access to this project")
+        );
+        let offline = CloudSyncStatus::Offline("no network".into());
+        assert_eq!(sync_off_reason(true, true, &offline), None, "comes back by itself");
+        assert_eq!(sync_off_reason(true, true, &CloudSyncStatus::Connecting), None);
+    }
+}
