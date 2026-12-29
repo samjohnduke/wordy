@@ -1,6 +1,7 @@
 //! `ProseEditor`: editing state and behavior for one rich-text body.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -142,6 +143,42 @@ impl RichFragment {
         }
         s
     }
+
+    fn without_comments(mut self) -> Self {
+        for run in self.paras.iter_mut().flat_map(|p| &mut p.runs) {
+            run.marks.comment = None;
+        }
+        self
+    }
+}
+
+/// Put back the comments of a fragment just inserted at `at`. A comment that
+/// is already on some text stays there, so pasting twice does not share it.
+fn restore_comments(text: &LoroText, at: usize, frag: &RichFragment, exists: impl Fn(&str) -> bool) {
+    let paras = Paragraphs::from_text(text);
+    let in_use: HashSet<&String> = paras
+        .iter()
+        .flat_map(|p| &p.runs)
+        .filter_map(|r| r.marks.comment.as_ref())
+        .collect();
+    let mut cp = at;
+    for p in &frag.paras {
+        for run in &p.runs {
+            let end = cp + run.text.chars().count();
+            if let Some(id) = run
+                .marks
+                .comment
+                .as_ref()
+                .filter(|id| !in_use.contains(id) && exists(id))
+            {
+                if let Err(e) = text.mark(cp..end, "comment", id.as_str()) {
+                    tracing::warn!("comment mark failed: {e}");
+                }
+            }
+            cp = end;
+        }
+        cp += usize::from(p.terminated);
+    }
 }
 
 /// App-wide memory of the last in-app copy, so a paste can restore formatting
@@ -150,6 +187,9 @@ impl RichFragment {
 pub struct RichClipboard {
     pub text: String,
     pub fragment: RichFragment,
+    /// The scene the text was cut from; `None` for a copy. A comment belongs
+    /// to one scene, so only a paste back into that scene restores it.
+    pub cut_from: Option<String>,
 }
 
 impl Global for RichClipboard {}
@@ -1532,9 +1572,10 @@ impl ProseEditor {
                 let seg = cp.max(r.start)..(cp + n).min(r.end);
                 if !seg.is_empty() {
                     let text: String = run.text.chars().skip(seg.start - cp).take(seg.len()).collect();
-                    let mut marks = run.marks.clone();
-                    marks.comment = None;
-                    runs.push(Run { text, marks });
+                    runs.push(Run {
+                        text,
+                        marks: run.marks.clone(),
+                    });
                 }
                 cp += n;
             }
@@ -1552,11 +1593,16 @@ impl ProseEditor {
         if self.sel.is_empty() {
             return;
         }
-        let fragment = self.selected_fragment();
+        let fragment = self.selected_fragment().without_comments();
+        self.set_clipboard(fragment, None, cx);
+    }
+
+    fn set_clipboard(&self, fragment: RichFragment, cut_from: Option<String>, cx: &mut Context<Self>) {
         let text = fragment.plain_text();
         cx.set_global(RichClipboard {
             text: text.clone(),
             fragment,
+            cut_from,
         });
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
@@ -1583,6 +1629,9 @@ impl ProseEditor {
                 cp += 1;
             }
         }
+        if let Some(comments) = &self.comments {
+            restore_comments(&self.text, r.start, frag, |id| comments.get(id).is_some());
+        }
         self.sel = Selection::caret(cp);
         self.marked = None;
         self.goal_x = None;
@@ -1593,7 +1642,7 @@ impl ProseEditor {
         if self.sel.is_empty() || self.read_only {
             return;
         }
-        self.copy(cx);
+        self.set_clipboard(self.selected_fragment(), self.node_label.clone(), cx);
         self.begin_edit();
         let r = self.sel.range();
         self.delete_cp_range(r.clone());
@@ -1605,10 +1654,13 @@ impl ProseEditor {
         let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {
             return;
         };
-        let rich = cx
-            .try_global::<RichClipboard>()
-            .filter(|c| c.text == text)
-            .map(|c| c.fragment.clone());
+        let rich = cx.try_global::<RichClipboard>().filter(|c| c.text == text).map(|c| {
+            if c.cut_from.is_some() && c.cut_from == self.node_label {
+                c.fragment.clone()
+            } else {
+                c.fragment.clone().without_comments()
+            }
+        });
         match rich {
             Some(frag) => self.paste_fragment(&frag, cx),
             None => {
@@ -2692,5 +2744,78 @@ impl Render for ProseEditor {
             .children(overlay)
             .children(picker)
             .children(spell_popup)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{restore_comments, FragmentPara, RichFragment};
+    use wordy_doc::loro::{LoroDoc, LoroText};
+    use wordy_doc::{Block, Marks, Paragraphs, Run};
+
+    fn body(text: &str) -> LoroText {
+        let doc = LoroDoc::new();
+        wordy_doc::schema::configure_text_styles(&doc);
+        let t = doc.get_text("body");
+        t.insert(0, text).unwrap();
+        t
+    }
+
+    fn commented(text: &LoroText) -> Vec<(String, String)> {
+        Paragraphs::from_text(text)
+            .iter()
+            .flat_map(|p| p.runs.clone())
+            .filter_map(|r| r.marks.comment.map(|id| (r.text, id)))
+            .collect()
+    }
+
+    /// Two short paragraphs, the second starting with commented text.
+    fn cut_fragment() -> RichFragment {
+        let run = |text: &str, comment: Option<&str>| Run {
+            text: text.into(),
+            marks: Marks {
+                comment: comment.map(str::to_string),
+                ..Default::default()
+            },
+        };
+        let para = |runs, terminated| FragmentPara {
+            block: Block::Paragraph,
+            runs,
+            terminated,
+        };
+        RichFragment {
+            paras: vec![
+                para(vec![run("é one", None)], true),
+                para(vec![run("two", Some("c1")), run(" three", None)], false),
+            ],
+        }
+    }
+
+    #[test]
+    fn a_cut_keeps_its_comment_for_the_first_paste_only() {
+        let t = body("Start end\n");
+        let frag = cut_fragment();
+        for at in [6, 0] {
+            t.insert(at, &frag.plain_text()).unwrap();
+            restore_comments(&t, at, &frag, |_| true);
+            assert_eq!(commented(&t), [("two".to_string(), "c1".to_string())]);
+        }
+        assert_eq!(
+            t.to_string(),
+            "é one\ntwo threeStart é one\ntwo threeend\n",
+            "the comment is on the first paste, now the second in the text"
+        );
+        let last = Paragraphs::from_text(&t).iter().last().cloned().unwrap();
+        assert_eq!(last.runs[0].marks.comment.as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn deleted_and_copied_comments_do_not_come_back() {
+        let t = body("\n");
+        let frag = cut_fragment();
+        t.insert(0, &frag.plain_text()).unwrap();
+        restore_comments(&t, 0, &frag, |_| false);
+        restore_comments(&t, 0, &frag.without_comments(), |_| true);
+        assert!(commented(&t).is_empty());
     }
 }
