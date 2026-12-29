@@ -1,7 +1,6 @@
 //! Entity sheet: type, aliases, type-driven fields, relations, attachments
-//! and "Appears in", in three tabs. `SheetPanel` is the right-dock tab that
-//! shows the sheet of whichever entity is open in the active editor. Image
-//! attachments show inline at the top; the first one is the portrait.
+//! "Appears in" and the entry's own page, in tabs. `ReferencePanel` shows it.
+//! Image attachments show inline at the top; the first one is the portrait.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -9,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dock::Panel;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
@@ -17,7 +15,8 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use wordy_doc::templates::{self, FieldSpec, Template};
-use wordy_doc::{safe_to_open, storage, NodeKind, TreeID};
+use wordy_doc::{safe_to_open, storage, TreeID};
+use wordy_editor::{EditorEvent, ProseEditor};
 use wordy_index::LinkKind;
 
 use crate::app::SharedProject;
@@ -25,13 +24,15 @@ use crate::app::SharedProject;
 #[derive(Clone)]
 pub enum SheetEvent {
     /// Metadata changed (fields, template, relations, attachments).
-    Changed,
+    Changed(TreeID),
     /// Names changed (aliases): the matcher and index need refreshing.
     NamesChanged,
     /// Open a node in the editor.
     Open(TreeID),
     /// Show a node in the reference pane.
     Pin(TreeID),
+    /// Put the sheet away.
+    Close,
     /// Filter the Manuscript sidebar to scenes mentioning this entity.
     FilterMentions(TreeID),
 }
@@ -41,16 +42,23 @@ enum SheetTab {
     Fields,
     Relations,
     AppearsIn,
+    Page,
 }
 
 impl SheetTab {
-    const ALL: [SheetTab; 3] = [SheetTab::Fields, SheetTab::Relations, SheetTab::AppearsIn];
+    const ALL: [SheetTab; 4] = [
+        SheetTab::Fields,
+        SheetTab::Relations,
+        SheetTab::AppearsIn,
+        SheetTab::Page,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             SheetTab::Fields => "Fields",
             SheetTab::Relations => "Relations",
             SheetTab::AppearsIn => "Appears in",
+            SheetTab::Page => "Page",
         }
     }
 
@@ -59,6 +67,7 @@ impl SheetTab {
             SheetTab::Fields => "tab-fields",
             SheetTab::Relations => "tab-relations",
             SheetTab::AppearsIn => "tab-appears",
+            SheetTab::Page => "tab-page",
         }
     }
 }
@@ -85,8 +94,13 @@ pub struct EntitySheet {
     id: TreeID,
     tab: SheetTab,
     aliases: Entity<InputState>,
+    /// What `aliases` held when last read or saved.
+    aliases_seen: String,
     fields: Vec<Field>,
     relation_form: Option<RelationForm>,
+    page: Option<Entity<ProseEditor>>,
+    /// The project changed underneath; re-read the inputs on the next render.
+    stale: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -99,7 +113,7 @@ impl EntitySheet {
             .unwrap_or_default();
         let aliases = cx.new(|cx| {
             InputState::new(window, cx)
-                .default_value(aliases_now)
+                .default_value(aliases_now.clone())
                 .placeholder("Aliases, comma separated")
         });
         let sub = cx.subscribe_in(&aliases, window, |this, input, ev: &InputEvent, _window, cx| {
@@ -108,17 +122,91 @@ impl EntitySheet {
                 this.commit_aliases(&value, cx);
             }
         });
+        let mut subs = vec![sub];
+        let page = super::reference::read_only_page(&project, id, cx);
+        subs.extend(page.as_ref().map(|page| {
+            cx.subscribe(page, |_, _, ev: &EditorEvent, cx| {
+                if let EditorEvent::OpenLink(id) = ev {
+                    cx.emit(SheetEvent::Open(*id));
+                }
+            })
+        }));
         let mut this = Self {
             project,
             id,
             tab: SheetTab::Fields,
             aliases,
+            aliases_seen: aliases_now,
             fields: Vec::new(),
             relation_form: None,
-            _subs: vec![sub],
+            page,
+            stale: false,
+            _subs: subs,
         };
         this.build_fields(window, cx);
         this
+    }
+
+    /// Save what is typed but not yet saved, before the sheet goes away.
+    pub fn flush(&mut self, cx: &mut Context<Self>) {
+        let value = self.aliases.read(cx).value().to_string();
+        self.commit_aliases(&value, cx);
+    }
+
+    /// The entry's page changed in another tab.
+    pub fn reload_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = &self.page {
+            page.update(cx, |e, cx| e.reload(cx));
+        }
+        cx.notify();
+    }
+
+    /// Anything about the entry may have changed: another device's edits.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.stale = true;
+        self.reload_page(cx);
+    }
+
+    pub fn set_link_targets(&mut self, targets: Vec<wordy_editor::LinkTarget>, cx: &mut Context<Self>) {
+        if let Some(page) = &self.page {
+            page.update(cx, |e, cx| e.set_link_targets(targets, cx));
+        }
+        cx.notify();
+    }
+
+    fn read_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(node) = self.project.project.node(self.id) else {
+            return;
+        };
+        let aliases = node.aliases().join(", ");
+        if self.aliases.read(cx).value() == self.aliases_seen && aliases != self.aliases_seen {
+            self.aliases_seen = aliases.clone();
+            self.aliases.update(cx, |s, cx| s.set_value(aliases, window, cx));
+        }
+        if !self
+            .fields
+            .iter()
+            .map(|f| f.spec.key)
+            .eq(self.template().fields.iter().map(|s| s.key))
+        {
+            self.build_fields(window, cx);
+            return;
+        }
+        for f in &self.fields {
+            let value = node.field(f.spec.key);
+            match &f.input {
+                FieldInput::Single(s) => s.update(cx, |s, cx| {
+                    if s.value() != value && !s.focus_handle(cx).is_focused(window) {
+                        s.set_value(value, window, cx);
+                    }
+                }),
+                FieldInput::Multi(s) => s.update(cx, |s, cx| {
+                    if s.value() != value && !s.focus_handle(cx).is_focused(window) {
+                        s.set_value(value, window, cx);
+                    }
+                }),
+            }
+        }
     }
 
     pub fn template(&self) -> Template {
@@ -131,7 +219,7 @@ impl EntitySheet {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.project.project.commit_meta();
-        cx.emit(SheetEvent::Changed);
+        cx.emit(SheetEvent::Changed(self.id));
         cx.notify();
     }
 
@@ -192,6 +280,10 @@ impl EntitySheet {
     }
 
     fn commit_aliases(&mut self, value: &str, cx: &mut Context<Self>) {
+        if value == self.aliases_seen {
+            return;
+        }
+        self.aliases_seen = value.to_string();
         let Ok(node) = self.project.project.node(self.id) else {
             return;
         };
@@ -216,7 +308,7 @@ impl EntitySheet {
         }
         self.project.project.commit_meta();
         cx.emit(SheetEvent::NamesChanged);
-        cx.emit(SheetEvent::Changed);
+        cx.emit(SheetEvent::Changed(self.id));
         cx.notify();
     }
 
@@ -692,49 +784,55 @@ impl EntitySheet {
             .map(|n| n.relations().len())
             .unwrap_or(0);
         let appears = self.project.appears_in(self.id).len();
-        h_flex()
-            .gap_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .children(SheetTab::ALL.iter().map(|t| {
-                let t = *t;
-                let count = match t {
-                    SheetTab::Fields => None,
-                    SheetTab::Relations => Some(relations),
-                    SheetTab::AppearsIn => Some(appears),
-                };
-                let label = match count {
-                    Some(n) if n > 0 => format!("{} · {n}", t.label()),
-                    _ => t.label().to_string(),
-                };
-                let on = current == t;
-                div()
-                    .id(t.id())
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .cursor_pointer()
-                    .border_b_2()
-                    .border_color(if on { cx.theme().primary } else { transparent_black() })
-                    .text_color(if on {
-                        cx.theme().foreground
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .hover(|s| s.text_color(cx.theme().foreground))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tab = t;
-                        cx.notify();
-                    }))
-            }))
+        let has_page = current == SheetTab::Page || self.page.as_ref().is_some_and(|p| p.read(cx).word_count() > 0);
+        h_flex().gap_1().border_b_1().border_color(cx.theme().border).children(
+            SheetTab::ALL
+                .iter()
+                .filter(|t| **t != SheetTab::Page || has_page)
+                .map(|t| {
+                    let t = *t;
+                    let count = match t {
+                        SheetTab::Fields | SheetTab::Page => None,
+                        SheetTab::Relations => Some(relations),
+                        SheetTab::AppearsIn => Some(appears),
+                    };
+                    let label = match count {
+                        Some(n) if n > 0 => format!("{} · {n}", t.label()),
+                        _ => t.label().to_string(),
+                    };
+                    let on = current == t;
+                    div()
+                        .id(t.id())
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .cursor_pointer()
+                        .border_b_2()
+                        .border_color(if on { cx.theme().primary } else { transparent_black() })
+                        .text_color(if on {
+                            cx.theme().foreground
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .hover(|s| s.text_color(cx.theme().foreground))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.tab = t;
+                            cx.notify();
+                        }))
+                }),
+        )
     }
 }
 
 impl EventEmitter<SheetEvent> for EntitySheet {}
 
 impl Render for EntitySheet {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.stale) {
+            self.read_inputs(window, cx);
+        }
+        let id = self.id;
         let title = self
             .project
             .project
@@ -756,7 +854,27 @@ impl Render for EntitySheet {
                     .font_semibold()
                     .child(title),
             )
-            .child(self.render_type_menu(cx));
+            .child(self.render_type_menu(cx))
+            .child(
+                h_flex()
+                    .gap_0p5()
+                    .child(
+                        Button::new("sheet-open")
+                            .ghost()
+                            .xsmall()
+                            .label("Open")
+                            .tooltip("Open in an editor tab")
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SheetEvent::Open(id)))),
+                    )
+                    .child(
+                        Button::new("sheet-close")
+                            .ghost()
+                            .xsmall()
+                            .label("×")
+                            .tooltip("Close")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SheetEvent::Close))),
+                    ),
+            );
 
         let sheet = v_flex()
             .w_full()
@@ -779,113 +897,9 @@ impl Render for EntitySheet {
                 .child(self.render_attachments(cx)),
             SheetTab::Relations => sheet.child(self.render_relations(cx)),
             SheetTab::AppearsIn => sheet.child(self.render_appears_in(cx)),
-        }
-    }
-}
-
-// ----- the dock tab ----------------------------------------------------------
-
-/// Right-dock tab showing the sheet of the entity in the active editor.
-pub struct SheetPanel {
-    project: SharedProject,
-    /// The node the workspace wants shown; the sheet is built on the next
-    /// render, which is the first place a `Window` is at hand.
-    wanted: Option<TreeID>,
-    shown: Option<(TreeID, Entity<EntitySheet>)>,
-    _sub: Option<Subscription>,
-    pub focus: FocusHandle,
-}
-
-impl SheetPanel {
-    pub fn new(project: SharedProject, cx: &mut Context<Self>) -> Self {
-        Self {
-            project,
-            wanted: None,
-            shown: None,
-            _sub: None,
-            focus: cx.focus_handle(),
-        }
-    }
-
-    /// Follow the active editor: show `id`'s sheet when it is an entity,
-    /// else the hint.
-    pub fn show(&mut self, id: Option<TreeID>, cx: &mut Context<Self>) {
-        let id = id.filter(|id| {
-            self.project
-                .project
-                .node(*id)
-                .map(|n| n.kind() == NodeKind::Entity)
-                .unwrap_or(false)
-        });
-        if id != self.wanted {
-            self.wanted = id;
-            cx.notify();
-        }
-    }
-
-    /// Redraw the sheet when it shows `id` (its body or metadata changed
-    /// elsewhere).
-    pub fn refresh_if(&mut self, id: TreeID, cx: &mut Context<Self>) {
-        if let Some((shown, sheet)) = &self.shown {
-            if *shown == id {
-                sheet.update(cx, |_, cx| cx.notify());
-            }
-        }
-    }
-
-    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shown.as_ref().map(|(id, _)| *id) == self.wanted {
-            return;
-        }
-        let Some(id) = self.wanted else {
-            self.shown = None;
-            self._sub = None;
-            return;
-        };
-        let sheet = cx.new(|cx| EntitySheet::new(self.project.clone(), id, window, cx));
-        self._sub = Some(cx.subscribe(&sheet, |_, _, ev: &SheetEvent, cx| cx.emit(ev.clone())));
-        self.shown = Some((id, sheet));
-    }
-}
-
-super::impl_panel_boilerplate!(SheetPanel, "Sheet", closable = false);
-
-impl Panel for SheetPanel {
-    fn tab_name(&self, _: &App) -> Option<SharedString> {
-        Some("Sheet".into())
-    }
-
-    /// The panel draws its own header, so the extra gap the tab group adds
-    /// under the tab bar once a second tab opens would only shift the layout.
-    fn inner_padding(&self, _: &App) -> bool {
-        false
-    }
-}
-
-impl EventEmitter<SheetEvent> for SheetPanel {}
-
-impl Render for SheetPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync(window, cx);
-        match &self.shown {
-            Some((_, sheet)) => div().size_full().track_focus(&self.focus).child(
-                div()
-                    .id("sheet-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .child(sheet.clone()),
-            ),
-            None => div().size_full().track_focus(&self.focus).child(
-                v_flex()
-                    .size_full()
-                    .items_center()
-                    .justify_center()
-                    .px_4()
-                    .text_sm()
-                    .text_align(TextAlign::Center)
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Open a character, place or other World entry to edit its sheet here."),
-            ),
+            SheetTab::Page => sheet
+                .size_full()
+                .child(div().flex_1().min_h(px(200.)).w_full().children(self.page.clone())),
         }
     }
 }

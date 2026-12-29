@@ -33,7 +33,7 @@ use crate::panels::empty::{EmptyCenter, EmptyCenterEvent, WordyDockRenderer};
 use crate::panels::home::{HomeEvent, HomePanel};
 use crate::panels::reference::{ReferenceEvent, ReferencePanel};
 use crate::panels::settings::{Section, SettingsEvent, SettingsPanel};
-use crate::panels::sheet::{SheetEvent, SheetPanel};
+use crate::panels::sheet::SheetEvent;
 use crate::panels::sidebar::{SidebarEvent, SidebarPanel};
 use crate::prefs::Prefs;
 use crate::projects::{self, KnownProject};
@@ -285,8 +285,6 @@ pub struct Workspace {
     dock: Entity<DockArea>,
     sidebar: Entity<SidebarPanel>,
     reference: Entity<ReferencePanel>,
-    /// Right-dock tab: the sheet of the entity in the active editor.
-    sheet: Entity<SheetPanel>,
     /// Overlaid on the centre while no tab is open.
     empty: Entity<EmptyCenter>,
     home: Option<Entity<HomePanel>>,
@@ -358,7 +356,6 @@ impl Workspace {
 
         let sidebar = cx.new(|cx| SidebarPanel::new(project.clone(), Space::Manuscript, window, cx));
         let reference = cx.new(|cx| ReferencePanel::new(project.clone(), cx));
-        let sheet = cx.new(|cx| SheetPanel::new(project.clone(), cx));
 
         dock.update(cx, |dock, cx| {
             dock.set_dock(
@@ -371,9 +368,7 @@ impl Workspace {
             dock.set_center(DockLayout::tabs(), window, cx);
             dock.set_dock(
                 DockPlacement::Right,
-                DockLayout::tabs()
-                    .panel_view(panel_handle(reference.clone()), cx)
-                    .panel_view(panel_handle(sheet.clone()), cx),
+                DockLayout::tabs().panel_view(panel_handle(reference.clone()), cx),
                 window,
                 cx,
             );
@@ -421,18 +416,15 @@ impl Workspace {
         let empty_sub = cx.subscribe_in(&empty, window, |this, _, ev: &EmptyCenterEvent, window, cx| match ev {
             EmptyCenterEvent::Open { id, space, has_body } => this.jump_to(*id, *space, *has_body, window, cx),
         });
-        let sheet_sub = cx.subscribe_in(&sheet, window, |this, sheet, ev: &SheetEvent, window, cx| match ev {
-            SheetEvent::Changed => {
-                if let Some(id) = this.active {
-                    this.dirty_nodes.insert(id);
-                    this.reference.update(cx, |r, cx| r.refresh_if(id, cx));
-                }
-                let _ = sheet;
+        let sheet_sub = cx.subscribe_in(&reference, window, |this, _, ev: &SheetEvent, window, cx| match ev {
+            SheetEvent::Changed(id) => {
+                this.dirty_nodes.insert(*id);
                 this.on_edited(cx);
             }
             SheetEvent::NamesChanged => this.on_tree_changed(cx),
             SheetEvent::Open(id) => this.open_node(*id, window, cx),
             SheetEvent::Pin(id) => this.pin_reference(*id, window, cx),
+            SheetEvent::Close => {}
             SheetEvent::FilterMentions(id) => this.filter_mentions(*id, cx),
         });
 
@@ -463,7 +455,6 @@ impl Workspace {
             dock,
             sidebar,
             reference,
-            sheet,
             empty,
             home: None,
             settings: None,
@@ -568,11 +559,13 @@ impl Workspace {
 
     /// Something layout-ish changed: write `layout.json` after a short pause.
     fn layout_changed(&mut self, cx: &mut Context<Self>) {
-        // Every change of the active tab lands here; the Sheet tab follows it,
+        // Every change of the active tab lands here; the reference pane follows it,
         // the sidebar swaps to the Settings sections while that tab is in
         // front, and the empty-centre view appears once the last tab is gone.
-        let active = self.active;
-        self.sheet.update(cx, |s, cx| s.show(active, cx));
+        if !self.restoring {
+            let active = self.active;
+            self.reference.update(cx, |r, cx| r.follow(active, cx));
+        }
         let settings = (self.current_tab() == Some(Tab::Settings))
             .then(|| self.settings.clone())
             .flatten();
@@ -709,7 +702,7 @@ impl Workspace {
         }
         self.sidebar.update(cx, |s, cx| s.select(self.active, cx));
         let active = self.active;
-        self.sheet.update(cx, |s, cx| s.show(active, cx));
+        self.reference.update(cx, |r, cx| r.follow_from(active, cx));
         cx.notify();
     }
 
@@ -720,11 +713,12 @@ impl Workspace {
     }
 
     /// Bring the reference pane forward in the right dock, opening the dock
-    /// if it is hidden.
+    /// if it is hidden. Focus mode keeps it closed.
     fn reveal_reference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pid = PanelId::from(self.reference.entity_id());
+        let may_open = !self.focus_mode;
         self.dock.update(cx, |dock, cx| {
-            if !dock.is_dock_open(DockPlacement::Right) {
+            if may_open && !dock.is_dock_open(DockPlacement::Right) {
                 dock.toggle_dock(DockPlacement::Right, window, cx);
             }
             dock.select_panel(pid, window, cx);
@@ -977,11 +971,10 @@ impl Workspace {
                     p.rescan_spelling(cx);
                 });
             }
-            self.sheet.update(cx, |s, cx| s.refresh_if(id, cx));
         }
         self.reference.update(cx, |r, cx| {
+            r.reload(cx);
             r.set_link_targets(targets, cx);
-            cx.notify();
         });
         self.sidebar.update(cx, |s, cx| {
             s.refresh_filter();
@@ -1045,8 +1038,8 @@ impl Workspace {
         self.sidebar.update(cx, |s, cx| s.reveal(id, cx));
     }
 
-    /// Bring the Sheet tab forward in the right dock, opening the dock if
-    /// it is hidden. Layout restore skips this so a closed dock stays closed.
+    /// Show the sheet of an entry that was just opened. Layout restore skips
+    /// this so a closed dock stays closed.
     fn reveal_sheet(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
         let is_entity = self
             .project
@@ -1057,13 +1050,7 @@ impl Workspace {
         if self.restoring || !is_entity {
             return;
         }
-        let pid = PanelId::from(self.sheet.entity_id());
-        self.dock.update(cx, |dock, cx| {
-            if !dock.is_dock_open(DockPlacement::Right) {
-                dock.toggle_dock(DockPlacement::Right, window, cx);
-            }
-            dock.select_panel(pid, window, cx);
-        });
+        self.pin_reference(id, window, cx);
     }
 
     /// Show the editor tab for `id`, creating it on first open.

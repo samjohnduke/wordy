@@ -1,5 +1,6 @@
-//! Reference pane: read-only view of a pinned entity or note, with its
-//! sheet summary and "Appears in", so you can glance at it while writing.
+//! Reference pane: the sheet of a character, place or other entry, to read
+//! and edit beside the page. A scene, a note or a saved version can lie over
+//! it, read-only; closing that brings the sheet back.
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -7,11 +8,11 @@ use gpui_kit::component::dock::Panel;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use wordy_doc::templates;
 use wordy_doc::{diff, DiffStats, NodeKind, TreeID, Version};
 use wordy_editor::{EditorEvent, ProseEditor};
 
 use crate::app::SharedProject;
+use crate::panels::sheet::{EntitySheet, SheetEvent};
 
 pub enum ReferenceEvent {
     /// Open the pinned node (or a node it links to) in an editor tab.
@@ -33,7 +34,13 @@ struct Pinned {
 
 pub struct ReferencePanel {
     project: SharedProject,
+    /// The entry whose sheet is wanted. Its view needs a `Window`, so it is
+    /// built on the next render.
+    entry: Option<TreeID>,
+    sheet: Option<(TreeID, Entity<EntitySheet>, Subscription)>,
+    /// Lies over the sheet.
     pinned: Option<Pinned>,
+    followed: Option<TreeID>,
     pub focus: FocusHandle,
 }
 
@@ -41,13 +48,74 @@ impl ReferencePanel {
     pub fn new(project: SharedProject, cx: &mut Context<Self>) -> Self {
         Self {
             project,
+            entry: None,
+            sheet: None,
             pinned: None,
+            followed: None,
             focus: cx.focus_handle(),
         }
     }
 
     pub fn pinned_id(&self) -> Option<TreeID> {
-        self.pinned.as_ref().filter(|p| p.version.is_none()).map(|p| p.id)
+        self.pinned
+            .as_ref()
+            .filter(|p| p.version.is_none())
+            .map(|p| p.id)
+            .or(self.entry)
+    }
+
+    /// The active tab is `active`: an entry's tab brings its sheet here, any
+    /// other leaves what is shown alone. Only a change of tab counts, so a
+    /// sheet picked while an entry's tab is in front stays.
+    pub fn follow(&mut self, active: Option<TreeID>, cx: &mut Context<Self>) {
+        if self.followed == active {
+            return;
+        }
+        self.followed = active;
+        if let Some(id) = active.filter(|id| self.is_entry(*id)) {
+            self.pin(id, cx);
+        }
+    }
+
+    /// Start following from a restored window, where `active` is no news
+    /// unless nothing was kept here.
+    pub fn follow_from(&mut self, active: Option<TreeID>, cx: &mut Context<Self>) {
+        if self.pinned_id().is_some() {
+            self.followed = active;
+        } else {
+            self.follow(active, cx);
+        }
+    }
+
+    fn is_entry(&self, id: TreeID) -> bool {
+        self.project
+            .project
+            .node(id)
+            .is_ok_and(|n| n.kind() == NodeKind::Entity)
+    }
+
+    fn set_entry(&mut self, id: Option<TreeID>, cx: &mut Context<Self>) {
+        if self.entry != id {
+            if let Some((_, sheet, _)) = &self.sheet {
+                sheet.update(cx, |s, cx| s.flush(cx));
+            }
+            self.entry = id;
+        }
+        cx.notify();
+    }
+
+    fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet.as_ref().map(|(id, ..)| *id) == self.entry {
+            return;
+        }
+        self.sheet = self.entry.map(|id| {
+            let sheet = cx.new(|cx| EntitySheet::new(self.project.clone(), id, window, cx));
+            let sub = cx.subscribe(&sheet, |this, _, ev: &SheetEvent, cx| match ev {
+                SheetEvent::Close => this.unpin(cx),
+                ev => cx.emit(ev.clone()),
+            });
+            (id, sheet, sub)
+        });
     }
 
     /// Show a saved version of a body, read-only, with a Restore button and
@@ -109,22 +177,18 @@ impl ReferencePanel {
     }
 
     pub fn pin(&mut self, id: TreeID, cx: &mut Context<Self>) {
+        if self.is_entry(id) {
+            self.pinned = None;
+            self.set_entry(Some(id), cx);
+            return;
+        }
         if self.pinned_id() == Some(id) {
             self.refresh(cx);
             return;
         }
-        let Ok(node) = self.project.project.node(id) else {
+        let Some(editor) = read_only_page(&self.project, id, cx) else {
             return;
         };
-        let Ok(body) = node.body() else { return };
-        let doc = self.project.project.doc.clone();
-        let editor = cx.new(|cx| ProseEditor::new(doc, body, cx));
-        editor.update(cx, |e, cx| {
-            e.set_read_only(true);
-            e.set_comments(self.project.project.comments(), id.to_string());
-            e.set_self_id(Some(id));
-            e.set_link_targets(self.project.link_targets(), cx);
-        });
         let sub = cx.subscribe(&editor, |_, _, ev: &EditorEvent, cx| {
             if let EditorEvent::OpenLink(id) = ev {
                 cx.emit(ReferenceEvent::Open(*id));
@@ -142,7 +206,9 @@ impl ReferencePanel {
     }
 
     pub fn unpin(&mut self, cx: &mut Context<Self>) {
-        self.pinned = None;
+        if self.pinned.take().is_none() {
+            self.set_entry(None, cx);
+        }
         cx.notify();
     }
 
@@ -165,9 +231,23 @@ impl ReferencePanel {
         if self.pinned.as_ref().map(|p| p.id) == Some(id) {
             self.refresh(cx);
         }
+        if let Some((_, sheet, _)) = self.sheet.as_ref().filter(|(shown, ..)| *shown == id) {
+            sheet.update(cx, |s, cx| s.reload_page(cx));
+        }
+    }
+
+    /// Another device's edits came in: re-read everything shown.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, sheet, _)) = &self.sheet {
+            sheet.update(cx, |s, cx| s.reload(cx));
+        }
+        self.refresh(cx);
     }
 
     pub fn set_link_targets(&mut self, targets: Vec<wordy_editor::LinkTarget>, cx: &mut Context<Self>) {
+        if let Some((_, sheet, _)) = &self.sheet {
+            sheet.update(cx, |s, cx| s.set_link_targets(targets.clone(), cx));
+        }
         if let Some(p) = &self.pinned {
             p.editor.update(cx, |e, cx| e.set_link_targets(targets, cx));
         }
@@ -180,7 +260,6 @@ impl ReferencePanel {
         };
         let id = pinned.id;
         let muted = cx.theme().muted_foreground;
-        let is_entity = node.kind() == NodeKind::Entity;
 
         if let Some(v) = &pinned.version {
             let when = wordy_doc::chrono::DateTime::from_timestamp_millis(v.created)
@@ -269,7 +348,7 @@ impl ReferencePanel {
                 .into_any_element();
         }
 
-        let mut header = v_flex()
+        let header = v_flex()
             .gap_1()
             .px_3()
             .pt_2()
@@ -297,63 +376,32 @@ impl ReferencePanel {
                                     .ghost()
                                     .xsmall()
                                     .label("×")
-                                    .tooltip("Unpin")
+                                    .tooltip("Close")
                                     .on_click(cx.listener(|this, _, _, cx| this.unpin(cx))),
                             ),
                     ),
             );
 
-        if is_entity {
-            let template = node
-                .template()
-                .map(|t| templates::by_id(&t))
-                .unwrap_or(templates::DEFAULT);
-            let aliases = node.aliases();
-            let mut line = template.label.to_string();
-            if !aliases.is_empty() {
-                line.push_str(" · aka ");
-                line.push_str(&aliases.join(", "));
-            }
-            header = header.child(div().text_xs().text_color(muted).child(line));
-            for spec in template.fields {
-                let value = node.field(spec.key);
-                if value.is_empty() {
-                    continue;
-                }
-                header = header.child(
-                    v_flex()
-                        .gap_0()
-                        .child(div().text_xs().text_color(muted).child(spec.label))
-                        .child(div().text_sm().child(value)),
-                );
-            }
-            let backlinks = self.project.appears_in(id);
-            if !backlinks.is_empty() {
-                let mut list = v_flex()
-                    .gap_0()
-                    .child(div().text_xs().text_color(muted).child("Appears in"));
-                for (ix, b) in backlinks.iter().enumerate() {
-                    let target = b.node;
-                    list = list.child(
-                        div()
-                            .id(ElementId::Name(format!("ref-bl-{ix}").into()))
-                            .text_sm()
-                            .text_color(cx.theme().primary)
-                            .cursor_pointer()
-                            .child(format!("{} ×{}", b.title, b.count))
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReferenceEvent::Open(target)))),
-                    );
-                }
-                header = header.child(list);
-            }
-        }
-
         v_flex()
             .size_full()
-            .child(div().id("ref-head").max_h(px(320.)).overflow_y_scroll().child(header))
+            .child(header)
             .child(div().flex_1().min_h_0().w_full().child(pinned.editor.clone()))
             .into_any_element()
     }
+}
+
+/// A page to look at, not to type in.
+pub(super) fn read_only_page(project: &SharedProject, id: TreeID, cx: &mut App) -> Option<Entity<ProseEditor>> {
+    let body = project.project.node(id).ok()?.body().ok()?;
+    let doc = project.project.doc.clone();
+    let editor = cx.new(|cx| ProseEditor::new(doc, body, cx));
+    editor.update(cx, |e, cx| {
+        e.set_read_only(true);
+        e.set_comments(project.project.comments(), id.to_string());
+        e.set_self_id(Some(id));
+        e.set_link_targets(project.link_targets(), cx);
+    });
+    Some(editor)
 }
 
 super::impl_panel_boilerplate!(ReferencePanel, "Reference", closable = false);
@@ -372,14 +420,25 @@ impl Panel for ReferencePanel {
 
 impl EventEmitter<ReferenceEvent> for ReferencePanel {}
 
+impl EventEmitter<SheetEvent> for ReferencePanel {}
+
 impl Render for ReferencePanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match &self.pinned {
-            Some(p) => div()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.build_sheet(window, cx);
+        let live = |(id, ..): &&(TreeID, Entity<EntitySheet>, Subscription)| self.project.project.is_live(*id);
+        match (&self.pinned, self.sheet.as_ref().filter(live)) {
+            (Some(p), _) => div()
                 .size_full()
                 .track_focus(&self.focus)
                 .child(self.render_pinned(p, cx)),
-            None => div().size_full().track_focus(&self.focus).child(
+            (None, Some((id, sheet, _))) => div().size_full().track_focus(&self.focus).child(
+                div()
+                    .id(ElementId::Name(format!("sheet-{id}").into()))
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(sheet.clone()),
+            ),
+            (None, None) => div().size_full().track_focus(&self.focus).child(
                 v_flex()
                     .size_full()
                     .items_center()
@@ -388,7 +447,7 @@ impl Render for ReferencePanel {
                     .text_sm()
                     .text_align(TextAlign::Center)
                     .text_color(cx.theme().muted_foreground)
-                    .child("Rest the pointer on a name in a scene, then choose “Keep open” to keep its details here."),
+                    .child("Rest the pointer on a name in a scene and choose “Keep open”, or open a character or place, to see and edit its sheet here."),
             ),
         }
     }
