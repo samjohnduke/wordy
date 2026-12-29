@@ -80,6 +80,29 @@ fn unfolded_rows(project: &Project, parent: TreeID, collapsed: &HashSet<TreeID>,
     }
 }
 
+/// The rows the tree draws, top to bottom. Search results take the tree's
+/// place unless the list is filtered to `mentions`, which also hides the trash.
+fn drawn_rows(
+    project: &Project,
+    space: Space,
+    collapsed: &HashSet<TreeID>,
+    searching: bool,
+    mentions: Option<&HashSet<TreeID>>,
+    show_trash: bool,
+) -> Vec<TreeID> {
+    let mut rows = Vec::new();
+    if searching && mentions.is_none() {
+        return rows;
+    }
+    unfolded_rows(project, project.root(space), collapsed, &mut rows);
+    if let Some(mentions) = mentions {
+        rows.retain(|id| mentions.contains(id));
+    } else if show_trash {
+        unfolded_rows(project, project.trash(space), collapsed, &mut rows);
+    }
+    rows
+}
+
 /// Unfold `id` and everything it sits in; true when something was folded.
 fn unfold_to(project: &Project, id: TreeID, collapsed: &mut HashSet<TreeID>) -> bool {
     let mut changed = false;
@@ -235,6 +258,9 @@ impl SidebarPanel {
         if shown == settings.as_ref().map(|s| s.entity_id()) {
             return;
         }
+        if settings.is_some() {
+            self.finish_rename(true, cx);
+        }
         self.settings = settings.map(|s| {
             // Redraw when the page changes from inside the tab, e.g. restore.
             let sub = cx.observe(&s, |_, _, cx| cx.notify());
@@ -389,8 +415,8 @@ impl SidebarPanel {
     }
 
     pub fn set_space(&mut self, space: Space, cx: &mut Context<Self>) {
+        self.finish_rename(true, cx);
         self.space = space;
-        self.rename = None;
         if space != Space::Manuscript {
             self.mention_filter = None;
             self.filter_ids.clear();
@@ -508,31 +534,30 @@ impl SidebarPanel {
         cx.notify();
     }
 
-    /// Rows currently shown, top to bottom (collapsed subtrees skipped).
     fn visible_rows(&self) -> Vec<TreeID> {
-        let p = &self.project.project;
-        let mut out = Vec::new();
-        unfolded_rows(p, p.root(self.space), &self.collapsed, &mut out);
-        if self.show_trash {
-            unfolded_rows(p, p.trash(self.space), &self.collapsed, &mut out);
-        }
-        out
+        self.rows(self.show_trash)
+    }
+
+    fn rows(&self, show_trash: bool) -> Vec<TreeID> {
+        drawn_rows(
+            &self.project.project,
+            self.space,
+            &self.collapsed,
+            !self.query.is_empty(),
+            self.mention_filter.as_ref().map(|_| &self.filter_ids),
+            show_trash,
+        )
+    }
+
+    /// The selected item, if its row is on show for keys to act on.
+    fn selected_row(&self) -> Option<TreeID> {
+        self.selected.filter(|id| self.visible_rows().contains(id))
     }
 
     /// Scroll to the item waiting for it, if the tree shows its row.
     fn scroll_to_waiting(&mut self) {
         let Some(id) = self.scroll_to else { return };
-        let filtering = self.mention_filter.is_some();
-        if !self.query.is_empty() && !filtering {
-            return;
-        }
-        let p = &self.project.project;
-        let mut rows = Vec::new();
-        unfolded_rows(p, p.root(self.space), &self.collapsed, &mut rows);
-        if filtering {
-            rows.retain(|id| self.filter_ids.contains(id));
-        }
-        if let Some(ix) = rows.iter().position(|r| *r == id) {
+        if let Some(ix) = self.rows(false).iter().position(|r| *r == id) {
             self.scroll.scroll_to_item(ix);
             self.scroll_to = None;
         }
@@ -581,7 +606,7 @@ impl SidebarPanel {
             cx.propagate();
             return;
         }
-        let Some(id) = self.selected else { return };
+        let Some(id) = self.selected_row() else { return };
         let p = &self.project.project;
         let Ok(node) = p.node(id) else { return };
         if node.kind().is_container() && !self.collapsed.contains(&id) && !p.children(id).is_empty() {
@@ -604,7 +629,7 @@ impl SidebarPanel {
             cx.propagate();
             return;
         }
-        let Some(id) = self.selected else { return };
+        let Some(id) = self.selected_row() else { return };
         let p = &self.project.project;
         let Ok(node) = p.node(id) else { return };
         if !node.kind().is_container() {
@@ -614,7 +639,8 @@ impl SidebarPanel {
             self.set_folded(id, false, cx);
             return;
         }
-        if let Some(first) = p.children(id).first().copied() {
+        let rows = self.visible_rows();
+        if let Some(first) = p.children(id).into_iter().find(|child| rows.contains(child)) {
             self.selected = Some(first);
         }
         cx.notify();
@@ -626,7 +652,7 @@ impl SidebarPanel {
             cx.propagate();
             return;
         }
-        let Some(id) = self.selected else { return };
+        let Some(id) = self.selected_row() else { return };
         let Ok(node) = self.project.project.node(id) else {
             return;
         };
@@ -654,7 +680,7 @@ impl SidebarPanel {
             cx.propagate();
             return;
         }
-        if let Some(id) = self.selected {
+        if let Some(id) = self.selected_row() {
             self.begin_rename(id, false, window, cx);
         }
     }
@@ -668,7 +694,7 @@ impl SidebarPanel {
             cx.propagate();
             return;
         }
-        let Some(id) = self.selected else { return };
+        let Some(id) = self.selected_row() else { return };
         if !self.project.project.is_live(id) {
             return;
         }
@@ -759,21 +785,24 @@ impl SidebarPanel {
         if self.project.read_only() {
             return;
         }
+        self.finish_rename(true, cx);
         let p = &self.project.project;
         let result = match place(p, anchor, kind) {
-            Place::Inside(parent) => {
-                if self.collapsed.remove(&parent) {
-                    cx.emit(SidebarEvent::LayoutChanged);
-                }
-                p.create_node(parent, kind, kind.default_title())
-            }
+            Place::Inside(parent) => p.create_node(parent, kind, kind.default_title()),
             Place::After(sibling) => p.create_node_after(sibling, kind, kind.default_title()),
         };
         match result {
             Ok(id) => {
-                // Name it first; committing the name opens it (see `commit_rename`).
-                self.selected = Some(id);
                 self.changed(cx);
+                if self.settings.is_some() && kind.has_body() {
+                    // The Settings sections are in the tree's place, so there is no row to name it in.
+                    cx.emit(SidebarEvent::Open(id));
+                    return;
+                }
+                self.set_mention_filter(None, cx);
+                self.clear_search(window, cx);
+                self.reveal(id, cx);
+                // Name it first; committing the name opens it (see `commit_rename`).
                 self.begin_rename(id, true, window, cx);
             }
             Err(e) => tracing::error!("create node: {e:#}"),
@@ -788,6 +817,9 @@ impl SidebarPanel {
             return;
         };
         let title = node.title();
+        if self.rename.as_ref().is_some_and(|r| r.id != id) {
+            self.finish_rename(true, cx);
+        }
         let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
         input.update(cx, |s, cx| {
             s.focus(window, cx);
@@ -806,12 +838,32 @@ impl SidebarPanel {
         cx.notify();
     }
 
-    fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rename) = self.rename.take() else {
+    pub fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = self.rename.as_ref() else {
             return;
         };
-        if self.project.read_only() {
+        let (id, created) = (rename.id, rename.created);
+        let naming = rename.input.read(cx).focus_handle(cx).is_focused(window);
+        if !self.finish_rename(true, cx) {
             return;
+        }
+        let has_body = self.project.project.node(id).is_ok_and(|n| n.kind().has_body());
+        match after_naming(created, has_body, naming) {
+            AfterNaming::Open => cx.emit(SidebarEvent::Open(id)),
+            AfterNaming::FocusTree => window.focus(&self.focus, cx),
+            AfterNaming::Stay => {}
+        }
+    }
+
+    /// Keep the name being typed, if any, without going anywhere. `announce`
+    /// has the workspace offer to update what used the old one.
+    pub fn finish_rename(&mut self, announce: bool, cx: &mut Context<Self>) -> bool {
+        let Some(rename) = self.rename.take() else {
+            return false;
+        };
+        if self.project.read_only() {
+            cx.notify();
+            return false;
         }
         let value = rename.input.read(cx).value().trim().to_string();
         if !value.is_empty() {
@@ -820,7 +872,7 @@ impl SidebarPanel {
                 if from != value {
                     if let Err(e) = node.set_title(&value) {
                         tracing::error!("rename: {e:#}");
-                    } else {
+                    } else if announce {
                         cx.emit(SidebarEvent::Renamed {
                             id: rename.id,
                             from,
@@ -831,13 +883,7 @@ impl SidebarPanel {
             }
         }
         self.changed(cx);
-        let has_body = self.project.project.node(rename.id).is_ok_and(|n| n.kind().has_body());
-        let naming = rename.input.read(cx).focus_handle(cx).is_focused(window);
-        match after_naming(rename.created, has_body, naming) {
-            AfterNaming::Open => cx.emit(SidebarEvent::Open(rename.id)),
-            AfterNaming::FocusTree => window.focus(&self.focus, cx),
-            AfterNaming::Stay => {}
-        }
+        true
     }
 
     fn move_by(&mut self, id: TreeID, delta: i32, cx: &mut Context<Self>) {
@@ -1567,7 +1613,7 @@ fn status_mark(status: Status) -> StatusMark {
 #[cfg(test)]
 mod tests {
     use super::{
-        after_naming, creation_anchor, delete_warning, new_title, place, status_mark, templates, unfold_to,
+        after_naming, creation_anchor, delete_warning, drawn_rows, new_title, place, status_mark, templates, unfold_to,
         unfolded_rows, AfterNaming, HashSet, NodeKind, Place, Project, Space, Status,
     };
 
@@ -1650,6 +1696,39 @@ mod tests {
 
         collapsed.clear();
         assert_eq!(rows(&collapsed), [one, dawn, two, dusk]);
+    }
+
+    #[test]
+    fn keys_reach_only_the_rows_on_show() {
+        let p = Project::new_in_memory("t").unwrap();
+        let add = |parent, kind, title| p.create_node(parent, kind, title).unwrap();
+        let root = p.root(Space::Manuscript);
+        let one = add(root, NodeKind::Chapter, "One");
+        let dawn = add(one, NodeKind::Scene, "Dawn");
+        let dusk = add(one, NodeKind::Scene, "Dusk");
+        let old = add(root, NodeKind::Scene, "Old");
+        p.trash_node(old).unwrap();
+
+        let mut collapsed = HashSet::new();
+        let mentions = HashSet::from([root, one, dusk]);
+        let rows = |collapsed: &HashSet<_>, searching, filter: bool, trash| {
+            let mentions = filter.then_some(&mentions);
+            drawn_rows(&p, Space::Manuscript, collapsed, searching, mentions, trash)
+        };
+        assert_eq!(rows(&collapsed, false, false, false), [one, dawn, dusk]);
+        assert_eq!(rows(&collapsed, false, false, true), [one, dawn, dusk, old]);
+        assert!(
+            rows(&collapsed, true, false, true).is_empty(),
+            "search results replace the tree"
+        );
+        assert_eq!(
+            rows(&collapsed, false, true, true),
+            [one, dusk],
+            "a filter hides the trash"
+        );
+        assert_eq!(rows(&collapsed, true, true, true), [one, dusk]);
+        collapsed.insert(one);
+        assert_eq!(rows(&collapsed, false, true, false), [one]);
     }
 
     #[test]
