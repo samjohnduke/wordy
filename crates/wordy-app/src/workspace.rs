@@ -26,6 +26,7 @@ use crate::app::{
     Save, SearchProject, SharedProject, ShowHome, ShowSettings, ShowShortcuts, SpaceManuscript, SpaceNotes, SpaceWorld,
     ToggleFocusMode, ToggleReference, ToggleSpellcheck, ToggleTheme, ToggleTypewriter, Zoom, QUICK_OPEN_CONTEXT,
 };
+use crate::describe;
 use crate::keys::{shortcut, with_shortcut};
 use crate::layout::{Layout, ScenePosition};
 use crate::lock;
@@ -71,7 +72,8 @@ enum QuickOpenHit {
     Node {
         id: TreeID,
         title: String,
-        kind: &'static str,
+        /// The other name that matched, when the title did not match as well.
+        also_called: Option<String>,
         space: Space,
         has_body: bool,
     },
@@ -110,6 +112,29 @@ pub(crate) fn match_rank(title: &str, query: &str, terms: &[&str]) -> Option<u8>
     None
 }
 
+/// How well an item matches by its title or one of its other names, and which
+/// other name it was. The title wins a tie; other names never match fuzzily.
+fn best_name(
+    title: &str,
+    other_names: impl FnOnce() -> Vec<String>,
+    query: &str,
+    terms: &[&str],
+) -> Option<(u8, Option<String>)> {
+    let by_title = match_rank(title, query, terms);
+    if terms.is_empty() || by_title == Some(3) {
+        return by_title.map(|rank| (rank, None));
+    }
+    let mut best = by_title.map(|rank| (rank, None));
+    for name in other_names() {
+        if let Some(rank) = match_rank(&name, query, terms).filter(|r| *r > 1) {
+            if best.as_ref().is_none_or(|(b, _)| rank > *b) {
+                best = Some((rank, Some(name)));
+            }
+        }
+    }
+    best
+}
+
 /// Every command the palette offers. Editor commands only when a document is open.
 fn palette_actions(has_editor: bool) -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
     let mut v: Vec<(&'static str, &'static str, Box<dyn Action>)> = vec![
@@ -131,6 +156,7 @@ fn palette_actions(has_editor: bool) -> Vec<(&'static str, &'static str, Box<dyn
         ("Project", "Search the project", Box::new(SearchProject)),
         ("Project", "New scene / entity / note", Box::new(NewItem)),
         ("Project", "Save now", Box::new(Save)),
+        ("Project", "Export book", Box::new(ExportBook)),
         ("Project", "Toggle spellcheck", Box::new(ToggleSpellcheck)),
         ("Project", "New project…", Box::new(NewProject)),
         ("Project", "Open a project folder…", Box::new(OpenProjectFolder)),
@@ -395,8 +421,12 @@ impl Workspace {
                     .keys()
                     .copied()
                     .filter(|t| p.is_descendant(*t, *id))
-                    .collect();
+                    .collect::<Vec<_>>();
+                let was_in_front = this.active.is_some_and(|t| gone.contains(&t));
                 this.close_nodes(gone, window, cx);
+                if was_in_front && !this.editors.is_empty() {
+                    this.sidebar.update(cx, |s, _| s.hold_still());
+                }
                 this.on_edited(cx);
             }
             SidebarEvent::FocusEditor => this.focus_active(window, cx),
@@ -428,6 +458,7 @@ impl Workspace {
                     this.dirty_nodes.insert(id);
                     this.reference.update(cx, |r, cx| r.refresh_if(id, cx));
                 }
+                this.sidebar.update(cx, |_, cx| cx.notify());
                 let _ = sheet;
                 this.on_edited(cx);
             }
@@ -760,46 +791,53 @@ impl Workspace {
     }
 
     /// An entity was renamed: offer to rewrite the text under its explicit
-    /// links so the prose follows the new name.
+    /// links, and to keep recognising the old name where it is not linked.
     fn on_renamed(&mut self, id: TreeID, from: String, to: String, window: &mut Window, cx: &mut Context<Self>) {
-        let is_entity = self
-            .project
-            .project
-            .node(id)
-            .map(|n| n.kind() == NodeKind::Entity)
-            .unwrap_or(false);
+        let p = &self.project.project;
+        let is_entity = p.node(id).map(|n| n.kind() == NodeKind::Entity).unwrap_or(false);
         if !is_entity || from.trim().is_empty() || to.trim().is_empty() {
             return;
         }
-        let hits = self.project.project.linked_mentions(id, &from);
-        let n: usize = hits.iter().map(|(_, c)| c).sum();
-        if n == 0 {
+        let hits = p.linked_mentions(id, &from);
+        let linked = hits.iter().map(|(_, c)| c).sum();
+        // The sheet lists other names between commas, so one with a comma would come apart there.
+        let unlinked = if from.contains(',') {
+            0
+        } else {
+            p.uses_missed_without(id, &from)
+        };
+        let Some(offer) = rename_offer(&from, &to, linked, hits.len(), unlinked) else {
             return;
-        }
-        let scenes = hits.len();
-        let message = format!(
-            "Also replace {n} linked mention{} in the text?",
-            if n == 1 { "" } else { "s" }
-        );
-        let detail = format!(
-            "“{from}” becomes “{to}” under its links, in {scenes} scene{}.",
-            if scenes == 1 { "" } else { "s" }
-        );
-        let rx = window.prompt(
-            PromptLevel::Info,
-            &message,
-            Some(&detail),
-            &["Replace", "Keep text"],
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            if rx.await != Ok(0) {
+        };
+        let buttons: Vec<&str> = offer.answers.iter().map(|(label, _)| *label).collect();
+        let rx = window.prompt(PromptLevel::Info, &offer.message, Some(&offer.detail), &buttons, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some((_, answer)) = rx.await.ok().and_then(|ix| offer.answers.get(ix)) else {
                 return;
-            }
-            this.update(cx, |ws, cx| ws.replace_linked_mentions(id, &hits, &from, &to, cx))
-                .ok();
+            };
+            this.update_in(cx, |ws, window, cx| {
+                if answer.replace {
+                    ws.replace_linked_mentions(id, &hits, &from, &to, cx);
+                }
+                if answer.recognise {
+                    ws.recognise_name(id, &from, window, cx);
+                }
+            })
+            .ok();
         })
         .detach();
+    }
+
+    /// Make `name` one of the other names of `id`.
+    fn recognise_name(&mut self, id: TreeID, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let p = &self.project.project;
+        if let Err(e) = p.node(id).and_then(|n| n.add_alias(name.trim())) {
+            tracing::error!("add other name: {e:#}");
+            return;
+        }
+        p.commit_meta();
+        self.sheet.update(cx, |s, cx| s.names_changed(id, window, cx));
+        self.on_tree_changed(cx);
     }
 
     /// Rewrite linked mentions scene by scene: through the open editor where
@@ -961,6 +999,10 @@ impl Workspace {
 
     fn on_show_settings(&mut self, _: &ShowSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.show_settings(None, window, cx);
+    }
+
+    fn on_export_book(&mut self, _: &ExportBook, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings(Some(Section::Export), window, cx);
     }
 
     /// Home and Settings read the project on render; poke them after a change.
@@ -1193,7 +1235,7 @@ impl Workspace {
                 EditorPanelEvent::ViewVersion(v) => this.view_version(v.clone(), window, cx),
                 EditorPanelEvent::Activated => {
                     this.bring_to_front(Some(id));
-                    this.sidebar.update(cx, |s, cx| s.select(Some(id), cx));
+                    this.sidebar.update(cx, |s, cx| s.follow(id, cx));
                     this.layout_changed(cx);
                     cx.notify();
                 }
@@ -1488,7 +1530,7 @@ impl Workspace {
         };
         let id = docs[next];
         self.open_node(id, window, cx);
-        self.sidebar.update(cx, |s, cx| s.select(Some(id), cx));
+        self.sidebar.update(cx, |s, cx| s.follow(id, cx));
     }
 
     fn next_document(&mut self, _: &NextDocument, window: &mut Window, cx: &mut Context<Self>) {
@@ -1544,7 +1586,7 @@ impl Workspace {
             });
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Jump to a scene, entity, or note…"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Jump to a scene, character or note…"));
         input.update(cx, |s, cx| s.focus(window, cx));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
@@ -1621,17 +1663,24 @@ impl Workspace {
         for (order, id) in p.all_nodes().into_iter().enumerate() {
             let Ok(n) = p.node(id) else { continue };
             let title = n.title();
-            let Some(rank) = match_rank(&title, &query, &terms) else {
+            let kind = n.kind();
+            let other_names = || {
+                if kind == NodeKind::Entity {
+                    n.aliases()
+                } else {
+                    Vec::new()
+                }
+            };
+            let Some((rank, also_called)) = best_name(&title, other_names, &query, &terms) else {
                 continue;
             };
-            let kind = n.kind();
             ranked.push((
                 rank,
                 order,
                 QuickOpenHit::Node {
                     id,
                     title,
-                    kind: kind.as_str(),
+                    also_called,
                     space: n.space(),
                     has_body: kind.has_body(),
                 },
@@ -1688,7 +1737,7 @@ impl Workspace {
     /// it in the sidebar.
     fn jump_to(&mut self, id: TreeID, space: Space, has_body: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.set_space(space, cx);
-        self.sidebar.update(cx, |s, cx| s.select(Some(id), cx));
+        self.sidebar.update(cx, |s, cx| s.reveal(id, cx));
         if has_body {
             self.open_node(id, window, cx);
         } else {
@@ -1712,8 +1761,15 @@ impl Workspace {
             .enumerate()
             .map(|(ix, hit)| {
                 let (title, detail) = match &hit {
-                    QuickOpenHit::Node { title, space, kind, .. } => {
-                        (title.clone(), format!("{} · {}", space.label(), kind))
+                    QuickOpenHit::Node {
+                        id, title, also_called, ..
+                    } => {
+                        let what = describe::place_and_type(&self.project.project, *id);
+                        let detail = match also_called {
+                            Some(name) => format!("also called {name} · {what}"),
+                            None => what,
+                        };
+                        (title.clone(), detail)
                     }
                     QuickOpenHit::Action { group, label, action } => {
                         let keys = shortcut(action.as_ref(), cx);
@@ -1743,7 +1799,15 @@ impl Workspace {
                             .whitespace_nowrap()
                             .child(title),
                     )
-                    .child(div().text_xs().text_color(muted).flex_shrink_0().child(detail))
+                    .child(
+                        div()
+                            .max_w(relative(0.5))
+                            .truncate()
+                            .text_xs()
+                            .text_color(muted)
+                            .flex_shrink_0()
+                            .child(detail),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(q) = &mut this.quick_open {
                             q.selected = ix;
@@ -2001,12 +2065,8 @@ impl Workspace {
         let p = &self.project.project;
         let day = today();
         let words = p.manuscript_word_count();
-        if p.session(day).is_none() {
-            // A new day: yesterday's end count is where today starts.
-            let start = p.sessions().last().map(|s| s.words_end).unwrap_or(words);
-            if let Err(e) = p.begin_session(day, start) {
-                tracing::error!("begin session: {e:#}");
-            }
+        if let Err(e) = p.begin_day(day, words) {
+            tracing::error!("begin session: {e:#}");
         }
         let secs = self.session_seconds.round() as i64;
         self.session_seconds = 0.;
@@ -2435,9 +2495,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::search_project))
             .on_action(cx.listener(Self::on_show_home))
             .on_action(cx.listener(Self::on_show_settings))
-            .on_action(
-                cx.listener(|this, _: &ExportBook, window, cx| this.show_settings(Some(Section::Export), window, cx)),
-            )
+            .on_action(cx.listener(Self::on_export_book))
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
                 this.show_settings(Some(Section::Shortcuts), window, cx)
             }))
@@ -2575,12 +2633,63 @@ impl Render for Workspace {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RenameAnswer {
+    /// Change the linked text to the new name.
+    replace: bool,
+    /// Keep the old name as one of the other names.
+    recognise: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RenameOffer {
+    message: String,
+    detail: String,
+    answers: Vec<(&'static str, RenameAnswer)>,
+}
+
+/// What to ask after a rename, in one prompt: about `linked` uses of the old
+/// name in `scenes` scenes, and `unlinked` ones nothing recognises any more.
+fn rename_offer(from: &str, to: &str, linked: usize, scenes: usize, unlinked: usize) -> Option<RenameOffer> {
+    let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    let answer = |replace, recognise| RenameAnswer { replace, recognise };
+    let mentions = count(linked, "linked mention");
+    let scenes = count(scenes, "scene");
+    let uses = count(unlinked, "unlinked use");
+    Some(match (linked > 0, unlinked > 0) {
+        (false, false) => return None,
+        (true, false) => RenameOffer {
+            message: format!("Also replace {mentions} in the text?"),
+            detail: format!("“{from}” becomes “{to}” under its links, in {scenes}."),
+            answers: vec![("Replace", answer(true, false)), ("Keep text", answer(false, false))],
+        },
+        (false, true) => RenameOffer {
+            message: format!("Also recognise “{from}” as “{to}”?"),
+            detail: format!("The text still has {uses} of “{from}”. This adds it as another name and changes no text."),
+            answers: vec![("Recognise", answer(false, true)), ("Not now", answer(false, false))],
+        },
+        (true, true) => RenameOffer {
+            message: format!("“{from}” is still in the text. Update it for “{to}”?"),
+            detail: format!(
+                "Replacing changes {mentions} in {scenes} to “{to}”. \
+                 Recognising adds “{from}” as another name, for {uses}, and changes no text."
+            ),
+            answers: vec![
+                ("Replace and recognise", answer(true, true)),
+                ("Only replace", answer(true, false)),
+                ("Only recognise", answer(false, true)),
+                ("Leave as is", answer(false, false)),
+            ],
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use anyhow::Context as _;
     use std::io::{Error, ErrorKind};
 
-    use super::{last_page, step, NodeKind, Project, SaveProblem, Space};
+    use super::{best_name, last_page, rename_offer, step, NodeKind, Project, RenameAnswer, SaveProblem, Space};
 
     #[test]
     fn a_space_remembers_its_own_last_page() {
@@ -2611,6 +2720,35 @@ mod tests {
     }
 
     #[test]
+    fn a_rename_asks_once_and_only_about_what_is_in_the_text() {
+        let offer = |linked, scenes, unlinked| rename_offer("Tom", "Thomas", linked, scenes, unlinked);
+        assert_eq!(offer(0, 0, 0), None);
+
+        let links = offer(3, 1, 0).unwrap();
+        assert_eq!(links.message, "Also replace 3 linked mentions in the text?");
+        assert_eq!(links.detail, "“Tom” becomes “Thomas” under its links, in 1 scene.");
+        assert!(links.answers.iter().all(|(_, a)| !a.recognise));
+
+        let names = offer(0, 0, 1).unwrap();
+        assert_eq!(names.message, "Also recognise “Tom” as “Thomas”?");
+        assert!(names.answers.iter().all(|(_, a)| !a.replace));
+
+        let both = offer(1, 1, 2).unwrap();
+        assert_eq!(
+            both.detail,
+            "Replacing changes 1 linked mention in 1 scene to “Thomas”. \
+             Recognising adds “Tom” as another name, for 2 unlinked uses, and changes no text."
+        );
+        for offer in [links, names, both] {
+            let nothing = RenameAnswer {
+                replace: false,
+                recognise: false,
+            };
+            assert_eq!(offer.answers.last().unwrap().1, nothing);
+        }
+    }
+
+    #[test]
     fn a_failed_save_says_why_when_the_error_does() {
         let problem = |kind| {
             let e = Err::<(), _>(Error::from(kind))
@@ -2623,5 +2761,21 @@ mod tests {
         assert_eq!(problem(ErrorKind::ReadOnlyFilesystem), SaveProblem::NoPermission);
         assert_eq!(problem(ErrorKind::NotFound), SaveProblem::Unknown);
         assert_eq!(SaveProblem::of(&anyhow::anyhow!("export failed")), SaveProblem::Unknown);
+    }
+
+    #[test]
+    fn quick_open_matches_other_names_and_says_which() {
+        let find = |query: &str| {
+            let terms: Vec<&str> = query.split_whitespace().collect();
+            let names = || vec!["Tom".to_string(), "The Ferryman".to_string()];
+            best_name("Thomas Reed", names, query, &terms)
+        };
+        assert_eq!(find("tho"), Some((3, None)));
+        assert_eq!(find("tom"), Some((3, Some("Tom".into()))));
+        assert_eq!(find("ferry"), Some((2, Some("The Ferryman".into()))));
+        assert_eq!(find("reed"), Some((2, None)));
+        assert_eq!(find("thrd"), Some((1, None)), "the title still matches fuzzily");
+        assert_eq!(find("frym"), None, "other names do not");
+        assert_eq!(find(""), Some((1, None)));
     }
 }

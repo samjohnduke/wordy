@@ -16,7 +16,7 @@ use typst_pdf::PdfOptions;
 use wordy_doc::chrono::Datelike;
 use wordy_doc::{Block, Marks};
 
-use crate::compile::Compiled;
+use crate::compile::{Compiled, BOOK_SEPARATOR};
 use crate::fonts;
 
 /// Bundled fonts are parsed once per process.
@@ -132,7 +132,7 @@ pub fn typst_source(c: &Compiled) -> String {
 "##,
         title = lit(&c.title),
         font = fonts::FAMILY,
-        sep = lit(&c.separator),
+        sep = lit(c.separator_or(BOOK_SEPARATOR)),
         author = if c.author.is_empty() { String::new() } else { format!("#v(1.6em)\n    #text(size: 13pt, {})", lit(&c.author)) },
     ));
 
@@ -207,9 +207,6 @@ fn styled(text: &str, m: &Marks) -> String {
     if m.strike {
         expr = format!("strike({expr})");
     }
-    if let Some(h) = m.highlight {
-        expr = format!("highlight(fill: rgb(\"#{}\"), {expr})", h.hex());
-    }
     format!("#{expr}")
 }
 
@@ -235,6 +232,14 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(styled("y", &m), r#"#smallcaps(text(style: "italic", "y"))"#);
+    }
+
+    #[test]
+    fn scenes_are_separated_by_stars_unless_the_author_chose() {
+        let mut c = crate::docx::tests::sample();
+        assert!(typst_source(&c).contains(r#"text("* * *")"#));
+        c.separator = Some("~".into());
+        assert!(typst_source(&c).contains(r#"text("~")"#));
     }
 
     #[test]

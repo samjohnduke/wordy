@@ -4,6 +4,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod describe;
+mod icons;
 mod keys;
 mod layout;
 mod lock;
@@ -30,7 +32,7 @@ fn main() {
         return;
     }
 
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    let app = gpui_kit::application().with_assets(icons::WordyAssets);
     app.on_reopen(app::reopen);
     app.run(|cx| {
         load_fonts(cx);

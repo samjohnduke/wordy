@@ -8,6 +8,7 @@
 mod editor;
 mod element;
 pub mod ime;
+mod search;
 pub mod spell;
 mod style;
 mod typography;
@@ -36,6 +37,8 @@ gpui_kit::actions!(
         MoveRight,
         MoveUp,
         MoveDown,
+        MovePageUp,
+        MovePageDown,
         MoveWordLeft,
         MoveWordRight,
         MoveLineStart,
@@ -46,6 +49,8 @@ gpui_kit::actions!(
         SelectRight,
         SelectUp,
         SelectDown,
+        SelectPageUp,
+        SelectPageDown,
         SelectWordLeft,
         SelectWordRight,
         SelectLineStart,
@@ -93,12 +98,16 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("right", MoveRight, c),
         KeyBinding::new("up", MoveUp, c),
         KeyBinding::new("down", MoveDown, c),
+        KeyBinding::new("pageup", MovePageUp, c),
+        KeyBinding::new("pagedown", MovePageDown, c),
         KeyBinding::new("home", MoveLineStart, c),
         KeyBinding::new("end", MoveLineEnd, c),
         KeyBinding::new("shift-left", SelectLeft, c),
         KeyBinding::new("shift-right", SelectRight, c),
         KeyBinding::new("shift-up", SelectUp, c),
         KeyBinding::new("shift-down", SelectDown, c),
+        KeyBinding::new("shift-pageup", SelectPageUp, c),
+        KeyBinding::new("shift-pagedown", SelectPageDown, c),
         KeyBinding::new("shift-home", SelectLineStart, c),
         KeyBinding::new("shift-end", SelectLineEnd, c),
         KeyBinding::new("secondary-a", SelectAll, c),

@@ -11,6 +11,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use wordy_doc::loro::LoroText;
+use wordy_doc::momentum::parse_goal;
 use wordy_doc::{storage, Block, Highlight, NodeKind, Project, Status, TreeID, Version};
 use wordy_editor::CursorMarks;
 use wordy_editor::{
@@ -51,6 +52,9 @@ struct FindBar {
 /// The status / goal / tags / versions strip above a scene or note.
 struct MetaBar {
     goal: Entity<InputState>,
+    /// Text as last loaded or saved, so leaving an untouched field cannot undo a synced change.
+    goal_saved: String,
+    goal_error: Option<&'static str>,
     tag: Entity<InputState>,
     /// Inline label input while saving a version.
     version_label: Option<(Entity<InputState>, Subscription)>,
@@ -113,26 +117,15 @@ impl EditorPanel {
                 .and_then(|n| n.word_goal())
                 .map(|g| g.to_string())
                 .unwrap_or_default();
-            let goal = cx.new(|cx| InputState::new(window, cx).default_value(goal_seed).placeholder("goal"));
+            let goal = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(goal_seed.clone())
+                    .placeholder("goal")
+            });
             let tag = cx.new(|cx| InputState::new(window, cx).placeholder("+ tag"));
-            let s1 = cx.subscribe_in(&goal, window, move |this, input, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    let v = input.read(cx).value().trim().to_string();
-                    let parsed = if v.is_empty() { None } else { v.parse::<i64>().ok() };
-                    if !v.is_empty() && parsed.is_none() {
-                        return;
-                    }
-                    if this.project.read_only() {
-                        return;
-                    }
-                    if let Ok(node) = this.project.project.node(id) {
-                        if node.word_goal() != parsed {
-                            if let Err(e) = node.set_word_goal(parsed) {
-                                tracing::error!("word goal: {e:#}");
-                            }
-                            this.meta_changed(cx);
-                        }
-                    }
+            let s1 = cx.subscribe_in(&goal, window, |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.save_goal(window, cx);
                 }
             });
             let s2 = cx.subscribe_in(&tag, window, move |this, input, ev: &InputEvent, window, cx| {
@@ -151,6 +144,8 @@ impl EditorPanel {
             });
             MetaBar {
                 goal,
+                goal_saved: goal_seed,
+                goal_error: None,
                 tag,
                 version_label: None,
                 _subs: vec![s1, s2],
@@ -214,6 +209,37 @@ impl EditorPanel {
         self.project.project.commit_meta();
         cx.emit(EditorPanelEvent::MetaChanged);
         cx.notify();
+    }
+
+    fn save_goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
+        let (Some(meta), Some(id)) = (&mut self.meta, self.node) else {
+            return;
+        };
+        let text = meta.goal.read(cx).value().trim().to_string();
+        meta.goal_error = None;
+        cx.notify();
+        if text == meta.goal_saved {
+            return;
+        }
+        let goal = match parse_goal(&text) {
+            Ok(goal) => goal,
+            Err(help) => {
+                meta.goal_error = Some(help);
+                return;
+            }
+        };
+        let saved = goal.map(|g| g.to_string()).unwrap_or_default();
+        meta.goal_saved = saved.clone();
+        meta.goal.update(cx, |s, cx| s.set_value(saved, window, cx));
+        if let Ok(node) = self.project.project.node(id) {
+            if let Err(e) = node.set_word_goal(goal) {
+                tracing::error!("word goal: {e:#}");
+            }
+        }
+        self.meta_changed(cx);
     }
 
     fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
@@ -684,11 +710,14 @@ impl EditorPanel {
             Some(g) if g > 0 => format!("{words} / {g} · {}%", (words as i64 * 100 / g).min(999)),
             _ => format!("{words} words"),
         };
-        bar = bar.child(div().text_color(muted).child(goal_txt)).child(
-            div()
-                .w(px(64.))
-                .child(Input::new(&meta.goal).xsmall().readonly(read_only)),
-        );
+        bar = bar
+            .child(div().text_color(muted).child(goal_txt))
+            .child(
+                div()
+                    .w(px(64.))
+                    .child(Input::new(&meta.goal).xsmall().readonly(read_only)),
+            )
+            .children(meta.goal_error.map(|help| div().text_color(theme.danger).child(help)));
 
         // Tags
         let mut tags = h_flex().gap_1().items_center().flex_wrap();
@@ -696,24 +725,22 @@ impl EditorPanel {
             let t = tag.clone();
             tags = tags.child(
                 h_flex()
-                    .id(ElementId::Name(format!("tag-{ix}").into()))
                     .items_center()
-                    .gap_0p5()
-                    .px_1p5()
+                    .pl_1p5()
                     .rounded_full()
                     .bg(theme.accent)
                     .text_color(theme.accent_foreground)
                     .child(format!("#{tag}"))
                     .when(!read_only, |d| {
                         d.child(
-                            div()
-                                .text_color(muted)
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(theme.foreground))
-                                .child("×"),
+                            Button::new(ElementId::Name(format!("tag-rm-{ix}").into()))
+                                .ghost()
+                                .xsmall()
+                                .rounded_full()
+                                .icon(IconName::Close)
+                                .tooltip("Remove tag")
+                                .on_click(cx.listener(move |this, _, _, cx| this.remove_tag(&t, cx))),
                         )
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| this.remove_tag(&t, cx)))
                     }),
             );
         }
@@ -936,6 +963,7 @@ impl EditorPanel {
             return;
         };
         let with_replace = with_replace && !self.project.read_only();
+        let searched_with_replace = self.find.as_ref().map(|b| b.show_replace);
         if self.find.is_none() {
             let seed = {
                 let e = editor.read(cx);
@@ -946,36 +974,20 @@ impl EditorPanel {
                     String::new()
                 }
             };
-            let find = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .default_value(seed.clone())
-                    .placeholder("Find")
+            let find = cx.new(|cx| InputState::new(window, cx).default_value(seed).placeholder("Find"));
+            let replace = cx.new(|cx| InputState::new(window, cx).placeholder("Replace whole words"));
+            let s1 = cx.subscribe_in(&find, window, move |this, _, ev: &InputEvent, _window, cx| match ev {
+                InputEvent::Change => this.search(cx),
+                InputEvent::PressEnter { shift, .. } => {
+                    this.step(if *shift { -1 } else { 1 }, cx);
+                }
+                _ => {}
             });
-            let replace = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
-            let ed = editor.clone();
-            let s1 = cx.subscribe_in(
-                &find,
-                window,
-                move |this, input, ev: &InputEvent, _window, cx| match ev {
-                    InputEvent::Change => {
-                        let q = input.read(cx).value().to_string();
-                        ed.update(cx, |e, cx| e.set_search(Some(q), cx));
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { shift, .. } => {
-                        this.step(if *shift { -1 } else { 1 }, cx);
-                    }
-                    _ => {}
-                },
-            );
             let s2 = cx.subscribe_in(&replace, window, move |this, _, ev: &InputEvent, _window, cx| {
                 if let InputEvent::PressEnter { .. } = ev {
                     this.replace_current(cx);
                 }
             });
-            if !seed.is_empty() {
-                editor.update(cx, |e, cx| e.set_search(Some(seed), cx));
-            }
             self.find = Some(FindBar {
                 find,
                 replace,
@@ -985,6 +997,7 @@ impl EditorPanel {
         }
         let bar = self.find.as_mut().unwrap();
         bar.show_replace |= with_replace;
+        let search_changed = searched_with_replace != Some(bar.show_replace);
         let target = if with_replace {
             bar.replace.clone()
         } else {
@@ -994,13 +1007,25 @@ impl EditorPanel {
             s.focus(window, cx);
             s.select_all(window, cx);
         });
+        if search_changed {
+            self.search(cx);
+        }
+        cx.notify();
+    }
+
+    fn search(&mut self, cx: &mut Context<Self>) {
+        if let (Some(bar), Some(editor)) = (&self.find, &self.editor) {
+            let query = bar.find.read(cx).value().to_string();
+            let whole_words = bar.show_replace;
+            editor.update(cx, |e, cx| e.set_search(Some(query), whole_words, cx));
+        }
         cx.notify();
     }
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.take().is_some() {
             if let Some(editor) = &self.editor {
-                editor.update(cx, |e, cx| e.set_search(None, cx));
+                editor.update(cx, |e, cx| e.set_search(None, false, cx));
             }
             self.focus_editor(window, cx);
             cx.notify();
@@ -1041,11 +1066,13 @@ impl EditorPanel {
         let bar = self.find.as_ref()?;
         let editor = self.editor.as_ref()?;
         let (ix, n) = editor.read(cx).search_status();
-        let status = match (ix, n) {
-            (_, 0) if editor.read(cx).search_query().is_none() => String::new(),
-            (_, 0) => "No matches".to_string(),
-            (Some(i), n) => format!("{} of {n}", i + 1),
-            (None, n) => format!("{n} matches"),
+        let replaced = editor.read(cx).replaced();
+        let status = match (replaced, ix, n) {
+            (Some(count), ..) => format!("Replaced {count}"),
+            (_, _, 0) if editor.read(cx).search_query().is_none() => String::new(),
+            (_, _, 0) => "No matches".to_string(),
+            (_, Some(i), n) => format!("{} of {n}", i + 1),
+            (_, None, n) => format!("{n} matches"),
         };
         let row = |children: Vec<AnyElement>| h_flex().gap_1().items_center().children(children);
         let mut rows = v_flex()
@@ -1126,7 +1153,8 @@ impl BasePanel for EditorPanel {
             cx.emit(EditorPanelEvent::Activated);
         }
     }
-    fn on_removed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_goal(window, cx);
         cx.emit(EditorPanelEvent::Closed);
     }
 }

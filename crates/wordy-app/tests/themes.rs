@@ -5,7 +5,11 @@
 //! (`editor_background`) and `syntax` is required, while with the feature they
 //! are dotted (`editor.background`). The files carry both spellings.
 
-use gpui_kit::component::{ThemeMode, ThemeSet};
+mod contrast;
+
+use std::rc::Rc;
+
+use gpui_kit::component::{Theme, ThemeMode, ThemeSet};
 
 const FILES: [(&str, &str, &str); 3] = [
     (include_str!("../themes/wordy.json"), "Wordy Light", "Wordy Dark"),
@@ -40,6 +44,18 @@ fn bundled_themes_parse_with_expected_names() {
                 .as_ref()
                 .unwrap_or_else(|| panic!("{} has no highlight block", t.name));
             assert!(h.editor_background.is_some(), "{} has no editor background", t.name);
+        }
+    }
+}
+
+#[test]
+fn small_text_is_readable_in_every_bundled_theme() {
+    for (json, ..) in FILES {
+        let set: ThemeSet = serde_json::from_str(json).expect("theme set parses");
+        for config in set.themes {
+            let mut theme = Theme::default();
+            theme.apply_config(&Rc::new(config));
+            contrast::assert_small_text_is_readable(theme.theme_name(), &theme);
         }
     }
 }

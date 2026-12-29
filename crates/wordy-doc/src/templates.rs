@@ -36,7 +36,7 @@ pub const CHARACTER: Template = Template {
 
 pub const LOCATION: Template = Template {
     id: "location",
-    label: "Location",
+    label: "Place",
     fields: &[
         f("type", "Type", false),
         f("region", "Region", false),
@@ -79,7 +79,7 @@ pub const OBJECT: Template = Template {
 
 pub const CUSTOM: Template = Template {
     id: "custom",
-    label: "Custom",
+    label: "Other",
     fields: &[f("notes", "Notes", true)],
 };
 

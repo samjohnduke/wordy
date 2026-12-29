@@ -297,7 +297,8 @@ impl SyncManager {
     }
 
     /// Fetch who we are and the linked machines. `quiet` swallows network
-    /// errors (used at launch, when being offline is normal).
+    /// errors (used at launch and when the Account page opens, when being
+    /// offline is normal).
     pub fn refresh_cloud(&mut self, quiet: bool, cx: &mut Context<Self>) {
         let Some(acct) = self.config.cloud.clone() else { return };
         if self.cloud_busy() {

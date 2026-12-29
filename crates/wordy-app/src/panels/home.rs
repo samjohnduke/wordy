@@ -11,8 +11,8 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use wordy_doc::chrono::{Datelike as _, Duration, NaiveDate};
-use wordy_doc::momentum::{date_str, parse_date, today};
+use wordy_doc::chrono::{Duration, NaiveDate};
+use wordy_doc::momentum::{date_str, parse_deadline, parse_goal, today};
 use wordy_doc::{Goals, NodeKind, Space, Status, TreeID};
 
 use super::section;
@@ -31,19 +31,76 @@ pub enum HomeEvent {
     Closed,
 }
 
-/// Sessions listed on the page; the charts cover every one.
-const RECENT_SESSIONS: usize = 30;
-
 struct Day {
     label: String,
     words: f64,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum GoalKind {
+    Daily,
+    Manuscript,
+    Deadline,
+}
+
+impl GoalKind {
+    const ALL: [GoalKind; 3] = [GoalKind::Daily, GoalKind::Manuscript, GoalKind::Deadline];
+
+    fn label(self) -> &'static str {
+        match self {
+            GoalKind::Daily => "Daily goal",
+            GoalKind::Manuscript => "Manuscript",
+            GoalKind::Deadline => "Deadline",
+        }
+    }
+
+    fn example(self) -> &'static str {
+        match self {
+            GoalKind::Daily => "e.g. 500",
+            GoalKind::Manuscript => "e.g. 80,000",
+            GoalKind::Deadline => "e.g. 31 December 2026",
+        }
+    }
+
+    fn text(self, goals: &Goals) -> String {
+        match self {
+            GoalKind::Daily => goals.daily.map(|n| n.to_string()),
+            GoalKind::Manuscript => goals.manuscript.map(|n| n.to_string()),
+            GoalKind::Deadline => goals.deadline.map(date_str),
+        }
+        .unwrap_or_default()
+    }
+
+    fn read(self, text: &str, goals: &mut Goals) -> Result<(), &'static str> {
+        match self {
+            GoalKind::Daily => goals.daily = parse_goal(text)?,
+            GoalKind::Manuscript => goals.manuscript = parse_goal(text)?,
+            GoalKind::Deadline => goals.deadline = parse_deadline(text)?,
+        }
+        Ok(())
+    }
+}
+
+struct GoalField {
+    kind: GoalKind,
+    input: Entity<InputState>,
+    /// Text as last loaded or saved, so leaving an untouched field cannot undo a synced change.
+    saved: String,
+    error: Option<&'static str>,
+}
+
+/// The chapter row whose goal is being typed.
+struct ChapterGoal {
+    chapter: TreeID,
+    input: Entity<InputState>,
+    error: Option<&'static str>,
+    _sub: Subscription,
+}
+
 pub struct HomePanel {
     project: SharedProject,
-    daily: Entity<InputState>,
-    manuscript: Entity<InputState>,
-    deadline: Entity<InputState>,
+    goal_fields: Vec<GoalField>,
+    chapter_goal: Option<ChapterGoal>,
     /// The only tab in the centre, so the tab bar needs its own close button.
     sole_tab: bool,
     pub focus: FocusHandle,
@@ -53,36 +110,38 @@ pub struct HomePanel {
 impl HomePanel {
     pub fn new(project: SharedProject, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let goals = project.project.goals();
-        let opt = |v: Option<i64>| v.map(|x| x.to_string()).unwrap_or_default();
-        let daily = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(opt(goals.daily))
-                .placeholder("words / day")
-        });
-        let manuscript = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(opt(goals.manuscript))
-                .placeholder("total words")
-        });
-        let deadline = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(goals.deadline.map(date_str).unwrap_or_default())
-                .placeholder("YYYY-MM-DD")
-        });
-
-        let mut subs = Vec::new();
-        for input in [&daily, &manuscript, &deadline] {
-            subs.push(cx.subscribe_in(input, window, |this, _, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change | InputEvent::PressEnter { .. }) {
-                    this.apply_goals(cx);
+        let goal_fields: Vec<GoalField> = GoalKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let saved = kind.text(&goals);
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .default_value(saved.clone())
+                        .placeholder(kind.example())
+                });
+                GoalField {
+                    kind,
+                    input,
+                    saved,
+                    error: None,
                 }
-            }));
-        }
+            })
+            .collect();
+        let subs = goal_fields
+            .iter()
+            .map(|field| {
+                let kind = field.kind;
+                cx.subscribe_in(&field.input, window, move |this, _, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        this.save_goal(kind, window, cx);
+                    }
+                })
+            })
+            .collect();
         Self {
             project,
-            daily,
-            manuscript,
-            deadline,
+            goal_fields,
+            chapter_goal: None,
             sole_tab: false,
             focus: cx.focus_handle(),
             _subs: subs,
@@ -103,36 +162,28 @@ impl HomePanel {
         cx.notify();
     }
 
-    /// Read the three goal inputs; ignore fields that do not parse yet.
-    fn apply_goals(&mut self, cx: &mut Context<Self>) {
+    fn save_goal(&mut self, kind: GoalKind, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.read_only() {
             return;
         }
-        let num = |s: &Entity<InputState>, cx: &App| -> Result<Option<i64>, ()> {
-            let v = s.read(cx).value().trim().to_string();
-            if v.is_empty() {
-                Ok(None)
-            } else {
-                v.parse::<i64>().map(|n| Some(n).filter(|n| *n > 0)).map_err(|_| ())
-            }
+        let Some(field) = self.goal_fields.iter_mut().find(|f| f.kind == kind) else {
+            return;
         };
+        let text = field.input.read(cx).value().trim().to_string();
+        field.error = None;
+        cx.notify();
+        if text == field.saved {
+            return;
+        }
         let current = self.project.project.goals();
-        let daily = num(&self.daily, cx).unwrap_or(current.daily);
-        let manuscript = num(&self.manuscript, cx).unwrap_or(current.manuscript);
-        let dl = self.deadline.read(cx).value().trim().to_string();
-        let deadline = if dl.is_empty() {
-            None
-        } else {
-            match parse_date(&dl) {
-                Some(d) => Some(d),
-                None => current.deadline,
-            }
-        };
-        let goals = Goals {
-            daily,
-            manuscript,
-            deadline,
-        };
+        let mut goals = current.clone();
+        if let Err(help) = kind.read(&text, &mut goals) {
+            field.error = Some(help);
+            return;
+        }
+        field.saved = kind.text(&goals);
+        let saved = field.saved.clone();
+        field.input.update(cx, |s, cx| s.set_value(saved, window, cx));
         if goals != current {
             if let Err(e) = self.project.project.set_goals(&goals) {
                 tracing::error!("set goals: {e:#}");
@@ -141,12 +192,87 @@ impl HomePanel {
         }
     }
 
+    fn edit_chapter_goal(&mut self, chapter: TreeID, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(node) = self.project.project.node(chapter) else {
+            return;
+        };
+        let current = node.word_goal().map(|g| g.to_string()).unwrap_or_default();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(current)
+                .placeholder("e.g. 5,000")
+        });
+        input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.save_chapter_goal(cx);
+            }
+        });
+        self.chapter_goal = Some(ChapterGoal {
+            chapter,
+            input,
+            error: None,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    fn save_chapter_goal(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = &mut self.chapter_goal else {
+            return;
+        };
+        cx.notify();
+        let goal = match parse_goal(&edit.input.read(cx).value()) {
+            Ok(goal) => goal,
+            Err(help) => {
+                edit.error = Some(help);
+                return;
+            }
+        };
+        let chapter = edit.chapter;
+        self.chapter_goal = None;
+        let Ok(node) = self.project.project.node(chapter) else {
+            return;
+        };
+        if node.word_goal() != goal {
+            if let Err(e) = node.set_word_goal(goal) {
+                tracing::error!("chapter goal: {e:#}");
+            }
+            self.changed(cx);
+        }
+    }
+
+    fn chapter_goal_cell(&self, chapter: TreeID, words: usize, goal: Option<i64>, cx: &Context<Self>) -> AnyElement {
+        if let Some(edit) = self.chapter_goal.as_ref().filter(|e| e.chapter == chapter) {
+            return div()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(Input::new(&edit.input).xsmall())
+                .into_any_element();
+        }
+        let label = match goal.filter(|g| *g > 0) {
+            Some(g) => format!("{}% of {g}", (words as i64 * 100 / g).min(999)),
+            None => "Set goal".to_string(),
+        };
+        Button::new(ElementId::Name(format!("dash-goal-{chapter}").into()))
+            .ghost()
+            .xsmall()
+            .label(label)
+            .tooltip("Word goal for this chapter")
+            .on_click(cx.listener(move |this, _, window, cx| this.edit_chapter_goal(chapter, window, cx)))
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn structure_row(
         id: String,
         title: String,
         scenes: usize,
         words: usize,
         muted_title: bool,
+        goal: Option<AnyElement>,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> impl IntoElement {
@@ -169,6 +295,7 @@ impl HomePanel {
             )
             .child(div().w(px(70.)).text_color(muted).child(format!("{scenes} sc")))
             .child(div().w(px(80.)).text_right().child(format!("{words}")))
+            .child(h_flex().w(px(130.)).justify_end().children(goal))
             .on_click(on_click)
     }
 
@@ -247,17 +374,23 @@ impl HomePanel {
             }
         }
         let read_only = self.project.read_only();
-        let field = |label: &str, input: &Entity<InputState>, w: f32| {
+        let danger = theme.danger;
+        goal_box = goal_box.children(self.goal_fields.iter().map(|field| {
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(div().w(px(90.)).text_xs().text_color(muted).child(label.to_string()))
-                .child(div().w(px(w)).child(Input::new(input).small().readonly(read_only)))
-        };
-        goal_box = goal_box
-            .child(field("Daily goal", &self.daily, 120.))
-            .child(field("Manuscript", &self.manuscript, 120.))
-            .child(field("Deadline", &self.deadline, 140.));
+                .child(div().w(px(90.)).text_xs().text_color(muted).child(field.kind.label()))
+                .child(
+                    div()
+                        .w(px(180.))
+                        .child(Input::new(&field.input).small().readonly(read_only)),
+                )
+                .children(
+                    field
+                        .error
+                        .map(|help| div().flex_1().min_w_0().text_xs().text_color(danger).child(help)),
+                )
+        }));
 
         // ---- structure ----
         // Chapters are rows; scenes sitting directly under the root (not yet
@@ -300,6 +433,8 @@ impl HomePanel {
                 scenes,
                 words,
                 false,
+                (node.kind() == NodeKind::Chapter)
+                    .then(|| self.chapter_goal_cell(chapter, words, node.word_goal(), cx)),
                 cx.listener(move |_, _, _, cx| cx.emit(HomeEvent::Open(id))),
                 cx,
             ));
@@ -312,6 +447,7 @@ impl HomePanel {
                 unsorted.len(),
                 words,
                 true,
+                None,
                 cx.listener(move |_, _, _, cx| cx.emit(HomeEvent::Open(first))),
                 cx,
             ));
@@ -329,7 +465,13 @@ impl HomePanel {
             } else {
                 status_line
             }))
-            .child(rows);
+            .child(rows)
+            .children(
+                self.chapter_goal
+                    .as_ref()
+                    .and_then(|edit| edit.error)
+                    .map(|help| div().text_xs().text_right().text_color(danger).child(help)),
+            );
 
         v_flex()
             .gap_3()
@@ -379,39 +521,6 @@ impl HomePanel {
             .tooltip_title(|d: &Day| format!("Day {}", d.label).into())
             .tooltip_value(|_, v| format!("{v:.0} words").into());
 
-        // ---- per week, 26 weeks, Monday-based ----
-        let this_monday = today - Duration::days(today.weekday().num_days_from_monday() as i64);
-        let mut weeks: Vec<Day> = Vec::new();
-        let mut week_total = 0i64;
-        let mut active_weeks = 0i64;
-        for i in (0..26).rev() {
-            let start = this_monday - Duration::weeks(i);
-            let end = start + Duration::days(7);
-            let words: i64 = sessions
-                .iter()
-                .filter(|s| s.date >= start && s.date < end)
-                .map(|s| s.words().max(0))
-                .sum();
-            week_total += words;
-            if words > 0 {
-                active_weeks += 1;
-            }
-            weeks.push(Day {
-                label: start.format("%-d %b").to_string(),
-                words: words as f64,
-            });
-        }
-        let week_chart = BarChart::new(weeks)
-            .id("words-per-week")
-            .band(|d: &Day| d.label.clone())
-            .value(|d: &Day| d.words)
-            .tick_margin(4)
-            .label_axis(true)
-            .value_axis(true)
-            .grid(true)
-            .tooltip_title(|d: &Day| format!("Week of {}", d.label).into())
-            .tooltip_value(|_, v| format!("{v:.0} words").into());
-
         let summary = h_flex()
             .gap_6()
             .text_sm()
@@ -423,193 +532,9 @@ impl HomePanel {
             )
             .child(div().text_color(muted).child(format!("{} h written", seconds / 3600)));
 
-        // ---- every session, newest first ----
-        let mut table = v_flex().gap_0().w_full().text_sm();
-        for s in sessions.iter().rev().take(RECENT_SESSIONS) {
-            table = table.child(
-                h_flex()
-                    .w_full()
-                    .px_1()
-                    .py_0p5()
-                    .child(div().w(px(110.)).child(date_str(s.date)))
-                    .child(div().w(px(90.)).text_right().child(format!("{:+}", s.words())))
-                    .child(
-                        div()
-                            .w(px(90.))
-                            .text_right()
-                            .text_color(muted)
-                            .child(format!("{} min", s.seconds / 60)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_right()
-                            .text_color(muted)
-                            .child(format!("{}", s.words_end)),
-                    ),
-            );
-        }
-        let table_head = |cx: &App| {
-            h_flex()
-                .w_full()
-                .px_1()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(div().w(px(110.)).child("Date"))
-                .child(div().w(px(90.)).text_right().child("Words"))
-                .child(div().w(px(90.)).text_right().child("Time"))
-                .child(div().flex_1().text_right().child("Manuscript"))
-        };
-
-        // ---- chapters with goal progress ----
-        let root = p.root(Space::Manuscript);
-        let mut chapters = v_flex().gap_0().w_full().text_sm();
-        let mut any_goal = false;
-        let mut n_chapters = 0usize;
-        for chapter in p.children(root) {
-            let Ok(node) = p.node(chapter) else { continue };
-            if node.kind() != NodeKind::Chapter {
-                continue;
-            }
-            n_chapters += 1;
-            let mut words = 0usize;
-            let mut scenes = 0usize;
-            p.walk(chapter, &mut |_, n| {
-                if n.kind() == NodeKind::Scene {
-                    scenes += 1;
-                    if n.include_in_compile() {
-                        words += n.word_count();
-                    }
-                }
-            });
-            let goal = node.word_goal().filter(|g| *g > 0);
-            any_goal |= goal.is_some();
-            let id = chapter;
-            let bar: AnyElement = match goal {
-                Some(g) => {
-                    let pct = (words as f32 / g as f32 * 100.).min(100.);
-                    let color = if words as i64 >= g { theme.green } else { theme.primary };
-                    h_flex()
-                        .w(px(220.))
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .child(Progress::new(format!("rep-goal-{chapter}")).value(pct).color(color)),
-                        )
-                        .child(
-                            div()
-                                .w(px(80.))
-                                .text_right()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(format!("{words} / {g}")),
-                        )
-                        .into_any_element()
-                }
-                None => div()
-                    .w(px(220.))
-                    .text_right()
-                    .text_xs()
-                    .text_color(muted)
-                    .child("no goal")
-                    .into_any_element(),
-            };
-            chapters = chapters.child(
-                h_flex()
-                    .id(ElementId::Name(format!("rep-ch-{chapter}").into()))
-                    .w_full()
-                    .px_1()
-                    .py_0p5()
-                    .gap_3()
-                    .items_center()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.secondary))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(node.title()),
-                    )
-                    .child(
-                        div()
-                            .w(px(50.))
-                            .text_right()
-                            .text_color(muted)
-                            .child(format!("{scenes} sc")),
-                    )
-                    .child(div().w(px(70.)).text_right().child(format!("{words}")))
-                    .child(bar)
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(HomeEvent::Open(id)))),
-            );
-        }
-
-        v_flex()
-            .gap_3()
-            .w_full()
-            .child(
-                section("Words per day (last 30 days)", cx)
-                    .child(summary)
-                    .child(div().w_full().h(px(220.)).child(chart)),
-            )
-            .child(
-                section("Words per week (last 26 weeks)", cx)
-                    .child(div().text_sm().text_color(muted).child(format!(
-                        "{week_total} words · {active_weeks} active week{} · avg {} per active week",
-                        if active_weeks == 1 { "" } else { "s" },
-                        week_total / active_weeks.max(1)
-                    )))
-                    .child(div().w_full().h(px(200.)).child(week_chart)),
-            )
-            .child(
-                section("Chapters", cx)
-                    .child(div().text_xs().text_color(muted).child(if n_chapters == 0 {
-                        "No chapters yet.".to_string()
-                    } else if any_goal {
-                        "Set a chapter's goal in its meta strip; the bar fills as its scenes grow.".to_string()
-                    } else {
-                        "No chapter has a word goal yet. Set one in the chapter's meta strip.".to_string()
-                    }))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .px_1()
-                            .gap_3()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(div().flex_1().child("Chapter"))
-                            .child(div().w(px(50.)).text_right().child("Scenes"))
-                            .child(div().w(px(70.)).text_right().child("Words"))
-                            .child(div().w(px(220.)).text_right().child("Goal")),
-                    )
-                    .child(chapters),
-            )
-            .child(
-                section("Sessions", cx)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(if sessions.len() > RECENT_SESSIONS {
-                                format!(
-                                    "The last {RECENT_SESSIONS} of {} sessions, newest first.",
-                                    sessions.len()
-                                )
-                            } else {
-                                format!(
-                                    "{} session{}, newest first.",
-                                    sessions.len(),
-                                    if sessions.len() == 1 { "" } else { "s" }
-                                )
-                            }),
-                    )
-                    .child(table_head(cx))
-                    .child(table),
-            )
+        section("Words per day (last 30 days)", cx)
+            .child(summary)
+            .child(div().w_full().h(px(220.)).child(chart))
             .into_any_element()
     }
 
@@ -689,7 +614,10 @@ impl gpui_kit::component::dock::BasePanel for HomePanel {
             cx.notify();
         }
     }
-    fn on_removed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for kind in GoalKind::ALL {
+            self.save_goal(kind, window, cx);
+        }
         cx.emit(HomeEvent::Closed);
     }
 }

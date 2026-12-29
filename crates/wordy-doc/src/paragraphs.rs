@@ -118,17 +118,6 @@ impl Highlight {
         let i = Highlight::ALL.iter().position(|h| *h == self)?;
         Highlight::ALL.get(i + 1).copied()
     }
-
-    /// Hex colour (no `#`) used by the exporters.
-    pub fn hex(self) -> &'static str {
-        match self {
-            Highlight::Yellow => "fff2a8",
-            Highlight::Green => "c8f0c0",
-            Highlight::Blue => "c6e2ff",
-            Highlight::Pink => "ffcfe0",
-            Highlight::Grey => "dedede",
-        }
-    }
 }
 
 /// Inline formatting active on a run of text.

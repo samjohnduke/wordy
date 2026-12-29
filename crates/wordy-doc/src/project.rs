@@ -12,6 +12,7 @@ use loro::{
 };
 
 use crate::comments::Comments;
+use crate::mentions::Matcher;
 
 use crate::node::{Node, NodeKind, Place, Space, Status};
 use crate::paragraphs::Paragraphs;
@@ -253,7 +254,7 @@ impl Project {
 
     /// Startup housekeeping: if the op log reaches back more than
     /// [`PRUNE_AFTER_DAYS`], back the full file up and compact the history,
-    /// so a years-old project never needs the user to find the Compact button.
+    /// so a years-old project does not keep growing.
     /// Returns what happened, or `None` if nothing needed doing.
     pub fn prune_if_old(&self) -> Result<Option<PruneReport>> {
         let Some(age_days) = self.history_age_days() else {
@@ -596,21 +597,23 @@ impl Project {
     /// space's root if that parent is gone or the place was never recorded.
     pub fn restore_node(&self, id: TreeID) -> Result<()> {
         let node = self.node(id)?;
-        match node.trashed_from().filter(|p| self.is_live(p.parent)) {
-            Some(place) => {
-                let siblings = self.children(place.parent);
-                let still_there = |id: &TreeID| siblings.contains(id);
-                if let Some(next) = place.after.filter(still_there) {
-                    self.tree().mov_before(id, next)?;
-                } else if let Some(prev) = place.before.filter(still_there) {
-                    self.tree().mov_after(id, prev)?;
-                } else {
-                    self.tree().mov(id, place.parent)?;
+        self.keeping_todays_words(|| {
+            match node.trashed_from().filter(|p| self.is_live(p.parent)) {
+                Some(place) => {
+                    let siblings = self.children(place.parent);
+                    let still_there = |id: &TreeID| siblings.contains(id);
+                    if let Some(next) = place.after.filter(still_there) {
+                        self.tree().mov_before(id, next)?;
+                    } else if let Some(prev) = place.before.filter(still_there) {
+                        self.tree().mov_after(id, prev)?;
+                    } else {
+                        self.tree().mov(id, place.parent)?;
+                    }
                 }
+                None => self.tree().mov(id, self.root(node.space()))?,
             }
-            None => self.tree().mov(id, self.root(node.space()))?,
-        }
-        node.set_trashed_from(None)
+            node.set_trashed_from(None)
+        })
     }
 
     /// Soft delete: move to the space's trash.
@@ -625,14 +628,12 @@ impl Project {
                 after: siblings.get(at + 1).copied(),
             }))?;
         }
-        self.tree().mov(id, self.trash(node.space()))?;
-        Ok(())
+        self.keeping_todays_words(|| Ok(self.tree().mov(id, self.trash(node.space()))?))
     }
 
     /// Hard delete from the tree (history still keeps it).
     pub fn delete_node(&self, id: TreeID) -> Result<()> {
-        self.tree().delete(id)?;
-        Ok(())
+        self.keeping_todays_words(|| Ok(self.tree().delete(id)?))
     }
 
     /// All live nodes of a kind, any space, in tree order.
@@ -690,6 +691,30 @@ impl Project {
             }
         }
         out
+    }
+
+    /// How many unlinked uses of `name` would be recognised as `entity`, and
+    /// no one else, if it were one of its other names.
+    pub fn uses_missed_without(&self, entity: TreeID, name: &str) -> usize {
+        let now = self.entity_names();
+        let mut with = now.clone();
+        for e in with.iter_mut().filter(|e| e.id == entity) {
+            e.names.push(name.to_string());
+        }
+        let (now, with) = (Matcher::new(&now), Matcher::new(&with));
+        let uses = |matcher: &Matcher, paras: &Paragraphs| {
+            let found = matcher.scan_unlinked(paras, None);
+            found.iter().filter(|c| **c == [entity]).count()
+        };
+        self.all_nodes()
+            .into_iter()
+            .filter(|node| *node != entity)
+            .filter_map(|node| self.node(node).ok()?.body_if_exists())
+            .map(|body| {
+                let paras = Paragraphs::from_text(&body);
+                uses(&with, &paras).saturating_sub(uses(&now, &paras))
+            })
+            .sum()
     }
 
     /// Replace the text under every explicit link to `entity` in `node`'s body
@@ -875,6 +900,38 @@ mod tests {
         assert!(p.is_descendant(scene, ch) && !p.is_live(scene));
         p.delete_node(ch).unwrap();
         assert!(p.is_descendant(scene, ch) && !p.is_live(scene));
+    }
+
+    #[test]
+    fn an_old_name_is_missed_only_where_nothing_else_covers_it() {
+        let p = Project::new_in_memory("t").unwrap();
+        let world = p.root(Space::World);
+        let thomas = p.create_node(world, NodeKind::Entity, "Thomas").unwrap();
+        p.create_node(world, NodeKind::Entity, "Tom Thumb").unwrap();
+        let scene = p
+            .create_node(p.root(Space::Manuscript), NodeKind::Scene, "Dawn")
+            .unwrap();
+        let body = p.node(scene).unwrap().body().unwrap();
+        body.insert(0, "Tom met Tom Thumb. Tom left. Tomorrow, Thomas.")
+            .unwrap();
+        body.mark(0..3, "link", thomas.to_string()).unwrap();
+        p.node(thomas)
+            .unwrap()
+            .body()
+            .unwrap()
+            .insert(0, "Tom is tall.")
+            .unwrap();
+
+        assert_eq!(p.uses_missed_without(thomas, "Tom"), 1);
+        assert_eq!(p.uses_missed_without(thomas, "thomas"), 0);
+        assert_eq!(p.uses_missed_without(thomas, "Bram"), 0);
+
+        let other = p.create_node(world, NodeKind::Entity, "Tom").unwrap();
+        assert_eq!(p.uses_missed_without(thomas, "Tom"), 0, "another Tom has the name now");
+        p.trash_node(other).unwrap();
+
+        p.node(thomas).unwrap().add_alias("Tom").unwrap();
+        assert_eq!(p.uses_missed_without(thomas, "Tom"), 0);
     }
 
     #[test]

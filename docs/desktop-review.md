@@ -47,7 +47,7 @@ when its fix is committed. If an item turns out to be wrong, say so here instead
   and a scene, with the cursor in it. *Live*
 - [ ] **2.3** With Settings in front, the Manuscript, World and Notes buttons seem dead
   (`workspace.rs:465, 928`). *Live*
-- [ ] **2.4** Settings never show which option is on (`settings.rs:855`). *Live*
+- [x] **2.4** Settings never show which option is on (`settings.rs:855`). *Live*
 - [ ] **2.5** There are no Mac menus. Add them for existing commands only, Export included. *Live*
 - [ ] **2.6** Closing the window on a Mac leaves Wordy running with no way to bring it back. *Code*
 - [ ] **2.7** Tooltips say Ctrl on a Mac. *Live*
@@ -56,7 +56,7 @@ when its fix is committed. If an item turns out to be wrong, say so here instead
 
 ## Stage 3: characters while writing
 
-- [ ] **3.1** Characters called Will, Rose or May light up ordinary words (`mentions.rs:77`). A
+- [x] **3.1** Characters called Will, Rose or May light up ordinary words (`mentions.rs:77`). A
   capitalised name needs a capital in the text. Do this before the card. *Live*
 - [ ] **3.2** The character card, below.
 - [ ] **3.3** Clicking a name opens a side panel and shifts the text, even in focus mode
@@ -90,17 +90,17 @@ pointer, or in the blank margin beside a line. It must never take the keyboard.
 
 ## Stage 4: writing
 
-- [ ] **4.1** Interrupted dialogue gets a backwards closing quote after a dash (`typography.rs:10`).
+- [x] **4.1** Interrupted dialogue gets a backwards closing quote after a dash (`typography.rs:10`).
   *Code*
-- [ ] **4.2** Find misses "don't" because the text has curly quotes. *Code*
-- [ ] **4.3** Replace all changes parts of words: Sam to Tom turns "same" into "Tome". Show a count.
+- [x] **4.2** Find misses "don't" because the text has curly quotes. *Code*
+- [x] **4.3** Replace all changes parts of words: Sam to Tom turns "same" into "Tome". Show a count.
   *Code*
-- [ ] **4.4** Cutting and pasting a paragraph drops its comments. *Code*
+- [x] **4.4** Cutting and pasting a paragraph drops its comments. *Code*
 - [ ] **4.5** No Page Up or Page Down (*code*), and no scrollbar (*reviewer*).
 - [ ] **4.6** Next scene on the last scene jumps to the first. *Code*
 - [ ] **4.7** Two toolbars are stacked above every scene. Merge them and move Snippet to a menu. *Live*
 - [ ] **4.8** Notes in the margin can vanish when the side panel is open. *Reviewer*
-- [ ] **4.9** Enter on an empty quote line makes another. Return to body text. *Reviewer*
+- [x] **4.9** Enter on an empty quote line makes another. Return to body text. *Reviewer*
 
 ## Stage 5: finding your way
 
@@ -116,21 +116,21 @@ pointer, or in the blank margin beside a line. It must never take the keyboard.
 
 ## Stage 6: Home, settings and export
 
-- [ ] **6.1** Typing 80,000 as a goal saves 80, and a badly formatted deadline is ignored silently.
+- [x] **6.1** Typing 80,000 as a goal saves 80, and a badly formatted deadline is ignored silently.
   *Code*
-- [ ] **6.2** Export is only in Settings, not in the command list. *Live*
-- [ ] **6.3** ePub and PDF print # between scenes. Use `* * *` there and keep # in Word. *Code*
-- [ ] **6.4** Private highlights are exported. *Code*
-- [ ] **6.5** Word headers take the last word of the author's name, so Le Guin becomes Guin. *Code*
-- [ ] **6.6** Trashing old scenes lowers today's count and can break a streak. *Code*
-- [ ] **6.7** Clicking anywhere on a tag deletes it. *Code*
-- [ ] **6.8** Reports says to set a goal on a chapter page, which does not exist. *Code*
-- [ ] **6.9** Small grey text is faint in the light themes, 3.7 to 4.9 against a 4.5 target.
+- [x] **6.2** Export is only in Settings, not in the command list. *Live*
+- [x] **6.3** ePub and PDF print # between scenes. Use `* * *` there and keep # in Word. *Code*
+- [x] **6.4** Private highlights are exported. *Code*
+- [x] **6.5** Word headers take the last word of the author's name, so Le Guin becomes Guin. *Code*
+- [x] **6.6** Trashing old scenes lowers today's count and can break a streak. *Code*
+- [x] **6.7** Clicking anywhere on a tag deletes it. *Code*
+- [x] **6.8** Reports says to set a goal on a chapter page, which does not exist. *Code*
+- [x] **6.9** Small grey text is faint in the light themes, 3.7 to 4.9 against a 4.5 target.
   *Reviewer*
 - [ ] **6.10** Cut the status bar to words, words today and the save state. *Live*
-- [ ] **6.11** Simplify Settings: remove Compact history, Scrollbars, account Refresh and theme
+- [x] **6.11** Simplify Settings: remove Compact history, Scrollbars, account Refresh and theme
   Reload; put server address, your themes and your fonts under Advanced; open on Text. *Live*
-- [ ] **6.12** Trim Reports: the 26-week chart, the sessions table and the second chapter table.
+- [x] **6.12** Trim Reports: the 26-week chart, the sessions table and the second chapter table.
   *Reviewer*
 
 ## Words to change

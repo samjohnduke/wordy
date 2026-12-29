@@ -6,10 +6,11 @@ use std::io::Cursor;
 
 use anyhow::Result;
 use docx_rs::*;
-use wordy_doc::{Block, Highlight, Marks, Paragraph as DocParagraph};
+use wordy_doc::{Block, Marks, Paragraph as DocParagraph};
 
 use crate::compile::Compiled;
 
+const MANUSCRIPT_SEPARATOR: &str = "#";
 const FONT: &str = "Times New Roman";
 /// Half-points.
 const SIZE: usize = 24;
@@ -18,6 +19,7 @@ const DOUBLE: i32 = 480;
 const INCH: i32 = 1440;
 
 pub fn render(c: &Compiled) -> Result<Vec<u8>> {
+    let separator = c.separator_or(MANUSCRIPT_SEPARATOR);
     let mut docx = Docx::new()
         .default_fonts(RunFonts::new().ascii(FONT).hi_ansi(FONT).cs(FONT))
         .default_size(SIZE)
@@ -80,10 +82,10 @@ pub fn render(c: &Compiled) -> Result<Vec<u8>> {
             if c.scene_titles && (chapter.scenes.len() > 1 || scene.title != chapter.title) {
                 docx = docx.add_paragraph(centered(&scene.title, true).keep_next(true));
             } else if i > 0 {
-                docx = docx.add_paragraph(centered(&c.separator, false));
+                docx = docx.add_paragraph(centered(separator, false));
             }
             for p in &scene.paragraphs {
-                docx = docx.add_paragraph(body_paragraph(p, &c.separator));
+                docx = docx.add_paragraph(body_paragraph(p, separator));
             }
         }
     }
@@ -96,8 +98,7 @@ pub fn render(c: &Compiled) -> Result<Vec<u8>> {
 fn header(c: &Compiled) -> Header {
     let mut lead = String::new();
     if !c.author.is_empty() {
-        let surname = c.author.rsplit(' ').next().unwrap_or(&c.author);
-        lead.push_str(surname);
+        lead.push_str(&surname(&c.author));
         lead.push_str(" / ");
     }
     lead.push_str(&short_title(&c.title));
@@ -115,6 +116,65 @@ fn header(c: &Compiled) -> Header {
                     .add_text("1")
                     .add_field_char(FieldCharType::End, false),
             ),
+    )
+}
+
+/// The name an editor files the manuscript under. "Le Guin, Ursula K." says it
+/// outright; otherwise it is the last word, with any particles before it.
+fn surname(author: &str) -> String {
+    let parts: Vec<Vec<&str>> = author
+        .split(',')
+        .map(|part| {
+            let mut words: Vec<&str> = part.split_whitespace().collect();
+            while words.last().is_some_and(|w| is_suffix(w)) {
+                words.pop();
+            }
+            words
+        })
+        .filter(|words| !words.is_empty())
+        .collect();
+    let Some(name) = parts.first() else {
+        return author.trim().to_string();
+    };
+    if parts.len() > 1 {
+        return name.join(" ");
+    }
+    let mut start = name.len() - 1;
+    // The first word is a given name even when it looks like a particle, as in
+    // "Van Morrison".
+    while start > 1 && is_particle(name[start - 1]) {
+        start -= 1;
+    }
+    name[start..].join(" ")
+}
+
+fn is_suffix(word: &str) -> bool {
+    let word = word.trim_end_matches('.').to_lowercase();
+    matches!(word.as_str(), "jr" | "sr" | "ii" | "iii" | "iv")
+}
+
+fn is_particle(word: &str) -> bool {
+    // Capitalised, these are more often given names: "Al", "Ben".
+    if matches!(word, "al" | "el" | "ben" | "bin" | "ibn") {
+        return true;
+    }
+    let word = word.trim_end_matches('.').to_lowercase();
+    matches!(
+        word.as_str(),
+        "da" | "de"
+            | "del"
+            | "della"
+            | "den"
+            | "der"
+            | "di"
+            | "dos"
+            | "du"
+            | "la"
+            | "le"
+            | "st"
+            | "ter"
+            | "van"
+            | "von"
     )
 }
 
@@ -182,15 +242,6 @@ fn styled_run(text: &str, m: &Marks) -> Run {
     if m.strike {
         run = run.strike();
     }
-    if let Some(h) = m.highlight {
-        run = run.highlight(match h {
-            Highlight::Yellow => "yellow",
-            Highlight::Green => "green",
-            Highlight::Blue => "cyan",
-            Highlight::Pink => "magenta",
-            Highlight::Grey => "lightGray",
-        });
-    }
     if m.smallcaps {
         run.run_property = run.run_property.caps();
     }
@@ -229,7 +280,7 @@ pub(crate) mod tests {
             title: "The Lighthouse & the Sea".into(),
             author: "Ada Example".into(),
             scene_titles: false,
-            separator: "#".into(),
+            separator: None,
             chapters: vec![
                 Chapter {
                     title: "One".into(),
@@ -252,6 +303,44 @@ pub(crate) mod tests {
                     }],
                 },
             ],
+        }
+    }
+
+    pub(crate) fn document_xml(c: &Compiled) -> String {
+        let mut zip = zip::ZipArchive::new(Cursor::new(render(c).unwrap())).unwrap();
+        let mut doc = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut doc).unwrap();
+        doc
+    }
+
+    #[test]
+    fn scenes_are_separated_by_a_hash_unless_the_author_chose() {
+        let mut c = sample();
+        assert!(document_xml(&c).contains(">#</w:t>"));
+        c.separator = Some("~".into());
+        let doc = document_xml(&c);
+        assert!(doc.contains(">~</w:t>") && !doc.contains(">#</w:t>"));
+    }
+
+    #[test]
+    fn surnames_for_the_running_header() {
+        for (author, expected) in [
+            ("Ada Example", "Example"),
+            ("Ursula K. Le Guin", "Le Guin"),
+            ("Le Guin, Ursula K.", "Le Guin"),
+            ("Vincent van Gogh", "van Gogh"),
+            ("Juana de la Cruz", "de la Cruz"),
+            ("Oliver St. John", "St. John"),
+            ("Martin Luther King, Jr.", "King"),
+            ("Martin Luther King Jr.", "King"),
+            ("King Jr., Martin Luther", "King"),
+            ("Oscar de la Renta III", "de la Renta"),
+            ("Van Morrison", "Morrison"),
+            ("Weird Al Yankovic", "Yankovic"),
+            ("  Homer ", "Homer"),
+            ("Jr.", "Jr."),
+        ] {
+            assert_eq!(surname(author), expected, "{author}");
         }
     }
 

@@ -18,9 +18,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use wordy_doc::templates::{self, FieldSpec, Template};
 use wordy_doc::{storage, NodeKind, TreeID};
-use wordy_index::LinkKind;
+use wordy_editor::LinkTarget;
 
 use crate::app::SharedProject;
+use crate::describe;
 use crate::keys::shortcut;
 
 #[derive(Clone)]
@@ -75,9 +76,74 @@ struct Field {
     _sub: Subscription,
 }
 
+const NAMES_SHOWN: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    Title,
+    OtherName,
+    TitleStart,
+    InTitle,
+    InOtherName,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NameMatch {
+    id: TreeID,
+    fit: Fit,
+    title: String,
+    /// The other name that matched, when the title did not.
+    also_called: Option<String>,
+}
+
+/// Everything but `me` whose title or other names contain `typed`, best fit first.
+fn matching_names(targets: Vec<LinkTarget>, me: TreeID, typed: &str) -> Vec<NameMatch> {
+    let typed = typed.trim().to_lowercase();
+    if typed.is_empty() {
+        return Vec::new();
+    }
+    let mut found: Vec<NameMatch> = targets
+        .into_iter()
+        .filter(|t| t.id != me)
+        .filter_map(|t| {
+            let title = t.title.to_lowercase();
+            let other = |fits: &dyn Fn(&str) -> bool| t.aliases.iter().find(|a| fits(&a.to_lowercase())).cloned();
+            let (fit, also_called) = if title == typed {
+                (Fit::Title, None)
+            } else if let Some(name) = other(&|a| a == typed) {
+                (Fit::OtherName, Some(name))
+            } else if title.starts_with(&typed) {
+                (Fit::TitleStart, None)
+            } else if title.contains(&typed) {
+                (Fit::InTitle, None)
+            } else {
+                (Fit::InOtherName, Some(other(&|a| a.contains(&typed))?))
+            };
+            Some(NameMatch {
+                id: t.id,
+                fit,
+                title: t.title,
+                also_called,
+            })
+        })
+        .collect();
+    found.sort_by_key(|m| m.fit);
+    found
+}
+
+/// The match Enter takes: the only one, or the only one that fits best.
+/// `None` when two fit equally well, so the writer has to choose.
+fn clear_match(found: &[NameMatch]) -> Option<TreeID> {
+    let best = found.first()?;
+    let rivals = found.iter().filter(|m| m.fit == best.fit).count();
+    (found.len() == 1 || (rivals == 1 && best.fit <= Fit::TitleStart)).then_some(best.id)
+}
+
 struct RelationForm {
     kind: Entity<InputState>,
     target: Entity<InputState>,
+    /// Enter was pressed on a name that fits more than one item.
+    must_choose: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -198,6 +264,14 @@ impl EntitySheet {
         self.changed(cx);
     }
 
+    /// Show the stored other names again after they changed outside the sheet.
+    fn reload_aliases(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Ok(node) = self.project.project.node(self.id) {
+            let names = node.aliases().join(", ");
+            self.aliases.update(cx, |s, cx| s.set_value(names, window, cx));
+        }
+    }
+
     fn commit_aliases(&mut self, value: &str, cx: &mut Context<Self>) {
         if self.project.read_only() {
             return;
@@ -237,68 +311,62 @@ impl EntitySheet {
             return;
         }
         let kind = cx.new(|cx| InputState::new(window, cx).placeholder("Relation (e.g. sister)"));
-        let target = cx.new(|cx| InputState::new(window, cx).placeholder("Entity name"));
+        let target = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
         let s1 = cx.subscribe_in(&kind, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
                 this.commit_relation(cx);
             }
         });
-        let s2 = cx.subscribe_in(&target, window, |this, _, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.commit_relation(cx);
+        let s2 = cx.subscribe_in(&target, window, |this, _, ev: &InputEvent, _, cx| match ev {
+            InputEvent::PressEnter { .. } => this.commit_relation(cx),
+            InputEvent::Change => {
+                if let Some(form) = &mut this.relation_form {
+                    form.must_choose = false;
+                }
+                cx.notify();
             }
+            _ => {}
         });
         kind.update(cx, |s, cx| s.focus(window, cx));
         self.relation_form = Some(RelationForm {
             kind,
             target,
+            must_choose: false,
             _subs: vec![s1, s2],
         });
         cx.notify();
-    }
-
-    /// Resolve a typed entity name: exact title/alias match first, then a unique prefix.
-    fn resolve_entity(&self, name: &str) -> Option<TreeID> {
-        let name = name.trim().to_lowercase();
-        if name.is_empty() {
-            return None;
-        }
-        let targets = self.project.link_targets();
-        let exact = targets.iter().find(|t| {
-            t.id != self.id && (t.title.to_lowercase() == name || t.aliases.iter().any(|a| a.to_lowercase() == name))
-        });
-        if let Some(t) = exact {
-            return Some(t.id);
-        }
-        let mut prefix = targets
-            .iter()
-            .filter(|t| t.id != self.id && t.title.to_lowercase().starts_with(&name));
-        let first = prefix.next()?;
-        if prefix.next().is_some() {
-            return None;
-        }
-        Some(first.id)
     }
 
     fn commit_relation(&mut self, cx: &mut Context<Self>) {
         if self.project.read_only() {
             return;
         }
-        let Some(form) = self.relation_form.as_ref() else {
+        let Some(form) = self.relation_form.as_mut() else {
+            return;
+        };
+        let typed = form.target.read(cx).value().to_string();
+        let found = matching_names(self.project.link_targets(), self.id, &typed);
+        if let Some(to) = clear_match(&found) {
+            self.add_relation(to, cx);
+        } else {
+            form.must_choose = !found.is_empty();
+            cx.notify();
+        }
+    }
+
+    fn add_relation(&mut self, to: TreeID, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
+        let Some(form) = self.relation_form.take() else {
             return;
         };
         let kind = form.kind.read(cx).value().trim().to_string();
-        let target = form.target.read(cx).value().to_string();
-        let Some(to) = self.resolve_entity(&target) else {
-            tracing::warn!("no entity matches {target:?}");
-            return;
-        };
         if let Ok(node) = self.project.project.node(self.id) {
             if let Err(e) = node.add_relation(to, &kind, "") {
                 tracing::error!("add relation: {e:#}");
             }
         }
-        self.relation_form = None;
         self.changed(cx);
     }
 
@@ -543,8 +611,54 @@ impl EntitySheet {
                             })),
                     ),
             );
+            section = section.child(self.render_name_matches(form, cx));
         }
         section
+    }
+
+    /// Names in World that fit what is typed in the relation form.
+    fn render_name_matches(&self, form: &RelationForm, cx: &mut Context<Self>) -> Div {
+        let typed = form.target.read(cx).value().trim().to_string();
+        let found = matching_names(self.project.link_targets(), self.id, &typed);
+        let muted = cx.theme().muted_foreground;
+        let message = if typed.is_empty() {
+            None
+        } else if found.is_empty() {
+            Some(format!("Nothing else in World is called “{typed}”."))
+        } else {
+            form.must_choose
+                .then(|| format!("More than one thing fits “{typed}”. Choose one."))
+        };
+        v_flex()
+            .w_full()
+            .children(message.map(|m| div().px_2().py_1().text_xs().text_color(muted).child(m)))
+            .children(found.into_iter().take(NAMES_SHOWN).enumerate().map(|(ix, m)| {
+                let kind = self.project.project.node(m.id).map(|n| describe::type_label(&n));
+                let detail = match (m.also_called, kind.unwrap_or_default()) {
+                    (Some(name), kind) => format!("also called {name} · {kind}"),
+                    (None, kind) => kind.to_string(),
+                };
+                let id = m.id;
+                h_flex()
+                    .id(ElementId::Name(format!("rel-name-{ix}").into()))
+                    .w_full()
+                    .gap_2()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().secondary))
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(m.title))
+                    .child(
+                        div()
+                            .max_w(relative(0.6))
+                            .truncate()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(detail),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.add_relation(id, cx)))
+            }))
     }
 
     fn render_attachments(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -610,7 +724,7 @@ impl EntitySheet {
     }
 
     fn render_appears_in(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let backlinks = self.project.appears_in(self.id);
+        let backlinks = self.project.appears_in_story_order(self.id);
         let me = self.id;
         let in_manuscript = backlinks
             .iter()
@@ -643,27 +757,16 @@ impl EntitySheet {
         }
         for (ix, b) in backlinks.iter().enumerate() {
             let id = b.node;
-            let kind = match b.kind {
-                LinkKind::Explicit => "linked",
-                LinkKind::Auto => "mentioned",
-            };
             section = section.child(
-                h_flex()
+                div()
                     .id(ElementId::Name(format!("bl-{ix}").into()))
-                    .gap_2()
-                    .items_center()
                     .text_sm()
+                    .text_color(cx.theme().primary)
                     .cursor_pointer()
                     .rounded_sm()
                     .px_1()
                     .hover(|s| s.bg(cx.theme().secondary))
-                    .child(div().text_color(cx.theme().primary).child(b.title.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{} · {kind} ×{}", b.space, b.count)),
-                    )
+                    .child(describe::appearance(&self.project.project, b))
                     .on_click(cx.listener(move |_, ev: &ClickEvent, _, cx| {
                         if ev.modifiers().secondary() {
                             cx.emit(SheetEvent::Pin(id));
@@ -869,6 +972,13 @@ impl SheetPanel {
         }
     }
 
+    /// The other names of `id` changed outside its sheet.
+    pub fn names_changed(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, sheet)) = self.shown.as_ref().filter(|(shown, _)| *shown == id) {
+            sheet.update(cx, |s, cx| s.reload_aliases(window, cx));
+        }
+    }
+
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown.as_ref().map(|(id, _)| *id) == self.wanted {
             return;
@@ -923,5 +1033,45 @@ impl Render for SheetPanel {
                     .child("Open a character, place or other World entry to edit its sheet here."),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wordy_doc::{Project, Space};
+
+    use super::{clear_match, matching_names, LinkTarget, NodeKind};
+
+    #[test]
+    fn a_typed_name_finds_titles_and_other_names_but_never_guesses() {
+        let p = Project::new_in_memory("t").unwrap();
+        let add = |title: &str, other_names: &[&str]| LinkTarget {
+            id: p.create_node(p.root(Space::World), NodeKind::Entity, title).unwrap(),
+            title: title.into(),
+            aliases: other_names.iter().map(|a| a.to_string()).collect(),
+        };
+        let targets = [
+            add("Mary", &[]),
+            add("Thomas", &["Tom"]),
+            add("Tomlin", &[]),
+            add("Harbour", &["The Port"]),
+            add("Harbour", &[]),
+        ];
+        let [mary, thomas, tomlin, harbour, other_harbour] = [0, 1, 2, 3, 4].map(|i: usize| targets[i].id);
+        let find = |typed: &str| matching_names(targets.to_vec(), mary, typed);
+        let ids = |typed: &str| find(typed).iter().map(|m| m.id).collect::<Vec<_>>();
+
+        assert_eq!(ids("tom"), [thomas, tomlin]);
+        assert_eq!(find("tom")[0].also_called.as_deref(), Some("Tom"));
+        assert_eq!(clear_match(&find("tom")), Some(thomas));
+        assert_eq!(clear_match(&find(" toml ")), Some(tomlin));
+        assert_eq!(clear_match(&find("port")), Some(harbour));
+
+        assert_eq!(ids("Harbour"), [harbour, other_harbour]);
+        assert_eq!(clear_match(&find("Harbour")), None);
+
+        assert!(ids("Mary").is_empty());
+        assert!(ids("Zed").is_empty());
+        assert!(ids(" ").is_empty());
     }
 }

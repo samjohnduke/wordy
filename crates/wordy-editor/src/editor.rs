@@ -1,6 +1,7 @@
 //! `ProseEditor`: editing state and behavior for one rich-text body.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -16,14 +17,15 @@ use gpui_kit::*;
 use unicode_segmentation::UnicodeSegmentation;
 use wordy_doc::loro::cursor::{Cursor, Side};
 use wordy_doc::loro::{CommitOptions, ContainerTrait as _, LoroDoc, LoroText, LoroValue, UndoItemMeta, UndoManager};
-use wordy_doc::{Block, Comments, Highlight, Marks, Paragraphs, Run, BULK_ORIGIN, META_ORIGIN};
+use wordy_doc::{Block, Comments, Highlight, Marks, Paragraph, Paragraphs, Run, BULK_ORIGIN, META_ORIGIN};
 use wordy_doc::{EntityNames, Matcher, TreeID};
 
 use crate::element::{FrameLayout, ProseElement};
 use crate::ime::{self, Composition};
+use crate::search::find_matches;
 use crate::spell::{self, SpellState};
 use crate::style::EditorStyle;
-use crate::typography::smart_replace;
+use crate::typography::{smart_replace, smarten, wrong_opening_quote};
 use crate::*;
 
 /// A selection in Unicode code points. `anchor == head` is a caret.
@@ -141,6 +143,55 @@ impl RichFragment {
         }
         s
     }
+
+    fn without_comments(mut self) -> Self {
+        for run in self.paras.iter_mut().flat_map(|p| &mut p.runs) {
+            run.marks.comment = None;
+        }
+        self
+    }
+}
+
+fn is_empty_quote(p: &Paragraph) -> bool {
+    p.block == Block::Quote && p.len_cp == 0
+}
+
+fn backspace_demotes(p: &Paragraph) -> bool {
+    is_empty_quote(p) || (p.block != Block::Paragraph && p.len_cp > 0)
+}
+
+/// One line short of the view, so a line stays on screen to read on from.
+fn page_distance(view_height: Pixels, line_height: Pixels) -> Pixels {
+    (view_height - line_height).max(line_height)
+}
+
+/// Put back the comments of a fragment just inserted at `at`. A comment that
+/// is already on some text stays there, so pasting twice does not share it.
+fn restore_comments(text: &LoroText, at: usize, frag: &RichFragment, exists: impl Fn(&str) -> bool) {
+    let paras = Paragraphs::from_text(text);
+    let in_use: HashSet<&String> = paras
+        .iter()
+        .flat_map(|p| &p.runs)
+        .filter_map(|r| r.marks.comment.as_ref())
+        .collect();
+    let mut cp = at;
+    for p in &frag.paras {
+        for run in &p.runs {
+            let end = cp + run.text.chars().count();
+            if let Some(id) = run
+                .marks
+                .comment
+                .as_ref()
+                .filter(|id| !in_use.contains(id) && exists(id))
+            {
+                if let Err(e) = text.mark(cp..end, "comment", id.as_str()) {
+                    tracing::warn!("comment mark failed: {e}");
+                }
+            }
+            cp = end;
+        }
+        cp += usize::from(p.terminated);
+    }
 }
 
 /// App-wide memory of the last in-app copy, so a paste can restore formatting
@@ -149,6 +200,9 @@ impl RichFragment {
 pub struct RichClipboard {
     pub text: String,
     pub fragment: RichFragment,
+    /// The scene the text was cut from; `None` for a copy. A comment belongs
+    /// to one scene, so only a paste back into that scene restores it.
+    pub cut_from: Option<String>,
 }
 
 impl Global for RichClipboard {}
@@ -207,6 +261,8 @@ pub struct ProseEditor {
     comment_edit: Option<CommentEdit>,
     pub(crate) show_resolved: bool,
     search: Option<String>,
+    search_whole_words: bool,
+    replaced: Option<usize>,
     pub(crate) matches: Vec<Range<usize>>,
     pub(crate) match_ix: Option<usize>,
     link_targets: Vec<LinkTarget>,
@@ -306,6 +362,8 @@ impl ProseEditor {
             comment_edit: None,
             show_resolved: false,
             search: None,
+            search_whole_words: false,
+            replaced: None,
             matches: Vec::new(),
             match_ix: None,
             link_targets: Vec::new(),
@@ -850,6 +908,11 @@ impl ProseEditor {
         (self.match_ix, self.matches.len())
     }
 
+    /// How many matches Replace all changed, until the text or search moves on.
+    pub fn replaced(&self) -> Option<usize> {
+        self.replaced
+    }
+
     pub fn selected_text(&self) -> String {
         let r = self.sel.range();
         self.plain.chars().skip(r.start).take(r.len()).collect()
@@ -1040,6 +1103,15 @@ impl ProseEditor {
 
     // ----- editing ---------------------------------------------------------
 
+    /// The text of the paragraph up to `cp`.
+    fn paragraph_before(&self, cp: usize) -> String {
+        let pos = self.paras.locate(cp);
+        self.paras
+            .get(pos.para)
+            .map(|p| p.text[..pos.byte].to_string())
+            .unwrap_or_default()
+    }
+
     /// Insert typed or pasted text at the selection, replacing it. A single
     /// typed character goes through smart typography and picks up pending marks.
     pub fn insert_text(&mut self, s: &str, cx: &mut Context<Self>) {
@@ -1055,14 +1127,13 @@ impl ProseEditor {
         let mut chars = s.chars();
         if let (Some(ch), None, true) = (chars.next(), chars.next(), self.smart_typography) {
             let pos = self.paras.locate(r.start);
-            let before: String = self
-                .paras
-                .get(pos.para)
-                .map(|p| p.text[..pos.byte].chars().rev().take(2).collect::<Vec<_>>())
-                .unwrap_or_default()
-                .into_iter()
-                .rev()
-                .collect();
+            let before = self.paragraph_before(r.start);
+            if let Some(back) = wrong_opening_quote(&before, ch) {
+                // Inserted after the old quote so that it takes the same marks.
+                let quote = r.start - back;
+                self.insert_at(quote + 1, "’");
+                self.delete_cp_range(quote..quote + 1);
+            }
             if let Some((back, repl)) = smart_replace(&before, ch) {
                 let back = back.min(pos.cp);
                 start = r.start - back;
@@ -1082,7 +1153,8 @@ impl ProseEditor {
     }
 
     /// Split the current paragraph at the caret, carrying the block type the way
-    /// a writer expects: headings end, quotes continue, breaks move on.
+    /// a writer expects: headings end, quotes continue until an empty line,
+    /// breaks move on.
     pub fn new_paragraph(&mut self, cx: &mut Context<Self>) {
         if self.read_only {
             return;
@@ -1103,7 +1175,15 @@ impl ProseEditor {
             Some(p) => (p.block, pos.cp >= p.len_cp, p.newline_cp() + 1),
             None => (Block::Paragraph, true, cp + 1),
         };
+        let empty_quote = r.is_empty() && paras.get(pos.para).is_some_and(is_empty_quote);
         drop(paras);
+        if empty_quote {
+            self.set_block_at(cp, Block::Paragraph);
+            self.sel = Selection::caret(cp);
+            self.goal_x = None;
+            self.commit(cx);
+            return;
+        }
         self.insert_at(cp, "\n");
         let new_nl = cp;
         match block {
@@ -1139,17 +1219,17 @@ impl ProseEditor {
             return;
         }
         let cp = self.sel.head;
-        if cp == 0 {
-            return;
-        }
         let pos = self.paras.locate(cp);
         let cur = self.paras.get(pos.para).cloned();
         if pos.cp == 0 {
             let Some(cur) = cur else { return };
             // Backspace at the start of a styled paragraph first demotes it.
-            if cur.block != Block::Paragraph && cur.len_cp > 0 {
+            if backspace_demotes(&cur) {
                 self.set_block_at(cur.newline_cp(), Block::Paragraph);
                 self.commit(cx);
+                return;
+            }
+            if cp == 0 {
                 return;
             }
             let prev = self.paras.get(pos.para - 1).cloned();
@@ -1525,9 +1605,10 @@ impl ProseEditor {
                 let seg = cp.max(r.start)..(cp + n).min(r.end);
                 if !seg.is_empty() {
                     let text: String = run.text.chars().skip(seg.start - cp).take(seg.len()).collect();
-                    let mut marks = run.marks.clone();
-                    marks.comment = None;
-                    runs.push(Run { text, marks });
+                    runs.push(Run {
+                        text,
+                        marks: run.marks.clone(),
+                    });
                 }
                 cp += n;
             }
@@ -1545,11 +1626,16 @@ impl ProseEditor {
         if self.sel.is_empty() {
             return;
         }
-        let fragment = self.selected_fragment();
+        let fragment = self.selected_fragment().without_comments();
+        self.set_clipboard(fragment, None, cx);
+    }
+
+    fn set_clipboard(&self, fragment: RichFragment, cut_from: Option<String>, cx: &mut Context<Self>) {
         let text = fragment.plain_text();
         cx.set_global(RichClipboard {
             text: text.clone(),
             fragment,
+            cut_from,
         });
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
@@ -1576,6 +1662,9 @@ impl ProseEditor {
                 cp += 1;
             }
         }
+        if let Some(comments) = &self.comments {
+            restore_comments(&self.text, r.start, frag, |id| comments.get(id).is_some());
+        }
         self.sel = Selection::caret(cp);
         self.marked = None;
         self.goal_x = None;
@@ -1586,7 +1675,7 @@ impl ProseEditor {
         if self.sel.is_empty() || self.read_only {
             return;
         }
-        self.copy(cx);
+        self.set_clipboard(self.selected_fragment(), self.node_label.clone(), cx);
         self.begin_edit();
         let r = self.sel.range();
         self.delete_cp_range(r.clone());
@@ -1598,10 +1687,13 @@ impl ProseEditor {
         let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {
             return;
         };
-        let rich = cx
-            .try_global::<RichClipboard>()
-            .filter(|c| c.text == text)
-            .map(|c| c.fragment.clone());
+        let rich = cx.try_global::<RichClipboard>().filter(|c| c.text == text).map(|c| {
+            if c.cut_from.is_some() && c.cut_from == self.node_label {
+                c.fragment.clone()
+            } else {
+                c.fragment.clone().without_comments()
+            }
+        });
         match rich {
             Some(frag) => self.paste_fragment(&frag, cx),
             None => {
@@ -1762,9 +1854,12 @@ impl ProseEditor {
 
     // ----- find / replace --------------------------------------------------
 
-    /// Set (or clear) the search query; matching is case-insensitive.
-    pub fn set_search(&mut self, query: Option<String>, cx: &mut Context<Self>) {
+    /// Set (or clear) the search query; matching ignores case and quote style.
+    /// Ask for `whole_words` whenever replacing is on offer, so that what is
+    /// marked and counted is exactly what would be replaced.
+    pub fn set_search(&mut self, query: Option<String>, whole_words: bool, cx: &mut Context<Self>) {
         self.search = query.filter(|q| !q.is_empty());
+        self.search_whole_words = whole_words;
         self.recompute_matches();
         if self.match_ix.is_none() && !self.matches.is_empty() {
             // Jump to the first match at or after the caret.
@@ -1775,26 +1870,13 @@ impl ProseEditor {
     }
 
     fn recompute_matches(&mut self) {
+        self.replaced = None;
         self.matches.clear();
         let Some(q) = &self.search else {
             self.match_ix = None;
             return;
         };
-        let hay: Vec<char> = self.plain.chars().flat_map(|c| c.to_lowercase()).collect();
-        let needle: Vec<char> = q.chars().flat_map(|c| c.to_lowercase()).collect();
-        if needle.is_empty() || hay.len() < needle.len() {
-            self.match_ix = None;
-            return;
-        }
-        let mut i = 0;
-        while i + needle.len() <= hay.len() {
-            if hay[i..i + needle.len()] == needle[..] {
-                self.matches.push(i..i + needle.len());
-                i += needle.len();
-            } else {
-                i += 1;
-            }
-        }
+        self.matches = find_matches(&self.plain, q, self.search_whole_words);
         let sel = self.sel.range();
         self.match_ix = self.matches.iter().position(|m| *m == sel);
     }
@@ -1802,6 +1884,7 @@ impl ProseEditor {
     /// Select the next (`dir > 0`) or previous match relative to the caret.
     /// With `inclusive`, a match starting at the caret counts as "next".
     pub fn search_step(&mut self, dir: i32, inclusive: bool, cx: &mut Context<Self>) {
+        self.replaced = None;
         if self.matches.is_empty() {
             cx.notify();
             return;
@@ -1828,6 +1911,14 @@ impl ProseEditor {
         self.match_ix = Some(ix);
     }
 
+    fn replacement_at(&self, cp: usize, with: &str) -> String {
+        if self.smart_typography {
+            smarten(&self.paragraph_before(cp), with)
+        } else {
+            with.to_string()
+        }
+    }
+
     /// Replace the current match (if the selection is one) and move to the next.
     pub fn replace_current(&mut self, with: &str, cx: &mut Context<Self>) {
         if self.read_only {
@@ -1835,26 +1926,31 @@ impl ProseEditor {
         }
         let r = self.sel.range();
         if self.matches.contains(&r) {
+            let with = self.replacement_at(r.start, with);
             self.begin_edit();
             self.delete_cp_range(r.clone());
-            self.insert_at(r.start, with);
+            self.insert_at(r.start, &with);
             self.sel = Selection::caret(r.start + with.chars().count());
             self.commit(cx);
         }
         self.search_step(1, true, cx);
     }
 
+    /// Replace every match, leaving the count in `replaced`.
     pub fn replace_all(&mut self, with: &str, cx: &mut Context<Self>) {
         if self.read_only || self.matches.is_empty() {
             return;
         }
+        let count = self.matches.len();
         self.begin_edit();
         for m in self.matches.clone().into_iter().rev() {
+            let with = self.replacement_at(m.start, with);
             self.delete_cp_range(m.clone());
-            self.insert_at(m.start, with);
+            self.insert_at(m.start, &with);
         }
         self.sel = Selection::caret(self.sel.head.min(self.paras.max_cursor()));
         self.commit(cx);
+        self.replaced = Some(count);
     }
 
     // ----- movement --------------------------------------------------------
@@ -1958,12 +2054,13 @@ impl ProseEditor {
             .unwrap_or_else(|| self.paragraph_range_at(cp).end)
     }
 
-    fn vertical(&mut self, dir: i32) -> Option<usize> {
+    /// The offset `distance` below the caret, given the caret's line height.
+    fn vertical(&mut self, distance: impl FnOnce(Pixels) -> Pixels) -> Option<usize> {
         let frame = self.frame.borrow();
         let f = frame.as_ref()?;
         let (pt, lh) = f.point_for_cp(self.sel.head, &self.paras)?;
         let x = *self.goal_x.get_or_insert(pt.x);
-        let y = pt.y + lh * 0.5 + lh * dir as f32;
+        let y = pt.y + lh * 0.5 + distance(lh);
         Some(f.cp_for_point(point(x, y), &self.paras))
     }
 
@@ -1985,8 +2082,37 @@ impl ProseEditor {
     }
 
     fn move_vertical(&mut self, dir: i32, extend: bool, cx: &mut Context<Self>) {
+        self.move_down_by(dir, |line_height| line_height * dir as f32, extend, cx);
+    }
+
+    /// Move the caret and the view together by the height of the view.
+    fn move_page(&mut self, dir: i32, extend: bool, cx: &mut Context<Self>) {
+        let Some((view_height, max_scroll)) = self.frame.borrow().as_ref().map(|f| (f.view_height, f.max_scroll))
+        else {
+            return;
+        };
+        let mut distance = px(0.);
+        self.move_down_by(
+            dir,
+            |line_height| {
+                distance = page_distance(view_height, line_height) * dir as f32;
+                distance
+            },
+            extend,
+            cx,
+        );
+        self.scroll_y = (self.scroll_y + distance).max(px(0.)).min(max_scroll);
+    }
+
+    fn move_down_by(
+        &mut self,
+        dir: i32,
+        distance: impl FnOnce(Pixels) -> Pixels,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) {
         let goal = self.goal_x;
-        let target = match self.vertical(dir) {
+        let target = match self.vertical(distance) {
             Some(cp) => cp,
             None => {
                 if dir < 0 {
@@ -2598,6 +2724,10 @@ impl Render for ProseEditor {
             .on_action(cx.listener(|e, _: &MoveDown, _, cx| e.move_vertical(1, false, cx)))
             .on_action(cx.listener(|e, _: &SelectUp, _, cx| e.move_vertical(-1, true, cx)))
             .on_action(cx.listener(|e, _: &SelectDown, _, cx| e.move_vertical(1, true, cx)))
+            .on_action(cx.listener(|e, _: &MovePageUp, _, cx| e.move_page(-1, false, cx)))
+            .on_action(cx.listener(|e, _: &MovePageDown, _, cx| e.move_page(1, false, cx)))
+            .on_action(cx.listener(|e, _: &SelectPageUp, _, cx| e.move_page(-1, true, cx)))
+            .on_action(cx.listener(|e, _: &SelectPageDown, _, cx| e.move_page(1, true, cx)))
             .on_action(cx.listener(|e, _: &MoveWordLeft, _, cx| {
                 e.goal_x = None;
                 let cp = e.word_left(e.sel.head);
@@ -2687,5 +2817,97 @@ impl Render for ProseEditor {
             .children(overlay)
             .children(picker)
             .children(spell_popup)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{backspace_demotes, is_empty_quote, page_distance, restore_comments, FragmentPara, RichFragment};
+    use gpui_kit::px;
+    use wordy_doc::loro::{LoroDoc, LoroText};
+    use wordy_doc::{Block, Marks, Paragraph, Paragraphs, Run};
+
+    fn body(text: &str) -> LoroText {
+        let doc = LoroDoc::new();
+        wordy_doc::schema::configure_text_styles(&doc);
+        let t = doc.get_text("body");
+        t.insert(0, text).unwrap();
+        t
+    }
+
+    fn commented(text: &LoroText) -> Vec<(String, String)> {
+        Paragraphs::from_text(text)
+            .iter()
+            .flat_map(|p| p.runs.clone())
+            .filter_map(|r| r.marks.comment.map(|id| (r.text, id)))
+            .collect()
+    }
+
+    /// Two short paragraphs, the second starting with commented text.
+    fn cut_fragment() -> RichFragment {
+        let run = |text: &str, comment: Option<&str>| Run {
+            text: text.into(),
+            marks: Marks {
+                comment: comment.map(str::to_string),
+                ..Default::default()
+            },
+        };
+        let para = |runs, terminated| FragmentPara {
+            block: Block::Paragraph,
+            runs,
+            terminated,
+        };
+        RichFragment {
+            paras: vec![
+                para(vec![run("é one", None)], true),
+                para(vec![run("two", Some("c1")), run(" three", None)], false),
+            ],
+        }
+    }
+
+    #[test]
+    fn only_an_empty_quote_line_ends_the_quote() {
+        let t = body("said\n\n\n\nHead\n");
+        for (newline, block) in [(4, "quote"), (5, "quote"), (6, "break"), (12, "h1")] {
+            t.mark(newline..newline + 1, "block", block).unwrap();
+        }
+        let paras = Paragraphs::from_text(&t);
+        let of = |f: fn(&Paragraph) -> bool| paras.iter().map(f).collect::<Vec<_>>();
+        assert_eq!(of(is_empty_quote), [false, true, false, false, false]);
+        assert_eq!(of(backspace_demotes), [true, true, false, false, true]);
+    }
+
+    #[test]
+    fn a_page_overlaps_by_a_line_and_always_moves() {
+        assert_eq!(page_distance(px(600.), px(30.)), px(570.));
+        assert_eq!(page_distance(px(40.), px(30.)), px(30.));
+    }
+
+    #[test]
+    fn a_cut_keeps_its_comment_for_the_first_paste_only() {
+        let t = body("Start end\n");
+        let frag = cut_fragment();
+        for at in [6, 0] {
+            t.insert(at, &frag.plain_text()).unwrap();
+            restore_comments(&t, at, &frag, |_| true);
+            assert_eq!(commented(&t), [("two".to_string(), "c1".to_string())]);
+        }
+        assert_eq!(
+            t.to_string(),
+            "é one\ntwo threeStart é one\ntwo threeend\n",
+            "the comment is on the first paste, now the second in the text"
+        );
+        let last = Paragraphs::from_text(&t).iter().last().cloned().unwrap();
+        assert_eq!(last.runs[0].marks.comment.as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn deleted_and_copied_comments_do_not_come_back() {
+        let t = body("\n");
+        let frag = cut_fragment();
+        t.insert(0, &frag.plain_text()).unwrap();
+        restore_comments(&t, 0, &frag, |_| false);
+        restore_comments(&t, 0, &frag.without_comments(), |_| true);
+        assert!(commented(&t).is_empty());
     }
 }

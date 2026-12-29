@@ -11,6 +11,7 @@ use wordy_doc::{storage, Matcher, Project, TreeID};
 use wordy_editor::LinkTarget;
 use wordy_index::{Backlink, Index, SearchHit};
 
+use crate::describe;
 use crate::lock::ProjectLock;
 use crate::prefs::{Appearance, Prefs};
 use crate::projects::Opened;
@@ -34,6 +35,7 @@ gpui_kit::actions!(
         SearchProject,
         ShowHome,
         ShowSettings,
+        ExportBook,
         ToggleFocusMode,
         ToggleTypewriter,
         ToggleSpellcheck,
@@ -60,7 +62,6 @@ gpui_kit::actions!(
         SidebarBack,
         SidebarRename,
         SidebarTrash,
-        ExportBook,
         ShowShortcuts,
         Minimize,
         Zoom
@@ -165,6 +166,11 @@ impl ProjectHandle {
             tracing::error!("appears_in: {e:#}");
             Vec::new()
         })
+    }
+
+    /// [`Self::appears_in`] as a list to read: in story order.
+    pub fn appears_in_story_order(&self, entity: TreeID) -> Vec<Backlink> {
+        describe::in_story_order(self.appears_in(entity), &self.project.all_nodes())
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {

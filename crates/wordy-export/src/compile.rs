@@ -1,28 +1,18 @@
 //! Flatten the manuscript tree into chapters and scenes, honouring the
 //! include-in-compile flag. Every renderer starts from this.
 
-use wordy_doc::{NodeKind, Paragraph, Paragraphs, Project, Space, TreeID};
+use wordy_doc::{NodeKind, Paragraph, Paragraphs, Project, Run, Space, TreeID};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompileOptions {
     /// Title page / metadata title. Defaults to the project name.
     pub title: String,
     pub author: String,
     /// Print scene titles as sub-headings (otherwise scenes are separated by `separator`).
     pub scene_titles: bool,
-    /// Text of the scene separator, e.g. `#` or `* * *`.
-    pub separator: String,
-}
-
-impl Default for CompileOptions {
-    fn default() -> Self {
-        Self {
-            title: String::new(),
-            author: String::new(),
-            scene_titles: false,
-            separator: "#".to_string(),
-        }
-    }
+    /// The author's own scene separator, used in every format. `None` gives
+    /// each format its usual one.
+    pub separator: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,11 +45,18 @@ pub struct Compiled {
     pub title: String,
     pub author: String,
     pub scene_titles: bool,
-    pub separator: String,
+    pub separator: Option<String>,
     pub chapters: Vec<Chapter>,
 }
 
+/// The scene separator of a finished book. Manuscript format has its own.
+pub(crate) const BOOK_SEPARATOR: &str = "* * *";
+
 impl Compiled {
+    pub(crate) fn separator_or<'a>(&'a self, usual: &'a str) -> &'a str {
+        self.separator.as_deref().unwrap_or(usual)
+    }
+
     pub fn word_count(&self) -> usize {
         self.chapters.iter().map(|c| c.word_count()).sum()
     }
@@ -162,6 +159,9 @@ fn scene_of(project: &Project, id: TreeID) -> Option<Scene> {
     let node = project.node(id).ok()?;
     let body = node.body().ok()?;
     let mut paragraphs: Vec<Paragraph> = Paragraphs::from_text(&body).iter().cloned().collect();
+    for p in &mut paragraphs {
+        p.runs = without_working_marks(std::mem::take(&mut p.runs));
+    }
     // Drop trailing empties so chapters do not end in blank lines.
     while paragraphs
         .last()
@@ -174,6 +174,22 @@ fn scene_of(project: &Project, id: TreeID) -> Option<Scene> {
         title: node.title(),
         paragraphs,
     })
+}
+
+/// Highlights, comments and links to notes are for the author's eyes. Runs that
+/// differed only by those are joined, or Markdown would print `**a****b**`.
+fn without_working_marks(runs: Vec<Run>) -> Vec<Run> {
+    let mut out: Vec<Run> = Vec::new();
+    for mut run in runs {
+        run.marks.highlight = None;
+        run.marks.comment = None;
+        run.marks.link = None;
+        match out.last_mut() {
+            Some(last) if last.marks == run.marks => last.text.push_str(&run.text),
+            _ => out.push(run),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -225,6 +241,39 @@ mod tests {
         );
         assert_eq!(c.scene_count(), 3);
         assert_eq!(c.word_count(), 6);
+    }
+
+    #[test]
+    fn highlights_and_comments_stay_out_of_every_format() {
+        let p = Project::new_in_memory("Book").unwrap();
+        let scene = p
+            .create_node(p.root(Space::Manuscript), NodeKind::Scene, "Dawn")
+            .unwrap();
+        let body = p.node(scene).unwrap().body().unwrap();
+        body.insert(0, "A bright cold day.\n").unwrap();
+        body.mark(2..13, "bold", true).unwrap();
+        body.mark(5..11, "highlight", "yellow").unwrap();
+        let note = p.comments().add(Some(&scene.to_string()), "Check the weather").unwrap();
+        body.mark(9..18, "comment", note.as_str()).unwrap();
+        p.commit_meta();
+
+        let c = compile(&p, &CompileOptions::default());
+        let texts: Vec<_> = c.chapters[0].scenes[0].paragraphs[0]
+            .runs
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(texts, ["A ", "bright cold", " day."]);
+        assert!(crate::markdown::render(&c).contains("A **bright cold** day."));
+
+        let docx = crate::docx::tests::document_xml(&c);
+        let typst = crate::pdf::typst_source(&c);
+        for out in [docx, typst, crate::epub::chapter_body(&c, &c.chapters[0])] {
+            assert!(out.contains("bright cold"));
+            for leak in ["highlight", "<mark", "weather", note.as_str()] {
+                assert!(!out.contains(leak), "{leak} in {out}");
+            }
+        }
     }
 
     #[test]

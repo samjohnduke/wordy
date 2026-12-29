@@ -7,7 +7,7 @@ use anyhow::{anyhow, Result};
 use epub_builder::{EpubBuilder, EpubContent, EpubVersion, ReferenceType, ZipLibrary};
 use wordy_doc::{Block, Marks};
 
-use crate::compile::{Chapter, Compiled};
+use crate::compile::{Chapter, Compiled, BOOK_SEPARATOR};
 
 const CSS: &str = r#"
 body { font-family: Georgia, "Libertinus Serif", serif; line-height: 1.5; margin: 1em; }
@@ -22,7 +22,6 @@ blockquote { margin: 1em 2em; }
 blockquote p { text-indent: 0; }
 .u { text-decoration: underline; }
 .sc { font-variant: small-caps; }
-mark { background: #fff2a8; color: inherit; }
 .title { text-align: center; margin-top: 30%; }
 .title h1 { font-size: 2em; margin: 0 0 0.5em; }
 .title p { text-indent: 0; text-align: center; font-size: 1.1em; }
@@ -74,13 +73,14 @@ fn title_body(c: &Compiled) -> String {
     s
 }
 
-fn chapter_body(c: &Compiled, chapter: &Chapter) -> String {
+pub(crate) fn chapter_body(c: &Compiled, chapter: &Chapter) -> String {
+    let separator = esc(c.separator_or(BOOK_SEPARATOR));
     let mut s = format!("<h1>{}</h1>\n", esc(&chapter.title));
     for (i, scene) in chapter.scenes.iter().enumerate() {
         if c.scene_titles && (chapter.scenes.len() > 1 || scene.title != chapter.title) {
             let _ = writeln!(s, "<h2>{}</h2>", esc(&scene.title));
         } else if i > 0 {
-            let _ = writeln!(s, "<p class=\"sep\">{}</p>", esc(&c.separator));
+            let _ = writeln!(s, "<p class=\"sep\">{separator}</p>");
         }
         for p in &scene.paragraphs {
             let inner: String = p.runs.iter().map(|r| styled(&esc(&r.text), &r.marks)).collect();
@@ -98,7 +98,7 @@ fn chapter_body(c: &Compiled, chapter: &Chapter) -> String {
                     let _ = writeln!(s, "<blockquote><p>{inner}</p></blockquote>");
                 }
                 Block::Break => {
-                    let _ = writeln!(s, "<p class=\"sep\">{}</p>", esc(&c.separator));
+                    let _ = writeln!(s, "<p class=\"sep\">{separator}</p>");
                 }
             }
         }
@@ -116,9 +116,6 @@ fn styled(text: &str, m: &Marks) -> String {
     }
     if m.strike {
         s = format!("<s>{s}</s>");
-    }
-    if let Some(h) = m.highlight {
-        s = format!("<mark style=\"background:#{}\">{s}</mark>", h.hex());
     }
     if m.italic {
         s = format!("<em>{s}</em>");
@@ -169,6 +166,14 @@ mod tests {
     use std::io::{Cursor, Read};
 
     #[test]
+    fn own_separator_replaces_the_usual_one() {
+        let mut c = crate::docx::tests::sample();
+        c.separator = Some("~".into());
+        let body = chapter_body(&c, &c.chapters[0]);
+        assert!(body.contains("<p class=\"sep\">~</p>") && !body.contains("* * *"));
+    }
+
+    #[test]
     fn epub_has_mimetype_and_chapters() {
         let bytes = render(&crate::docx::tests::sample()).unwrap();
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
@@ -182,7 +187,10 @@ mod tests {
             .unwrap();
         assert!(ch.contains("<h1>One</h1>"));
         assert!(ch.contains("Hello &lt;world&gt;<strong><em> loud</em></strong>"));
-        assert!(ch.contains("<p class=\"sep\">#</p>"), "scene separator between scenes");
+        assert!(
+            ch.contains("<p class=\"sep\">* * *</p>"),
+            "scene separator between scenes"
+        );
         assert!(zip.by_name("OEBPS/chapter-002.xhtml").is_ok());
     }
 }
