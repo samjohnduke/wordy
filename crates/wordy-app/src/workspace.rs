@@ -396,7 +396,17 @@ impl Workspace {
         let sub = cx.subscribe_in(&sidebar, window, |this, _, ev: &SidebarEvent, window, cx| match ev {
             SidebarEvent::Open(id) => this.open_node(*id, window, cx),
             SidebarEvent::Changed => this.on_tree_changed(cx),
-            SidebarEvent::Removed(id) => this.close_node(*id, window, cx),
+            SidebarEvent::Removed(id) => {
+                let p = &this.project.project;
+                let gone = this
+                    .editors
+                    .keys()
+                    .copied()
+                    .filter(|t| p.is_descendant(*t, *id))
+                    .collect();
+                this.close_nodes(gone, window, cx);
+                this.on_edited(cx);
+            }
             SidebarEvent::FocusEditor => this.focus_active(window, cx),
             SidebarEvent::LayoutChanged => this.layout_changed(cx),
             SidebarEvent::Renamed { id, from, to } => this.on_renamed(*id, from.clone(), to.clone(), window, cx),
@@ -957,9 +967,12 @@ impl Workspace {
             .iter()
             .map(|(id, p)| (*id, p.read(cx).cursor_marks(cx)))
             .collect();
+        let is_live = |id: &TreeID| self.project.project.is_live(*id);
+        let live: Vec<TreeID> = self.editors.keys().copied().filter(is_live).collect();
         let Some(saved) = self.sync.update(cx, |m, _| m.apply_cloud()) else {
             return;
         };
+        let gone: Vec<TreeID> = live.into_iter().filter(|id| !is_live(id)).collect();
         self.project.refresh_matcher();
         self.project.rebuild_index();
         let targets = self.project.link_targets();
@@ -982,6 +995,16 @@ impl Workspace {
             cx.notify();
         });
         self.dock.update(cx, |_, cx| cx.notify());
+        if !gone.is_empty() {
+            let (this, handle) = (cx.entity(), self.window_handle);
+            cx.defer(move |cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| this.close_nodes(gone, window, cx))
+                    })
+                    .ok();
+            });
+        }
         self.dirty_nodes.clear();
         match saved {
             Ok(()) => self.mark_saved(),
@@ -1168,15 +1191,16 @@ impl Workspace {
         cx.notify();
     }
 
-    fn close_node(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(panel) = self.take_editor(id, cx) {
-            self.dock.update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
-        }
-        if self.active == Some(id) {
-            self.active = None;
+    fn close_nodes(&mut self, ids: Vec<TreeID>, window: &mut Window, cx: &mut Context<Self>) {
+        for id in ids {
+            if let Some(panel) = self.take_editor(id, cx) {
+                self.dock.update(cx, |dock, cx| dock.remove_panel(panel, window, cx));
+            }
+            if self.active == Some(id) {
+                self.active = None;
+            }
         }
         self.layout_changed(cx);
-        self.on_edited(cx);
     }
 
     // ----- focus mode, typewriter ------------------------------------------

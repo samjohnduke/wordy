@@ -8,6 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::schema::meta;
 
+/// A position in the tree, by neighbours rather than index so it survives
+/// other changes around it.
+pub(crate) struct Place {
+    pub parent: TreeID,
+    pub before: Option<TreeID>,
+    pub after: Option<TreeID>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Space {
@@ -262,6 +270,34 @@ impl Node {
     pub fn set_include_in_compile(&self, include: bool) -> Result<()> {
         self.meta.insert(meta::INCLUDE_IN_COMPILE, include)?;
         Ok(())
+    }
+
+    /// Remember (or with `None` forget) the place this node is trashed from.
+    pub(crate) fn set_trashed_from(&self, place: Option<&Place>) -> Result<()> {
+        match place {
+            Some(p) => {
+                let ids = [Some(p.parent), p.before, p.after].map(|id| id.map(|id| id.to_string()).unwrap_or_default());
+                self.meta.insert(meta::TRASHED_FROM, ids.to_vec())?;
+            }
+            None if self.meta.get(meta::TRASHED_FROM).is_some() => self.meta.delete(meta::TRASHED_FROM)?,
+            None => {}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn trashed_from(&self) -> Option<Place> {
+        let Some(ValueOrContainer::Value(LoroValue::List(ids))) = self.meta.get(meta::TRASHED_FROM) else {
+            return None;
+        };
+        let id = |i: usize| match ids.get(i) {
+            Some(LoroValue::String(s)) => TreeID::try_from(s.as_str()).ok(),
+            _ => None,
+        };
+        Some(Place {
+            parent: id(0)?,
+            before: id(1),
+            after: id(2),
+        })
     }
 
     pub fn created(&self) -> Option<i64> {

@@ -24,7 +24,8 @@ pub enum SidebarEvent {
     Open(TreeID),
     /// Titles, order, or metadata changed.
     Changed,
-    /// A node was trashed or deleted; close its tab if open.
+    /// A node was trashed or deleted; close its tab and those of everything
+    /// inside it.
     Removed(TreeID),
     /// Escape: hand focus back to the active editor.
     FocusEditor,

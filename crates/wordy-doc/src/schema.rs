@@ -38,6 +38,8 @@ pub mod meta {
     pub const ATTACHMENTS: &str = "attachments";
     pub const INCLUDE_IN_COMPILE: &str = "include_in_compile";
     pub const CREATED: &str = "created";
+    /// Where a trashed node was: parent, previous and next sibling ids.
+    pub const TRASHED_FROM: &str = "trashed_from";
 }
 
 /// Inline marks that extend when you type at their right edge.

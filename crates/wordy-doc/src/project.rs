@@ -13,7 +13,7 @@ use loro::{
 
 use crate::comments::Comments;
 
-use crate::node::{Node, NodeKind, Space, Status};
+use crate::node::{Node, NodeKind, Place, Space, Status};
 use crate::paragraphs::Paragraphs;
 use crate::schema::{self, meta};
 use crate::storage;
@@ -592,17 +592,40 @@ impl Project {
         Ok(new_id)
     }
 
-    /// Bring a trashed node back to the end of its space's root.
+    /// Bring a trashed node back to where it was, or to the end of its
+    /// space's root if that parent is gone or the place was never recorded.
     pub fn restore_node(&self, id: TreeID) -> Result<()> {
-        let space = self.node(id)?.space();
-        self.tree().mov(id, self.root(space))?;
-        Ok(())
+        let node = self.node(id)?;
+        match node.trashed_from().filter(|p| self.is_live(p.parent)) {
+            Some(place) => {
+                let siblings = self.children(place.parent);
+                let still_there = |id: &TreeID| siblings.contains(id);
+                if let Some(next) = place.after.filter(still_there) {
+                    self.tree().mov_before(id, next)?;
+                } else if let Some(prev) = place.before.filter(still_there) {
+                    self.tree().mov_after(id, prev)?;
+                } else {
+                    self.tree().mov(id, place.parent)?;
+                }
+            }
+            None => self.tree().mov(id, self.root(node.space()))?,
+        }
+        node.set_trashed_from(None)
     }
 
     /// Soft delete: move to the space's trash.
     pub fn trash_node(&self, id: TreeID) -> Result<()> {
-        let space = self.node(id)?.space();
-        self.tree().mov(id, self.trash(space))?;
+        let node = self.node(id)?;
+        if let Some(parent) = node.parent().filter(|_| self.is_live(id)) {
+            let siblings = self.children(parent);
+            let at = siblings.iter().position(|s| *s == id).unwrap_or(siblings.len());
+            node.set_trashed_from(Some(&Place {
+                parent,
+                before: at.checked_sub(1).map(|i| siblings[i]),
+                after: siblings.get(at + 1).copied(),
+            }))?;
+        }
+        self.tree().mov(id, self.trash(node.space()))?;
         Ok(())
     }
 
@@ -788,6 +811,69 @@ mod tests {
         let held = ours.import_many(&[updates[2].clone(), updates[1].clone()]).unwrap();
         assert!(held.is_empty(), "order does not matter");
         assert_eq!(titles(&ours), ["One", "Two", "Three"]);
+    }
+
+    #[test]
+    fn restore_goes_back_to_the_old_place() {
+        let p = Project::new_in_memory("Trash").unwrap();
+        let root = p.root(Space::Manuscript);
+        let ch = p.create_node(root, NodeKind::Chapter, "One").unwrap();
+        p.create_node(root, NodeKind::Chapter, "Two").unwrap();
+        let s: Vec<TreeID> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|t| p.create_node(ch, NodeKind::Scene, t).unwrap())
+            .collect();
+
+        for order in [[1, 2], [2, 1]] {
+            p.trash_node(s[1]).unwrap();
+            p.trash_node(s[2]).unwrap();
+            assert_eq!(p.children(ch), [s[0], s[3]]);
+            for i in order {
+                p.restore_node(s[i]).unwrap();
+            }
+            assert_eq!(p.children(ch), s, "neighbours trashed together");
+        }
+
+        p.trash_node(s[3]).unwrap();
+        p.restore_node(s[3]).unwrap();
+        assert_eq!(p.children(ch), s, "last stays last");
+
+        p.trash_node(s[1]).unwrap();
+        p.delete_node(s[0]).unwrap();
+        p.delete_node(s[2]).unwrap();
+        p.restore_node(s[1]).unwrap();
+        assert_eq!(p.children(ch), [s[3], s[1]], "both neighbours gone");
+    }
+
+    #[test]
+    fn restore_without_a_live_parent_goes_to_the_end() {
+        let p = Project::new_in_memory("Trash").unwrap();
+        let root = p.root(Space::Manuscript);
+        let ch = p.create_node(root, NodeKind::Chapter, "One").unwrap();
+        let two = p.create_node(root, NodeKind::Chapter, "Two").unwrap();
+        let scene = p.create_node(ch, NodeKind::Scene, "a").unwrap();
+        p.trash_node(scene).unwrap();
+        p.trash_node(ch).unwrap();
+        p.restore_node(scene).unwrap();
+        assert_eq!(p.children(root), [two, scene], "its chapter is in the trash");
+
+        // As the web app and older versions trash things: nothing recorded.
+        p.tree().mov(two, p.trash(Space::Manuscript)).unwrap();
+        p.restore_node(two).unwrap();
+        assert_eq!(p.children(root), [scene, two]);
+    }
+
+    #[test]
+    fn contents_of_a_deleted_node_still_count_as_inside_it() {
+        let p = Project::new_in_memory("Trash").unwrap();
+        let ch = p
+            .create_node(p.root(Space::Manuscript), NodeKind::Chapter, "One")
+            .unwrap();
+        let scene = p.create_node(ch, NodeKind::Scene, "a").unwrap();
+        p.trash_node(ch).unwrap();
+        assert!(p.is_descendant(scene, ch) && !p.is_live(scene));
+        p.delete_node(ch).unwrap();
+        assert!(p.is_descendant(scene, ch) && !p.is_live(scene));
     }
 
     #[test]
