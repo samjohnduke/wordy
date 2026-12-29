@@ -68,7 +68,6 @@ struct CloudSync {
     inbox: Inbox,
     connected: bool,
     synced: bool,
-    role: String,
     log_count: u64,
     log_bytes: u64,
     /// Size of the last snapshot we uploaded (0 if none this session).
@@ -111,7 +110,7 @@ impl CloudSync {
 
     /// Readers pull but never push; the room would close on them.
     fn writer(&self) -> bool {
-        self.role != "reader"
+        !self.state.read_only()
     }
 }
 
@@ -169,7 +168,8 @@ pub struct SyncManager {
 impl SyncManager {
     pub fn new(project: SharedProject, cx: &mut Context<Self>) -> Self {
         let config = SyncConfig::load();
-        let cloud_enabled = project.dir().map(|d| CloudState::load(d).enabled).unwrap_or(false);
+        let state = project.dir().map(|d| CloudState::load(d)).unwrap_or_default();
+        project.set_read_only(state.read_only());
         let mut m = Self {
             project,
             config,
@@ -179,7 +179,7 @@ impl SyncManager {
             local_ids: Vec::new(),
             cloud_cancel: None,
             cloud: None,
-            cloud_enabled,
+            cloud_enabled: state.enabled,
             last_edit: None,
             apply_scheduled: false,
             apply_task: None,
@@ -453,6 +453,13 @@ impl SyncManager {
             },
             CloudMsg::Fetched(id, result) => match result {
                 Ok(dir) => {
+                    if let Some(remote) = self.cloud_projects.iter().find(|p| p.id == id) {
+                        let mut state = CloudState::load(&dir);
+                        state.role = remote.role.clone();
+                        if let Err(e) = state.save(&dir) {
+                            tracing::error!("save cloud state: {e:#}");
+                        }
+                    }
                     self.local_ids.push(id);
                     match crate::projects::open(&dir) {
                         Ok(project) => {
@@ -547,6 +554,7 @@ impl SyncManager {
             tracing::error!("save cloud state: {e:#}");
         }
         self.cloud_enabled = on;
+        self.project.set_read_only(state.read_only());
         if on {
             self.start_room(cx);
         } else {
@@ -592,7 +600,6 @@ impl SyncManager {
             in_flight: VecDeque::new(),
             connected: false,
             synced: false,
-            role: String::new(),
             log_count: 0,
             log_bytes: 0,
             base_bytes: 0,
@@ -607,7 +614,9 @@ impl SyncManager {
         match ev {
             RoomEvent::Connected { role } => {
                 c.connected = true;
-                c.role = role;
+                c.state.role = role;
+                c.save_state();
+                self.project.set_read_only(c.state.read_only());
                 c.error = None;
                 c.in_flight.clear();
             }
@@ -675,7 +684,9 @@ impl SyncManager {
             }
             RoomEvent::Presence(names) => c.presence = names,
             RoomEvent::Role(role) => {
-                c.role = role;
+                c.state.role = role;
+                c.save_state();
+                self.project.set_read_only(c.state.read_only());
                 self.push_cloud();
             }
             RoomEvent::Warning(w) => tracing::warn!("cloud: {w}"),

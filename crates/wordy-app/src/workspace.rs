@@ -276,6 +276,8 @@ impl Leave {
 
 pub struct Workspace {
     project: SharedProject,
+    /// What the open panels were last told (see `on_access_changed`).
+    read_only: bool,
     space: Space,
     dock: Entity<DockArea>,
     sidebar: Entity<SidebarPanel>,
@@ -450,18 +452,23 @@ impl Workspace {
         window.focus(&focus, cx);
 
         // Today's writing session starts from the current manuscript count.
-        if let Err(e) = project
-            .project
-            .begin_session(today(), project.project.manuscript_word_count())
-        {
-            tracing::error!("begin session: {e:#}");
+        if !project.read_only() {
+            if let Err(e) = project
+                .project
+                .begin_session(today(), project.project.manuscript_word_count())
+            {
+                tracing::error!("begin session: {e:#}");
+            }
         }
+        let read_only = project.read_only();
+        let access_sub = cx.observe(&sync, |this, _, cx| this.on_access_changed(cx));
 
         let dock_sub = cx.observe(&dock, |this, _, cx| this.layout_changed(cx));
         let updates_sub = updates::register(cx);
 
         let mut this = Self {
             project,
+            read_only,
             space: Space::Manuscript,
             dock,
             sidebar,
@@ -502,6 +509,7 @@ impl Workspace {
                 sheet_sub,
                 empty_sub,
                 sync_sub,
+                access_sub,
                 dock_sub,
                 quit_sub,
                 updates_sub,
@@ -799,6 +807,9 @@ impl Workspace {
         to: &str,
         cx: &mut Context<Self>,
     ) {
+        if self.project.read_only() {
+            return;
+        }
         let mut changed = 0;
         for (node, _) in hits {
             let node = *node;
@@ -836,6 +847,9 @@ impl Workspace {
     /// Restore a version into its node, opening the node's tab first so the
     /// restore lands on that editor's undo stack.
     fn restore_version(&mut self, v: Version, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         self.open_node(v.node, window, cx);
         if let Some(panel) = self.editors.get(&v.node).cloned() {
             panel.update(cx, |p, cx| p.restore_version(&v, cx));
@@ -1012,6 +1026,25 @@ impl Workspace {
             Err(e) => self.save_failed(&e, cx),
         }
         self.refresh_fixed_tabs(cx);
+        cx.notify();
+    }
+
+    /// The server may have changed what this user can do with the project.
+    fn on_access_changed(&mut self, cx: &mut Context<Self>) {
+        let read_only = self.project.read_only();
+        if self.read_only == read_only {
+            return;
+        }
+        self.read_only = read_only;
+        for panel in self.editors.values() {
+            panel.update(cx, |p, cx| p.set_read_only(read_only, cx));
+        }
+        self.sidebar.update(cx, |_, cx| cx.notify());
+        self.sheet.update(cx, |s, cx| s.redraw(cx));
+        self.reference.update(cx, |_, cx| cx.notify());
+        if let Some(home) = &self.home {
+            home.update(cx, |_, cx| cx.notify());
+        }
         cx.notify();
     }
 
@@ -1247,6 +1280,9 @@ impl Workspace {
 
     /// Flip the project's spellcheck setting and apply it to every open editor.
     fn toggle_spellcheck(&mut self, _: &ToggleSpellcheck, _: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         let on = !self.project.project.spellcheck();
         if let Err(e) = self.project.project.set_spellcheck(on) {
             tracing::error!("spellcheck setting: {e:#}");
@@ -1912,6 +1948,9 @@ impl Workspace {
     /// Fold the pending writing time and the current manuscript count into
     /// today's session (starting a new one after midnight).
     fn record_session(&mut self) {
+        if self.project.read_only() {
+            return;
+        }
         let p = &self.project.project;
         let day = today();
         let words = p.manuscript_word_count();

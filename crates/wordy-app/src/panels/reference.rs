@@ -246,16 +246,18 @@ impl ReferencePanel {
                                         .tooltip("Highlight word-level differences against the live body")
                                         .on_click(cx.listener(|this, _, _, cx| this.toggle_compare(cx))),
                                 )
-                                .child(
-                                    Button::new("ref-restore")
-                                        .primary()
-                                        .xsmall()
-                                        .label("Restore")
-                                        .tooltip("Replace the current body with this version (undoable)")
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.emit(ReferenceEvent::RestoreVersion(restore.clone()))
-                                        })),
-                                )
+                                .when(!self.project.read_only(), |d| {
+                                    d.child(
+                                        Button::new("ref-restore")
+                                            .primary()
+                                            .xsmall()
+                                            .label("Restore")
+                                            .tooltip("Replace the current body with this version (undoable)")
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                cx.emit(ReferenceEvent::RestoreVersion(restore.clone()))
+                                            })),
+                                    )
+                                })
                                 .child(
                                     Button::new("ref-unpin")
                                         .ghost()

@@ -533,6 +533,9 @@ impl SidebarPanel {
 
     /// Delete: move the selection to the trash (never deletes for good).
     fn on_trash(&mut self, _: &SidebarTrash, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         if self.keyboard_blocked(window, cx) {
             cx.propagate();
             return;
@@ -569,6 +572,9 @@ impl SidebarPanel {
 
     /// Create the space's leaf kind next to the selection (or at the root).
     pub fn new_leaf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         let (leaf, _) = self.kinds();
         let anchor = creation_anchor(&self.project.project, self.selected, self.space);
         self.create(anchor, leaf, window, cx);
@@ -576,6 +582,9 @@ impl SidebarPanel {
 
     /// Create `kind` inside `anchor` if it is a container, else after it.
     fn create(&mut self, anchor: TreeID, kind: NodeKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         let p = &self.project.project;
         let is_container = p.node(anchor).map(|n| n.kind().is_container()).unwrap_or(true);
         let result = if is_container {
@@ -598,6 +607,9 @@ impl SidebarPanel {
     }
 
     fn begin_rename(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         let Ok(node) = self.project.project.node(id) else {
             return;
         };
@@ -619,6 +631,9 @@ impl SidebarPanel {
         let Some(rename) = self.rename.take() else {
             return;
         };
+        if self.project.read_only() {
+            return;
+        }
         let value = rename.input.read(cx).value().trim().to_string();
         if !value.is_empty() {
             if let Ok(node) = self.project.project.node(rename.id) {
@@ -652,6 +667,9 @@ impl SidebarPanel {
     }
 
     fn move_by(&mut self, id: TreeID, delta: i32, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         let p = &self.project.project;
         let Ok(node) = p.node(id) else { return };
         let Some(parent) = node.parent() else { return };
@@ -677,6 +695,9 @@ impl SidebarPanel {
     }
 
     fn duplicate(&mut self, id: TreeID, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         match self.project.project.duplicate_node(id) {
             Ok(new_id) => self.selected = Some(new_id),
             Err(e) => tracing::error!("duplicate: {e:#}"),
@@ -686,6 +707,9 @@ impl SidebarPanel {
 
     /// Finish a drag: put `dragged` before/after/inside `target`.
     fn drop_node(&mut self, dragged: TreeID, target: TreeID, zone: DropZone, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         self.drop_hint = None;
         let p = &self.project.project;
         if dragged == target || p.is_descendant(target, dragged) || !p.is_live(dragged) {
@@ -709,6 +733,9 @@ impl SidebarPanel {
 
     /// Drop on the empty space under the tree: append to the space root.
     fn drop_at_end(&mut self, dragged: TreeID, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         self.drop_hint = None;
         let root = self.project.project.root(self.space);
         if let Err(e) = self.project.project.move_into(dragged, root) {
@@ -758,6 +785,9 @@ impl SidebarPanel {
     }
 
     fn trash(&mut self, id: TreeID, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         if let Err(e) = self.project.project.trash_node(id) {
             tracing::error!("trash: {e:#}");
         }
@@ -769,6 +799,9 @@ impl SidebarPanel {
     }
 
     fn restore(&mut self, id: TreeID, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         if let Err(e) = self.project.project.restore_node(id) {
             tracing::error!("restore: {e:#}");
         }
@@ -785,6 +818,9 @@ impl SidebarPanel {
     }
 
     fn delete_forever(&mut self, id: TreeID, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         if let Err(e) = self.project.project.delete_node(id) {
             tracing::error!("delete: {e:#}");
         }
@@ -793,6 +829,9 @@ impl SidebarPanel {
     }
 
     fn set_status(&mut self, id: TreeID, status: Status, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         if let Ok(node) = self.project.project.node(id) {
             if let Err(e) = node.set_status(status) {
                 tracing::error!("status: {e:#}");
@@ -802,6 +841,9 @@ impl SidebarPanel {
     }
 
     fn toggle_compile(&mut self, id: TreeID, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         if let Ok(node) = self.project.project.node(id) {
             if let Err(e) = node.set_include_in_compile(!node.include_in_compile()) {
                 tracing::error!("compile toggle: {e:#}");
@@ -836,6 +878,9 @@ impl SidebarPanel {
         };
         let kind = node.kind();
 
+        if project.read_only() {
+            return menu.label(super::VIEW_ONLY);
+        }
         if in_trash {
             return menu
                 .item(PopupMenuItem::new("Restore").on_click({
@@ -1044,7 +1089,7 @@ impl SidebarPanel {
                 }
                 this.activate(id, cx);
             }))
-            .when(!in_trash && renaming_none, |d| {
+            .when(!in_trash && renaming_none && !self.project.read_only(), |d| {
                 d.on_drag(
                     DragNode {
                         id,
@@ -1117,6 +1162,7 @@ impl Render for SidebarPanel {
         let root = self.project.project.root(self.space);
         let trash = self.project.project.trash(self.space);
         let (leaf, container) = self.kinds();
+        let read_only = self.project.read_only();
         let items: Vec<AnyElement> = self
             .project
             .project
@@ -1134,26 +1180,30 @@ impl Render for SidebarPanel {
             .px_2()
             .py_1()
             .child(super::heading(self.space.label(), cx))
-            .child(
-                h_flex()
-                    .gap_0p5()
-                    .child(
-                        Button::new("new-leaf")
-                            .ghost()
-                            .xsmall()
-                            .label("+")
-                            .tooltip(format!("New {}", leaf.default_title().trim_start_matches("New ")))
-                            .on_click(cx.listener(|this, _, window, cx| this.new_leaf(window, cx))),
-                    )
-                    .child(
-                        Button::new("new-container")
-                            .ghost()
-                            .xsmall()
-                            .label("▣")
-                            .tooltip(format!("New {}", container.default_title().trim_start_matches("New ")))
-                            .on_click(cx.listener(move |this, _, window, cx| this.create(root, container, window, cx))),
-                    ),
-            );
+            .when(!read_only, |d| {
+                d.child(
+                    h_flex()
+                        .gap_0p5()
+                        .child(
+                            Button::new("new-leaf")
+                                .ghost()
+                                .xsmall()
+                                .label("+")
+                                .tooltip(format!("New {}", leaf.default_title().trim_start_matches("New ")))
+                                .on_click(cx.listener(|this, _, window, cx| this.new_leaf(window, cx))),
+                        )
+                        .child(
+                            Button::new("new-container")
+                                .ghost()
+                                .xsmall()
+                                .label("▣")
+                                .tooltip(format!("New {}", container.default_title().trim_start_matches("New ")))
+                                .on_click(
+                                    cx.listener(move |this, _, window, cx| this.create(root, container, window, cx)),
+                                ),
+                        ),
+                )
+            });
 
         let searching = !self.query.is_empty();
         let filtering = self.mention_filter.is_some();
@@ -1263,14 +1313,16 @@ impl Render for SidebarPanel {
                                 .gap_2()
                                 .items_start()
                                 .child(div().text_sm().text_color(muted).child(hint))
-                                .child(Button::new("empty-create").outline().small().label(action).on_click(
-                                    cx.listener(move |this, _, window, cx| this.create(root, kind, window, cx)),
-                                )),
+                                .when(!read_only, |d| {
+                                    d.child(Button::new("empty-create").outline().small().label(action).on_click(
+                                        cx.listener(move |this, _, window, cx| this.create(root, kind, window, cx)),
+                                    ))
+                                }),
                         )
                     })
                     .when(!searching || filtering, |d| d.children(items))
                     .children(trash_section)
-                    .when(!searching, |d| {
+                    .when(!searching && !read_only, |d| {
                         d.child(
                             // Dropping below the last row appends to the space root.
                             div()

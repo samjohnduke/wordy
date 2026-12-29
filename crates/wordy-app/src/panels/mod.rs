@@ -64,6 +64,9 @@ pub fn human_size(n: usize) -> String {
     }
 }
 
+/// Why a project shared with a reader can't be changed.
+pub const VIEW_ONLY: &str = "View only: this project was shared with you to read";
+
 /// Ask before something that cannot be taken back, then run `f` on the view.
 /// `action` is the button that goes ahead.
 pub fn confirm<T: 'static>(

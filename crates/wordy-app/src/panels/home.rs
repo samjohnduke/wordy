@@ -105,6 +105,9 @@ impl HomePanel {
 
     /// Read the three goal inputs; ignore fields that do not parse yet.
     fn apply_goals(&mut self, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         let num = |s: &Entity<InputState>, cx: &App| -> Result<Option<i64>, ()> {
             let v = s.read(cx).value().trim().to_string();
             if v.is_empty() {
@@ -243,12 +246,13 @@ impl HomePanel {
                 goal_box = goal_box.child(div().text_sm().child(line));
             }
         }
+        let read_only = self.project.read_only();
         let field = |label: &str, input: &Entity<InputState>, w: f32| {
             h_flex()
                 .gap_2()
                 .items_center()
                 .child(div().w(px(90.)).text_xs().text_color(muted).child(label.to_string()))
-                .child(div().w(px(w)).child(Input::new(input).small()))
+                .child(div().w(px(w)).child(Input::new(input).small().readonly(read_only)))
         };
         goal_box = goal_box
             .child(field("Daily goal", &self.daily, 120.))

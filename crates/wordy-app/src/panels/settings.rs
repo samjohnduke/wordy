@@ -186,7 +186,7 @@ impl SettingsPanel {
         subs.push(cx.subscribe_in(&name, window, |this, input, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 let value = input.read(cx).value().trim().to_string();
-                if !value.is_empty() && value != this.project.project.name() {
+                if !value.is_empty() && value != this.project.project.name() && !this.project.read_only() {
                     if let Err(e) = this.project.project.set_name(&value) {
                         tracing::error!("rename project: {e:#}");
                     }
@@ -200,7 +200,7 @@ impl SettingsPanel {
         ] {
             subs.push(
                 cx.subscribe_in(input, window, move |this, input, ev: &InputEvent, _, cx| {
-                    if matches!(ev, InputEvent::Change) {
+                    if matches!(ev, InputEvent::Change) && !this.project.read_only() {
                         let v = input.read(cx).value().trim().to_string();
                         let map = this.project.project.settings_map();
                         let r = if v.is_empty() {
@@ -1266,7 +1266,11 @@ impl SettingsPanel {
 
         let current = self.project.dir().cloned();
         let name_box = section("Name", cx)
-            .child(div().w(px(320.)).child(Input::new(&self.name).small()))
+            .child(
+                div()
+                    .w(px(320.))
+                    .child(Input::new(&self.name).small().readonly(self.project.read_only())),
+            )
             .child(div().text_xs().text_color(muted).child(
                 "Shown in the title bar and the project list, and the default title of an export. \
                      The folder keeps its name.",

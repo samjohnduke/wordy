@@ -5,7 +5,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Selectable as _, Sizable as _};
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use wordy_doc::loro::LoroText;
@@ -85,6 +87,7 @@ impl EditorPanel {
             e.spellcheck = project.project.spellcheck();
             e.set_comments(project.project.comments(), id.to_string());
             e.set_self_id(Some(id));
+            e.set_read_only(project.read_only());
             e.set_link_targets(project.link_targets(), cx);
         });
         let subs = vec![cx.subscribe(&editor, |_, _, ev: &EditorEvent, cx| match ev {
@@ -118,6 +121,9 @@ impl EditorPanel {
                     if !v.is_empty() && parsed.is_none() {
                         return;
                     }
+                    if this.project.read_only() {
+                        return;
+                    }
                     if let Ok(node) = this.project.project.node(id) {
                         if node.word_goal() != parsed {
                             if let Err(e) = node.set_word_goal(parsed) {
@@ -131,7 +137,7 @@ impl EditorPanel {
             let s2 = cx.subscribe_in(&tag, window, move |this, input, ev: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = ev {
                     let v = input.read(cx).value().trim().trim_start_matches('#').to_lowercase();
-                    if !v.is_empty() {
+                    if !v.is_empty() && !this.project.read_only() {
                         if let Ok(node) = this.project.project.node(id) {
                             if let Err(e) = node.add_tag(&v) {
                                 tracing::error!("add tag: {e:#}");
@@ -171,6 +177,20 @@ impl EditorPanel {
     }
 
     /// The editor's focus handle, for keybinding lookups.
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |e, cx| {
+                e.set_read_only(read_only);
+                e.rescan_spelling(cx);
+                cx.notify();
+            });
+        }
+        if let Some(meta) = self.meta.as_mut().filter(|_| read_only) {
+            meta.version_label = None;
+        }
+        cx.notify();
+    }
+
     pub fn editor_focus(&self, cx: &App) -> Option<FocusHandle> {
         self.editor.as_ref().map(|e| e.read(cx).focus.clone())
     }
@@ -200,6 +220,9 @@ impl EditorPanel {
     }
 
     fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         if let Some(node) = self.node.and_then(|id| self.project.project.node(id).ok()) {
             if let Err(e) = node.set_status(status) {
                 tracing::error!("status: {e:#}");
@@ -209,6 +232,9 @@ impl EditorPanel {
     }
 
     fn remove_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         if let Some(node) = self.node.and_then(|id| self.project.project.node(id).ok()) {
             if let Err(e) = node.remove_tag(tag) {
                 tracing::error!("remove tag: {e:#}");
@@ -310,6 +336,9 @@ impl EditorPanel {
     }
 
     fn begin_save_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         let Some(meta) = self.meta.as_mut() else {
             return;
         };
@@ -334,6 +363,9 @@ impl EditorPanel {
     }
 
     fn save_version(&mut self, label: &str, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         let Some(id) = self.node else { return };
         let label = if label.is_empty() { "Version" } else { label };
         match self.project.project.save_version(id, label) {
@@ -373,6 +405,9 @@ impl EditorPanel {
     /// Replace the body with a saved version, as an undoable edit of this
     /// editor. What it replaces is kept as a version of its own.
     pub fn restore_version(&mut self, v: &Version, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         let Some(editor) = self.editor.clone() else {
             return;
         };
@@ -404,6 +439,9 @@ impl EditorPanel {
     }
 
     fn delete_version(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         if let Err(e) = self.project.project.remove_version(id) {
             tracing::error!("remove version: {e:#}");
         }
@@ -413,6 +451,20 @@ impl EditorPanel {
     /// Formatting toolbar: block style, inline marks, highlight colour,
     /// comment, link, clear. Every button reflects the style at the caret.
     fn render_toolbar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.project.read_only() {
+            return Some(
+                div()
+                    .w_full()
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(super::VIEW_ONLY)
+                    .into_any_element(),
+            );
+        }
         if self.focus_mode {
             return None;
         }
@@ -593,6 +645,7 @@ impl EditorPanel {
         let muted = theme.muted_foreground;
         let is_scene = node.kind() == NodeKind::Scene;
         let weak = cx.weak_entity();
+        let read_only = self.project.read_only();
 
         let mut bar = h_flex()
             .w_full()
@@ -613,6 +666,7 @@ impl EditorPanel {
                     .ghost()
                     .xsmall()
                     .label(current.label())
+                    .disabled(read_only)
                     .tooltip("Scene status")
                     .dropdown_menu(move |menu, _, _| {
                         let mut menu = menu;
@@ -633,9 +687,11 @@ impl EditorPanel {
             Some(g) if g > 0 => format!("{words} / {g} · {}%", (words as i64 * 100 / g).min(999)),
             _ => format!("{words} words"),
         };
-        bar = bar
-            .child(div().text_color(muted).child(goal_txt))
-            .child(div().w(px(64.)).child(Input::new(&meta.goal).xsmall()));
+        bar = bar.child(div().text_color(muted).child(goal_txt)).child(
+            div()
+                .w(px(64.))
+                .child(Input::new(&meta.goal).xsmall().readonly(read_only)),
+        );
 
         // Tags
         let mut tags = h_flex().gap_1().items_center().flex_wrap();
@@ -651,18 +707,22 @@ impl EditorPanel {
                     .bg(theme.accent)
                     .text_color(theme.accent_foreground)
                     .child(format!("#{tag}"))
-                    .child(
-                        div()
-                            .text_color(muted)
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(theme.foreground))
-                            .child("×"),
-                    )
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove_tag(&t, cx))),
+                    .when(!read_only, |d| {
+                        d.child(
+                            div()
+                                .text_color(muted)
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(theme.foreground))
+                                .child("×"),
+                        )
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| this.remove_tag(&t, cx)))
+                    }),
             );
         }
-        tags = tags.child(div().w(px(80.)).child(Input::new(&meta.tag).xsmall()));
+        if !read_only {
+            tags = tags.child(div().w(px(80.)).child(Input::new(&meta.tag).xsmall()));
+        }
         bar = bar.child(tags).child(div().flex_1());
 
         if let Some(notice) = &self.notice {
@@ -708,14 +768,18 @@ impl EditorPanel {
                     format!("Versions ({count})")
                 })
                 .tooltip("Saved versions of this body")
+                .disabled(read_only && count == 0)
                 .dropdown_menu(move |menu, window, cx| {
                     let w0 = w.clone();
-                    let mut menu = menu.item(PopupMenuItem::new("Save version…").on_click(move |_, window, cx| {
-                        w0.update(cx, |p, cx| p.begin_save_version(window, cx))
-                            .ok()
-                            .unwrap_or(())
-                    }));
-                    if !versions.is_empty() {
+                    let mut menu = menu;
+                    if !read_only {
+                        menu = menu.item(PopupMenuItem::new("Save version…").on_click(move |_, window, cx| {
+                            w0.update(cx, |p, cx| p.begin_save_version(window, cx))
+                                .ok()
+                                .unwrap_or(())
+                        }));
+                    }
+                    if !read_only && !versions.is_empty() {
                         menu = menu.separator();
                     }
                     for v in versions.iter().cloned() {
@@ -731,12 +795,15 @@ impl EditorPanel {
                         menu = menu.submenu(label, window, cx, move |menu, _, _| {
                             let (v1, v2, v3) = (v.clone(), v.clone(), v.clone());
                             let (w1, w2, w3) = (w.clone(), w.clone(), w.clone());
-                            menu.item(PopupMenuItem::new("View").on_click(move |_, _, cx| {
+                            let menu = menu.item(PopupMenuItem::new("View").on_click(move |_, _, cx| {
                                 w1.update(cx, |_, cx| cx.emit(EditorPanelEvent::ViewVersion(v1.clone())))
                                     .ok()
                                     .unwrap_or(())
-                            }))
-                            .item(PopupMenuItem::new("Restore").on_click(move |_, _, cx| {
+                            }));
+                            if read_only {
+                                return menu;
+                            }
+                            menu.item(PopupMenuItem::new("Restore").on_click(move |_, _, cx| {
                                 w2.update(cx, |p, cx| p.restore_version(&v2, cx)).ok().unwrap_or(())
                             }))
                             .separator()
@@ -871,6 +938,7 @@ impl EditorPanel {
         let Some(editor) = self.editor.clone() else {
             return;
         };
+        let with_replace = with_replace && !self.project.read_only();
         if self.find.is_none() {
             let seed = {
                 let e = editor.read(cx);
@@ -1024,7 +1092,7 @@ impl EditorPanel {
                     .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx)))
                     .into_any_element(),
             ]));
-        if bar.show_replace {
+        if bar.show_replace && !self.project.read_only() {
             rows = rows.child(row(vec![
                 div()
                     .w(px(260.))

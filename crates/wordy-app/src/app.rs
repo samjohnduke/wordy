@@ -1,6 +1,6 @@
 //! App-level state: the open project, actions, key bindings, window creation.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -76,6 +76,8 @@ pub const SIDEBAR_CONTEXT: &str = "Sidebar";
 pub struct ProjectHandle {
     pub project: Project,
     _lock: Option<ProjectLock>,
+    /// Shared with this user to read only; kept up to date by `SyncManager`.
+    read_only: Cell<bool>,
     /// SQLite side index: backlinks, search, word counts. Derived, rebuildable.
     index: RefCell<Index>,
     /// Entity-name matcher shared by the index and every editor.
@@ -96,6 +98,7 @@ impl ProjectHandle {
         let handle = Self {
             project,
             _lock: lock,
+            read_only: Cell::new(false),
             index: RefCell::new(index),
             matcher: RefCell::new(Rc::new(Matcher::empty())),
         };
@@ -106,6 +109,14 @@ impl ProjectHandle {
 
     pub fn dir(&self) -> Option<&PathBuf> {
         self.project.dir.as_ref()
+    }
+
+    pub fn read_only(&self) -> bool {
+        self.read_only.get()
+    }
+
+    pub fn set_read_only(&self, read_only: bool) {
+        self.read_only.set(read_only);
     }
 
     pub fn matcher(&self) -> Rc<Matcher> {

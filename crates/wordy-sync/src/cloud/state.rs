@@ -16,6 +16,9 @@ pub const FILE_NAME: &str = "cloud.json";
 pub struct CloudState {
     /// The user turned cloud sync on for this project.
     pub enabled: bool,
+    /// Our role in the project when the server last told us: `owner`,
+    /// `editor` or `reader`; empty until it has.
+    pub role: String,
     /// Last room sequence number applied locally.
     pub last_seq: u64,
     /// Encoded version vector of everything the server has from us or that
@@ -43,6 +46,11 @@ impl CloudState {
         std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
         std::fs::rename(&tmp, &path).with_context(|| format!("renaming to {}", path.display()))?;
         Ok(())
+    }
+
+    /// Shared with us to read only: nothing we change here would be accepted.
+    pub fn read_only(&self) -> bool {
+        self.enabled && self.role == "reader"
     }
 
     pub fn vv(&self) -> VersionVector {
@@ -90,6 +98,7 @@ mod tests {
         doc.commit();
         let mut st = CloudState {
             enabled: true,
+            role: "reader".into(),
             last_seq: 42,
             pushed_vv: Vec::new(),
         };
@@ -99,6 +108,15 @@ mod tests {
         assert_eq!(back, st);
         assert_eq!(back.vv(), doc.oplog_vv());
         assert!(back.enabled && back.last_seq == 42);
+    }
+
+    #[test]
+    fn read_only_for_a_known_reader_while_sync_is_on() {
+        let state = |json: &str| serde_json::from_str::<CloudState>(json).unwrap().read_only();
+        assert!(!state(r#"{"enabled":true}"#), "written before roles were kept");
+        assert!(state(r#"{"enabled":true,"role":"reader"}"#));
+        assert!(!state(r#"{"enabled":true,"role":"editor"}"#));
+        assert!(!state(r#"{"enabled":false,"role":"reader"}"#), "a copy of one's own");
     }
 }
 

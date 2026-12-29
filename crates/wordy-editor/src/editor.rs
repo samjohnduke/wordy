@@ -753,6 +753,11 @@ impl ProseEditor {
 
     pub fn set_read_only(&mut self, ro: bool) {
         self.read_only = ro;
+        if ro {
+            self.comment_edit = None;
+            self.link_picker = None;
+            self.spell_popup = None;
+        }
     }
 
     pub fn marked_range(&self) -> Option<Range<usize>> {
@@ -1461,6 +1466,9 @@ impl ProseEditor {
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         *self.undo_sel.lock().unwrap() = (self.sel.anchor, self.sel.head);
         *self.undo_restore.lock().unwrap() = None;
         match self.undo.undo() {
@@ -1473,6 +1481,9 @@ impl ProseEditor {
     }
 
     pub fn redo(&mut self, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         *self.undo_sel.lock().unwrap() = (self.sel.anchor, self.sel.head);
         *self.undo_restore.lock().unwrap() = None;
         match self.undo.redo() {
@@ -1655,6 +1666,9 @@ impl ProseEditor {
 
     /// Open the inline editor for a comment's text.
     pub fn begin_comment_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let Some(comments) = &self.comments else {
             return;
         };
@@ -1699,6 +1713,9 @@ impl ProseEditor {
     }
 
     pub fn set_comment_resolved(&mut self, id: &str, resolved: bool, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if let Some(c) = &self.comments {
             if let Err(e) = c.set_resolved(id, resolved) {
                 tracing::warn!("resolve comment: {e:#}");

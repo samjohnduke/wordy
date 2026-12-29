@@ -13,7 +13,7 @@ use gpui_kit::component::dock::Panel;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use wordy_doc::templates::{self, FieldSpec, Template};
@@ -171,6 +171,9 @@ impl EntitySheet {
     }
 
     fn set_field(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         if let Ok(node) = self.project.project.node(self.id) {
             if node.field(key) != value {
                 if let Err(e) = node.set_field(key, value) {
@@ -182,6 +185,9 @@ impl EntitySheet {
     }
 
     fn set_template(&mut self, template: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         if let Ok(node) = self.project.project.node(self.id) {
             if let Err(e) = node.set_template(template) {
                 tracing::error!("set template: {e:#}");
@@ -192,6 +198,9 @@ impl EntitySheet {
     }
 
     fn commit_aliases(&mut self, value: &str, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         let Ok(node) = self.project.project.node(self.id) else {
             return;
         };
@@ -223,6 +232,9 @@ impl EntitySheet {
     // ----- relations -------------------------------------------------------
 
     fn begin_relation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         let kind = cx.new(|cx| InputState::new(window, cx).placeholder("Relation (e.g. sister)"));
         let target = cx.new(|cx| InputState::new(window, cx).placeholder("Entity name"));
         let s1 = cx.subscribe_in(&kind, window, |this, _, ev: &InputEvent, _, cx| {
@@ -268,6 +280,9 @@ impl EntitySheet {
     }
 
     fn commit_relation(&mut self, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         let Some(form) = self.relation_form.as_ref() else {
             return;
         };
@@ -287,6 +302,9 @@ impl EntitySheet {
     }
 
     fn remove_relation(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         if let Ok(node) = self.project.project.node(self.id) {
             if let Err(e) = node.remove_relation(ix) {
                 tracing::error!("remove relation: {e:#}");
@@ -302,6 +320,9 @@ impl EntitySheet {
     }
 
     fn add_attachments(&mut self, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -314,6 +335,9 @@ impl EntitySheet {
                 _ => return,
             };
             this.update(cx, |sheet, cx| {
+                if sheet.project.read_only() {
+                    return;
+                }
                 for path in picked {
                     if let Err(e) = sheet.attach(&path) {
                         tracing::error!("attach {}: {e:#}", path.display());
@@ -364,6 +388,9 @@ impl EntitySheet {
     }
 
     fn remove_attachment(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
         if let Ok(node) = self.project.project.node(self.id) {
             if let Err(e) = node.remove_attachment(ix) {
                 tracing::error!("remove attachment: {e:#}");
@@ -390,6 +417,7 @@ impl EntitySheet {
             .ghost()
             .xsmall()
             .label(self.template().label)
+            .disabled(self.project.read_only())
             .dropdown_caret(true)
             .tooltip("Entity type")
             .dropdown_menu(move |mut menu, _, _| {
@@ -409,12 +437,13 @@ impl EntitySheet {
     }
 
     fn render_fields(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let read_only = self.project.read_only();
         self.fields
             .iter()
             .map(|f| {
                 let input: AnyElement = match &f.input {
-                    FieldInput::Single(s) => Input::new(s).small().into_any_element(),
-                    FieldInput::Multi(s) => Textarea::new(s).small().into_any_element(),
+                    FieldInput::Single(s) => Input::new(s).small().readonly(read_only).into_any_element(),
+                    FieldInput::Multi(s) => Textarea::new(s).small().readonly(read_only).into_any_element(),
                 };
                 v_flex()
                     .gap_0p5()
@@ -431,19 +460,22 @@ impl EntitySheet {
             return v_flex();
         };
         let relations = node.relations();
+        let read_only = self.project.read_only();
         let mut section = v_flex().gap_0p5().w_full().child(
             h_flex()
                 .justify_between()
                 .items_center()
                 .child(Self::label("Relations", cx))
-                .child(
-                    Button::new("rel-add")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Plus)
-                        .tooltip("Add relation")
-                        .on_click(cx.listener(|this, _, window, cx| this.begin_relation(window, cx))),
-                ),
+                .when(!read_only, |d| {
+                    d.child(
+                        Button::new("rel-add")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Plus)
+                            .tooltip("Add relation")
+                            .on_click(cx.listener(|this, _, window, cx| this.begin_relation(window, cx))),
+                    )
+                }),
         );
         for (ix, r) in relations.iter().enumerate() {
             let to = r.to;
@@ -474,16 +506,18 @@ impl EntitySheet {
                             })),
                     )
                     .child(div().flex_1())
-                    .child(
-                        Button::new(ElementId::Name(format!("rel-rm-{ix}").into()))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove_relation(ix, cx))),
-                    ),
+                    .when(!read_only, |d| {
+                        d.child(
+                            Button::new(ElementId::Name(format!("rel-rm-{ix}").into()))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .on_click(cx.listener(move |this, _, _, cx| this.remove_relation(ix, cx))),
+                        )
+                    }),
             );
         }
-        if let Some(form) = &self.relation_form {
+        if let Some(form) = self.relation_form.as_ref().filter(|_| !read_only) {
             section = section.child(
                 h_flex()
                     .gap_1()
@@ -517,19 +551,22 @@ impl EntitySheet {
             return v_flex();
         };
         let attachments = node.attachments();
+        let read_only = self.project.read_only();
         let mut section = v_flex().gap_0p5().w_full().child(
             h_flex()
                 .justify_between()
                 .items_center()
                 .child(Self::label("Attachments", cx))
-                .child(
-                    Button::new("att-add")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Plus)
-                        .tooltip("Add files…")
-                        .on_click(cx.listener(|this, _, _, cx| this.add_attachments(cx))),
-                ),
+                .when(!read_only, |d| {
+                    d.child(
+                        Button::new("att-add")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Plus)
+                            .tooltip("Add files…")
+                            .on_click(cx.listener(|this, _, _, cx| this.add_attachments(cx))),
+                    )
+                }),
         );
         for (ix, a) in attachments.iter().enumerate() {
             let rel = a.path.clone();
@@ -557,13 +594,15 @@ impl EntitySheet {
                             .text_color(cx.theme().muted_foreground)
                             .child(a.mime.clone()),
                     )
-                    .child(
-                        Button::new(ElementId::Name(format!("att-rm-{ix}").into()))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove_attachment(ix, cx))),
-                    ),
+                    .when(!read_only, |d| {
+                        d.child(
+                            Button::new(ElementId::Name(format!("att-rm-{ix}").into()))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .on_click(cx.listener(move |this, _, _, cx| this.remove_attachment(ix, cx))),
+                        )
+                    }),
             );
         }
         section
@@ -765,7 +804,7 @@ impl Render for EntitySheet {
                     v_flex()
                         .gap_0p5()
                         .child(Self::label("Aliases", cx))
-                        .child(Input::new(&self.aliases).small()),
+                        .child(Input::new(&self.aliases).small().readonly(self.project.read_only())),
                 )
                 .children(self.render_fields(cx))
                 .child(self.render_attachments(cx)),
@@ -822,6 +861,12 @@ impl SheetPanel {
             if *shown == id {
                 sheet.update(cx, |_, cx| cx.notify());
             }
+        }
+    }
+
+    pub fn redraw(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, sheet)) = &self.shown {
+            sheet.update(cx, |_, cx| cx.notify());
         }
     }
 
