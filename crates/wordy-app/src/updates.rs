@@ -190,6 +190,12 @@ pub fn register(cx: &mut Context<Workspace>) -> Subscription {
     cx.observe(&updater, |_, _, cx| cx.notify())
 }
 
+/// Every open window's workspace.
+pub fn workspaces(cx: &App) -> Vec<Entity<Workspace>> {
+    let workspaces = &updater(cx).read(cx).workspaces;
+    workspaces.iter().filter_map(|w| w.upgrade()).collect()
+}
+
 pub fn check_now(cx: &mut App) {
     updater(cx).update(cx, |this, cx| this.check(true, cx));
 }

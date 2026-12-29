@@ -12,6 +12,7 @@ use wordy_editor::LinkTarget;
 use wordy_index::{Backlink, Index, SearchHit};
 
 use crate::prefs::{Appearance, Prefs};
+use crate::updates;
 use crate::workspace::Workspace;
 
 gpui_kit::actions!(
@@ -203,8 +204,22 @@ impl ProjectHandle {
 
 pub type SharedProject = Rc<ProjectHandle>;
 
+/// Save every window, then quit. A window that cannot save asks first, and
+/// calls this again with the windows to `skip` if the user gives up on them.
+pub fn quit(skip: Vec<EntityId>, cx: &mut App) {
+    // The window that asked for this is still being updated.
+    cx.defer(move |cx| {
+        if updates::workspaces(cx)
+            .iter()
+            .all(|ws| Workspace::save_for_quit(ws, &skip, cx))
+        {
+            cx.quit();
+        }
+    });
+}
+
 pub fn init(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| quit(Vec::new(), cx));
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("ctrl-q", Quit, None),

@@ -22,9 +22,9 @@ use wordy_editor::SpellState;
 
 use crate::app::{
     self, CloseQuickOpen, CloseTab, Find, FindNext, FindPrev, FocusSidebar, NewItem, NewProject, NextDocument, NextTab,
-    OpenProjectFolder, PrevDocument, PrevTab, QuickOpen, QuickOpenDown, QuickOpenUp, Quit, Replace, Save,
-    SearchProject, SharedProject, ShowHome, ShowSettings, SpaceManuscript, SpaceNotes, SpaceWorld, ToggleFocusMode,
-    ToggleReference, ToggleSpellcheck, ToggleTheme, ToggleTypewriter, QUICK_OPEN_CONTEXT,
+    OpenProjectFolder, PrevDocument, PrevTab, QuickOpen, QuickOpenDown, QuickOpenUp, Replace, Save, SearchProject,
+    SharedProject, ShowHome, ShowSettings, SpaceManuscript, SpaceNotes, SpaceWorld, ToggleFocusMode, ToggleReference,
+    ToggleSpellcheck, ToggleTheme, ToggleTypewriter, QUICK_OPEN_CONTEXT,
 };
 use crate::layout::Layout;
 use crate::panels::editor::{EditorPanel, EditorPanelEvent};
@@ -40,6 +40,8 @@ use crate::sync::{SyncEvent, SyncManager};
 use crate::updates;
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(1500);
+/// Wait before trying again after a save that failed.
+const SAVE_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// Layout changes (tabs, docks, collapse state) are written after this pause.
 const LAYOUT_DELAY: Duration = Duration::from_millis(400);
 /// Gaps between edits longer than this do not count as writing time.
@@ -218,6 +220,59 @@ enum Fixed {
     Settings,
 }
 
+/// Why the last save failed, as far as the error says.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SaveProblem {
+    DiskFull,
+    NoPermission,
+    Unknown,
+}
+
+impl SaveProblem {
+    fn of(error: &anyhow::Error) -> Self {
+        use std::io::ErrorKind::*;
+        let kind = error
+            .chain()
+            .find_map(|c| c.downcast_ref::<std::io::Error>())
+            .map(|e| e.kind());
+        match kind {
+            Some(StorageFull | QuotaExceeded) => Self::DiskFull,
+            Some(PermissionDenied | ReadOnlyFilesystem) => Self::NoPermission,
+            _ => Self::Unknown,
+        }
+    }
+
+    fn reason(self) -> &'static str {
+        match self {
+            Self::DiskFull => "The disk is full.",
+            Self::NoPermission => "Wordy isn't allowed to write to the project folder.",
+            Self::Unknown => "Wordy will keep trying.",
+        }
+    }
+}
+
+/// Something that ends this window, and so waits for a save that works or
+/// for the user to give up the unsaved changes.
+enum Leave {
+    Close,
+    /// `skip` holds the windows whose unsaved changes were already given up.
+    Quit {
+        skip: Vec<EntityId>,
+    },
+    Switch(Box<dyn FnOnce() -> anyhow::Result<Project>>),
+}
+
+impl Leave {
+    /// How the dialog says it: the detail's verb, then the button.
+    fn wording(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Close => ("close this window", "Close anyway"),
+            Self::Quit { .. } => ("quit", "Quit anyway"),
+            Self::Switch(_) => ("switch project", "Switch anyway"),
+        }
+    }
+}
+
 pub struct Workspace {
     project: SharedProject,
     space: Space,
@@ -261,6 +316,10 @@ pub struct Workspace {
     /// startup"). Cleared by the next save, so it is seen once per launch.
     notice: Option<String>,
     save_task: Option<Task<()>>,
+    /// Set from a failed save until one works.
+    save_problem: Option<SaveProblem>,
+    /// The "can't save" dialog is up.
+    asking_to_leave: bool,
     layout_task: Option<Task<()>>,
     /// Set once `restore_layout` has run; layout writes before that are noise.
     restoring: bool,
@@ -314,12 +373,18 @@ impl Workspace {
         // bypass the `Quit` action, so flush here. The entity is gone by the
         // time `on_app_quit` runs after the last window closes.
         let weak = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
-            let _ = weak.update(cx, |this, cx| this.save_with(true, cx));
-            true
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |this, cx| {
+                let saved = this.save_with(true, cx);
+                if !saved {
+                    this.ask_to_leave(Leave::Close, window, cx);
+                }
+                saved
+            })
+            .unwrap_or(true)
         });
-        // Every other way out (Quit action, Cmd-Q, the macOS menu, an error
-        // path calling `cx.quit()`) lands here while the window still exists.
+        // The `Quit` action saves before it gets here (`app::quit`). Shutdown
+        // and the Dock's Quit only land here, too late to cancel.
         let quit_sub = cx.on_app_quit(|this, cx| {
             this.save_with(true, cx);
             async {}
@@ -411,6 +476,8 @@ impl Workspace {
             last_saved: None,
             notice: None,
             save_task: None,
+            save_problem: None,
+            asking_to_leave: false,
             layout_task: None,
             restoring: true,
             focus,
@@ -888,9 +955,12 @@ impl Workspace {
             cx.notify();
         });
         self.dock.update(cx, |_, cx| cx.notify());
-        self.dirty = false;
-        self.dirty_nodes.clear();
-        self.last_saved = Some(chrono_time());
+        // After a failed save, only a save that reports success may say so.
+        if self.save_problem.is_none() {
+            self.dirty = false;
+            self.dirty_nodes.clear();
+            self.last_saved = Some(chrono_time());
+        }
         self.refresh_fixed_tabs(cx);
         cx.notify();
     }
@@ -1640,11 +1710,15 @@ impl Workspace {
         }
         self.last_edit = Some(now);
         self.sync.update(cx, |m, _| m.note_edit());
+        self.save_after(AUTOSAVE_DELAY, cx);
+        cx.notify();
+    }
+
+    fn save_after(&mut self, delay: Duration, cx: &mut Context<Self>) {
         self.save_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(AUTOSAVE_DELAY).await;
+            cx.background_executor().timer(delay).await;
             this.update(cx, |ws, cx| ws.save_now(cx)).ok();
         }));
-        cx.notify();
     }
 
     /// Something worth telling the user once, shown in the status bar until
@@ -1667,6 +1741,71 @@ impl Workspace {
         saved
     }
 
+    /// Save this window's project before quitting. When that fails, ask, and
+    /// return `false`: the answer picks the quit up again.
+    pub fn save_for_quit(this: &Entity<Self>, skip: &[EntityId], cx: &mut App) -> bool {
+        if skip.contains(&this.entity_id()) || this.update(cx, |ws, cx| ws.save_with(true, cx)) {
+            return true;
+        }
+        let leave = Leave::Quit { skip: skip.to_vec() };
+        this.read(cx)
+            .window_handle
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                this.update(cx, |ws, cx| ws.ask_to_leave(leave, window, cx));
+            })
+            .is_err()
+    }
+
+    fn leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        if self.save_with(true, cx) {
+            self.finish_leaving(leave, window, cx);
+        } else {
+            self.ask_to_leave(leave, window, cx);
+        }
+    }
+
+    fn finish_leaving(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        match leave {
+            Leave::Close => window.remove_window(),
+            Leave::Quit { skip } => app::quit(skip, cx),
+            Leave::Switch(open) => self.open_project(open(), window, cx),
+        }
+    }
+
+    fn ask_to_leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.asking_to_leave, true) {
+            return;
+        }
+        let (verb, anyway) = leave.wording();
+        let reason = self.save_problem.unwrap_or(SaveProblem::Unknown).reason();
+        // macOS puts the space bar on the last button, so that one is harmless.
+        let rx = window.prompt(
+            PromptLevel::Warning,
+            "Wordy can't save your latest changes.",
+            Some(&format!("{reason} If you {verb} now, those changes are lost.")),
+            &["Try again", anyway, "Keep window open"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = rx.await;
+            this.update_in(cx, |ws, window, cx| {
+                ws.asking_to_leave = false;
+                match (answer, leave) {
+                    (Ok(0), leave) => ws.leave(leave, window, cx),
+                    (Ok(1), Leave::Quit { mut skip }) => {
+                        skip.push(cx.entity_id());
+                        ws.finish_leaving(Leave::Quit { skip }, window, cx);
+                    }
+                    (Ok(1), leave) => ws.finish_leaving(leave, window, cx),
+                    _ => {}
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn save_with(&mut self, mirror: bool, cx: &mut Context<Self>) -> bool {
         self.save_task = None;
         self.record_session();
@@ -1676,6 +1815,7 @@ impl Workspace {
         match result {
             Ok(()) => {
                 self.dirty = false;
+                self.save_problem = None;
                 self.notice = None;
                 self.last_saved = Some(chrono_time());
                 for id in std::mem::take(&mut self.dirty_nodes) {
@@ -1698,7 +1838,12 @@ impl Workspace {
                     self.backup_now();
                 }
             }
-            Err(e) => tracing::error!("save failed: {e:#}"),
+            Err(e) => {
+                tracing::error!("save failed: {e:#}");
+                self.dirty = true;
+                self.save_problem = Some(SaveProblem::of(&e));
+                self.save_after(SAVE_RETRY_DELAY, cx);
+            }
         }
         self.refresh_fixed_tabs(cx);
         self.save_layout(cx);
@@ -1767,10 +1912,10 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.open_project(Project::open(&dir), window, cx);
+        self.leave(Leave::Switch(Box::new(move || Project::open(&dir))), window, cx);
     }
 
-    /// Replace this window with one showing `project`, after saving.
+    /// Replace this window with one showing `project`. The caller has saved.
     fn open_project(&mut self, project: anyhow::Result<Project>, window: &mut Window, cx: &mut Context<Self>) {
         let project = match project {
             Ok(p) => p,
@@ -1782,7 +1927,6 @@ impl Workspace {
             }
         };
         self.new_project = None;
-        self.save_with(true, cx);
         let bounds = window.window_bounds();
         match app::open_project_window_at(project, None, Some(bounds), cx) {
             Ok(()) => window.remove_window(),
@@ -1818,7 +1962,9 @@ impl Workspace {
         if name.is_empty() {
             return;
         }
-        self.open_project(projects::create_project(name), window, cx);
+        let name = name.to_string();
+        let create = move || projects::create_project(&name);
+        self.leave(Leave::Switch(Box::new(create)), window, cx);
     }
 
     /// Pick a folder: an existing project opens, an empty folder becomes one.
@@ -1846,7 +1992,8 @@ impl Workspace {
             handle
                 .update(cx, |_, window, cx| {
                     this.update(cx, |t, cx| {
-                        t.open_project(projects::open_or_create_in(&dir), window, cx)
+                        let open = move || projects::open_or_create_in(&dir);
+                        t.leave(Leave::Switch(Box::new(open)), window, cx)
                     })
                     .ok();
                 })
@@ -1927,12 +2074,6 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.cancel_new_project(window, cx))),
                 ),
         )
-    }
-
-    fn quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
-        // The flush happens in the `on_app_quit` hook registered in `new`, which
-        // also covers the global `Quit` action and the macOS application menu.
-        cx.quit();
     }
 
     /// One rail entry: an icon button with an accent bar on its left edge
@@ -2109,7 +2250,6 @@ impl Render for Workspace {
             .size_full()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::save))
-            .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::new_item))
             .on_action(cx.listener(Self::toggle_reference))
             .on_action(cx.listener(Self::search_project))
@@ -2136,18 +2276,35 @@ impl Render for Workspace {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
-                TitleBar::new().child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .child(div().text_sm().child("Wordy"))
-                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child("—"))
-                        .child(self.render_project_menu(name, cx))
-                        .children(self.render_new_project(cx)),
-                ),
+                TitleBar::new()
+                    // Linux draws its own close button, which skips `on_window_should_close`.
+                    .on_close_window(cx.listener(|this, _, window, cx| this.leave(Leave::Close, window, cx)))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .child(div().text_sm().child("Wordy"))
+                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child("—"))
+                            .child(self.render_project_menu(name, cx))
+                            .children(self.render_new_project(cx)),
+                    ),
             )
+            .children(self.save_problem.map(|problem| {
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_1()
+                    .text_sm()
+                    .bg(cx.theme().danger)
+                    .text_color(cx.theme().danger_foreground)
+                    .child(format!(
+                        "Wordy can't save your latest changes. Keep this window open. {}",
+                        problem.reason()
+                    ))
+            }))
             .child(
                 h_flex()
                     .flex_1()
@@ -2215,5 +2372,28 @@ impl Render for Workspace {
                     ),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Context as _;
+    use std::io::{Error, ErrorKind};
+
+    use super::SaveProblem;
+
+    #[test]
+    fn a_failed_save_says_why_when_the_error_does() {
+        let problem = |kind| {
+            let e = Err::<(), _>(Error::from(kind))
+                .context("writing project.tmp")
+                .unwrap_err();
+            SaveProblem::of(&e.context("save"))
+        };
+        assert_eq!(problem(ErrorKind::StorageFull), SaveProblem::DiskFull);
+        assert_eq!(problem(ErrorKind::PermissionDenied), SaveProblem::NoPermission);
+        assert_eq!(problem(ErrorKind::ReadOnlyFilesystem), SaveProblem::NoPermission);
+        assert_eq!(problem(ErrorKind::NotFound), SaveProblem::Unknown);
+        assert_eq!(SaveProblem::of(&anyhow::anyhow!("export failed")), SaveProblem::Unknown);
     }
 }
