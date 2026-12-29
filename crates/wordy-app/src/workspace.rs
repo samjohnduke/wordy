@@ -26,6 +26,7 @@ use crate::app::{
     Save, SearchProject, SharedProject, ShowHome, ShowSettings, SpaceManuscript, SpaceNotes, SpaceWorld,
     ToggleFocusMode, ToggleReference, ToggleSpellcheck, ToggleTheme, ToggleTypewriter, QUICK_OPEN_CONTEXT,
 };
+use crate::describe;
 use crate::layout::{Layout, ScenePosition};
 use crate::panels::editor::{EditorPanel, EditorPanelEvent};
 use crate::panels::empty::{EmptyCenter, EmptyCenterEvent, WordyDockRenderer};
@@ -69,7 +70,8 @@ enum QuickOpenHit {
     Node {
         id: TreeID,
         title: String,
-        kind: &'static str,
+        /// The other name that matched, when the title did not match as well.
+        also_called: Option<String>,
         space: Space,
         has_body: bool,
     },
@@ -106,6 +108,29 @@ pub(crate) fn match_rank(title: &str, query: &str, terms: &[&str]) -> Option<u8>
         }
     }
     None
+}
+
+/// How well an item matches by its title or one of its other names, and which
+/// other name it was. The title wins a tie; other names never match fuzzily.
+fn best_name(
+    title: &str,
+    other_names: impl FnOnce() -> Vec<String>,
+    query: &str,
+    terms: &[&str],
+) -> Option<(u8, Option<String>)> {
+    let by_title = match_rank(title, query, terms);
+    if terms.is_empty() || by_title == Some(3) {
+        return by_title.map(|rank| (rank, None));
+    }
+    let mut best = by_title.map(|rank| (rank, None));
+    for name in other_names() {
+        if let Some(rank) = match_rank(&name, query, terms).filter(|r| *r > 1) {
+            if best.as_ref().is_none_or(|(b, _)| rank > *b) {
+                best = Some((rank, Some(name)));
+            }
+        }
+    }
+    best
 }
 
 /// Every command the palette offers. Editor commands only when a document is open.
@@ -1427,7 +1452,7 @@ impl Workspace {
             });
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Jump to a scene, entity, or note…"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Jump to a scene, character or note…"));
         input.update(cx, |s, cx| s.focus(window, cx));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
@@ -1504,17 +1529,24 @@ impl Workspace {
         for (order, id) in p.all_nodes().into_iter().enumerate() {
             let Ok(n) = p.node(id) else { continue };
             let title = n.title();
-            let Some(rank) = match_rank(&title, &query, &terms) else {
+            let kind = n.kind();
+            let other_names = || {
+                if kind == NodeKind::Entity {
+                    n.aliases()
+                } else {
+                    Vec::new()
+                }
+            };
+            let Some((rank, also_called)) = best_name(&title, other_names, &query, &terms) else {
                 continue;
             };
-            let kind = n.kind();
             ranked.push((
                 rank,
                 order,
                 QuickOpenHit::Node {
                     id,
                     title,
-                    kind: kind.as_str(),
+                    also_called,
                     space: n.space(),
                     has_body: kind.has_body(),
                 },
@@ -1601,8 +1633,15 @@ impl Workspace {
             .enumerate()
             .map(|(ix, hit)| {
                 let (title, detail) = match &hit {
-                    QuickOpenHit::Node { title, space, kind, .. } => {
-                        (title.clone(), format!("{} · {}", space.label(), kind))
+                    QuickOpenHit::Node {
+                        id, title, also_called, ..
+                    } => {
+                        let what = describe::place_and_type(&self.project.project, *id);
+                        let detail = match also_called {
+                            Some(name) => format!("also called {name} · {what}"),
+                            None => what,
+                        };
+                        (title.clone(), detail)
                     }
                     QuickOpenHit::Action { group, label, action } => {
                         let keys = window
@@ -1641,7 +1680,15 @@ impl Workspace {
                             .whitespace_nowrap()
                             .child(title),
                     )
-                    .child(div().text_xs().text_color(muted).flex_shrink_0().child(detail))
+                    .child(
+                        div()
+                            .max_w(relative(0.5))
+                            .truncate()
+                            .text_xs()
+                            .text_color(muted)
+                            .flex_shrink_0()
+                            .child(detail),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(q) = &mut this.quick_open {
                             q.selected = ix;
@@ -2410,7 +2457,7 @@ mod tests {
     use anyhow::Context as _;
     use std::io::{Error, ErrorKind};
 
-    use super::SaveProblem;
+    use super::{best_name, SaveProblem};
 
     #[test]
     fn a_failed_save_says_why_when_the_error_does() {
@@ -2425,5 +2472,21 @@ mod tests {
         assert_eq!(problem(ErrorKind::ReadOnlyFilesystem), SaveProblem::NoPermission);
         assert_eq!(problem(ErrorKind::NotFound), SaveProblem::Unknown);
         assert_eq!(SaveProblem::of(&anyhow::anyhow!("export failed")), SaveProblem::Unknown);
+    }
+
+    #[test]
+    fn quick_open_matches_other_names_and_says_which() {
+        let find = |query: &str| {
+            let terms: Vec<&str> = query.split_whitespace().collect();
+            let names = || vec!["Tom".to_string(), "The Ferryman".to_string()];
+            best_name("Thomas Reed", names, query, &terms)
+        };
+        assert_eq!(find("tho"), Some((3, None)));
+        assert_eq!(find("tom"), Some((3, Some("Tom".into()))));
+        assert_eq!(find("ferry"), Some((2, Some("The Ferryman".into()))));
+        assert_eq!(find("reed"), Some((2, None)));
+        assert_eq!(find("thrd"), Some((1, None)), "the title still matches fuzzily");
+        assert_eq!(find("frym"), None, "other names do not");
+        assert_eq!(find(""), Some((1, None)));
     }
 }

@@ -2,8 +2,42 @@
 
 use std::collections::HashMap;
 
-use wordy_doc::{NodeKind, Project, Space, TreeID};
+use wordy_doc::{templates, Node, NodeKind, Project, Space, TreeID};
 use wordy_index::Backlink;
+
+/// "Scene", "Character", "Place"…
+pub fn type_label(node: &Node) -> &'static str {
+    match node.kind() {
+        NodeKind::Act => "Act",
+        NodeKind::Chapter => "Chapter",
+        NodeKind::Scene => "Scene",
+        NodeKind::Folder => "Folder",
+        NodeKind::Note => "Note",
+        NodeKind::Entity => {
+            node.template()
+                .map_or(templates::DEFAULT, |t| templates::by_id(&t))
+                .label
+        }
+        NodeKind::Root | NodeKind::Trash => node.space().label(),
+    }
+}
+
+/// "Chapter 3 · Scene", "Character": what a search result is and where to find it.
+pub fn place_and_type(project: &Project, id: TreeID) -> String {
+    let Ok(node) = project.node(id) else {
+        return String::new();
+    };
+    let kind = type_label(&node);
+    let place = match node.space() {
+        Space::Manuscript => chapter(project, id),
+        space if node.kind() == NodeKind::Folder => Some(space.label().to_string()),
+        _ => None,
+    };
+    match place {
+        Some(place) => format!("{place} · {kind}"),
+        None => kind.to_string(),
+    }
+}
 
 /// The title of the chapter a manuscript item sits in. Without a chapter, the
 /// act or folder directly around it.
@@ -93,5 +127,25 @@ mod tests {
         );
         assert_eq!(appearance(&p, &backlink(&p, ferry, 2)), "Chapter 3, The Ferry, twice");
         assert_eq!(appearance(&p, &backlink(&p, ferry, 3)), "Chapter 3, The Ferry, 3 times");
+    }
+
+    #[test]
+    fn results_say_what_they_are_and_where() {
+        let p = Project::new_in_memory("t").unwrap();
+        let chapter = p
+            .create_node(p.root(Space::Manuscript), NodeKind::Chapter, "Chapter 3")
+            .unwrap();
+        let ferry = p.create_node(chapter, NodeKind::Scene, "The Ferry").unwrap();
+        let world = p.root(Space::World);
+        let folder = p.create_node(world, NodeKind::Folder, "Family").unwrap();
+        let anna = p.create_node(folder, NodeKind::Entity, "Anna").unwrap();
+        let mill = p.create_node(world, NodeKind::Entity, "The Mill").unwrap();
+        p.node(mill).unwrap().set_template("location").unwrap();
+
+        assert_eq!(place_and_type(&p, ferry), "Chapter 3 · Scene");
+        assert_eq!(place_and_type(&p, chapter), "Chapter");
+        assert_eq!(place_and_type(&p, folder), "World · Folder");
+        assert_eq!(place_and_type(&p, anna), "Character");
+        assert_eq!(place_and_type(&p, mill), "Place");
     }
 }
