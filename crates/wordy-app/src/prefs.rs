@@ -1,5 +1,5 @@
 //! Per-user preferences that are not about any one project: theme,
-//! appearance, scrollbars and the editor's type. Stored beside the sync
+//! appearance and the editor's type. Stored beside the sync
 //! settings as `prefs.json` in `wordy_sync::config::config_dir()`, next to
 //! the `fonts/` and `themes/` folders a user can drop files into.
 
@@ -193,7 +193,7 @@ impl UserThemeSet {
 
 /// Every theme file in the user's themes folder, parsed, plus the files
 /// that would not parse and why. Rebuilt by [`load_user_themes`]: at launch,
-/// on Reload, and whenever the folder changes while the app runs.
+/// after saving a copy, and whenever the folder changes while the app runs.
 #[derive(Clone, Debug, Default)]
 pub struct UserThemes {
     pub sets: Vec<UserThemeSet>,
@@ -444,38 +444,6 @@ fn strip_nulls(v: &mut serde_json::Value) {
     }
 }
 
-/// When scrollbars are drawn.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Scrollbars {
-    /// While scrolling, then fade out.
-    #[default]
-    Scrolling,
-    /// While the pointer is over the pane.
-    Hover,
-    Always,
-}
-
-impl Scrollbars {
-    pub const ALL: [Scrollbars; 3] = [Scrollbars::Scrolling, Scrollbars::Hover, Scrollbars::Always];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Scrollbars::Scrolling => "While scrolling",
-            Scrollbars::Hover => "On hover",
-            Scrollbars::Always => "Always",
-        }
-    }
-
-    fn mode(self) -> ScrollbarMode {
-        match self {
-            Scrollbars::Scrolling => ScrollbarMode::Scrolling,
-            Scrollbars::Hover => ScrollbarMode::Hover,
-            Scrollbars::Always => ScrollbarMode::Always,
-        }
-    }
-}
-
 /// Body paragraphs: a first-line indent, or a blank half line between them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -606,7 +574,6 @@ pub fn load_user_fonts(cx: &App) -> usize {
 pub struct Prefs {
     pub theme: ThemeFamily,
     pub appearance: Appearance,
-    pub scrollbars: Scrollbars,
     pub text: TextPrefs,
     /// Project folders opened on this machine, most recent first. The first
     /// one is what the app opens at launch.
@@ -661,7 +628,7 @@ impl Prefs {
         }
     }
 
-    /// Push the preferences onto the theme (family, mode, scrollbars) and
+    /// Push the preferences onto the theme (family and mode) and
     /// onto the editors (the global [`EditorStyle`]).
     pub fn apply(window: Option<&Window>, cx: &mut App) {
         let prefs = Prefs::global(cx).clone();
@@ -681,7 +648,7 @@ impl Prefs {
             theme.shadow = fresh.shadow;
         }
         Theme::change(mode, None, cx);
-        Theme::set_scrollbar_mode(prefs.scrollbars.mode(), cx);
+        Theme::set_scrollbar_mode(ScrollbarMode::Scrolling, cx);
     }
 
     /// Change one or more preferences, save them and apply them.
@@ -748,13 +715,19 @@ mod tests {
     use gpui_kit::component::{try_parse_color, ThemeColor, ThemeConfig};
     use gpui_kit::SharedString;
 
-    use super::{contrast, readable_stock_light};
+    use super::{contrast, readable_stock_light, Appearance, Prefs};
+
+    #[test]
+    fn a_file_with_the_old_scrollbar_setting_still_loads() {
+        let prefs: Prefs = serde_json::from_str(r#"{"appearance":"dark","scrollbars":"always"}"#).unwrap();
+        assert_eq!(prefs.appearance, Appearance::Dark);
+    }
 
     #[test]
     fn small_text_is_readable_in_the_stock_theme() {
         let config = readable_stock_light(&ThemeConfig::default());
         let color = |hex: &Option<SharedString>| try_parse_color(hex.as_ref().unwrap()).unwrap();
-        let mut light = ThemeColor::light().as_ref().clone();
+        let mut light = *ThemeColor::light();
         light.muted_foreground = color(&config.colors.muted_foreground);
         light.danger = color(&config.colors.danger);
         contrast::assert_small_text_is_readable("Default Light", &light);

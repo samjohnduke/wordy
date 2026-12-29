@@ -253,7 +253,7 @@ impl Project {
 
     /// Startup housekeeping: if the op log reaches back more than
     /// [`PRUNE_AFTER_DAYS`], back the full file up and compact the history,
-    /// so a years-old project never needs the user to find the Compact button.
+    /// so a years-old project does not keep growing.
     /// Returns what happened, or `None` if nothing needed doing.
     pub fn prune_if_old(&self) -> Result<Option<PruneReport>> {
         let Some(age_days) = self.history_age_days() else {

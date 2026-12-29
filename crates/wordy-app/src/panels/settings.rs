@@ -19,7 +19,7 @@ use wordy_export::{CompileOptions, Format};
 
 use super::{human_size, section, setting_bool, setting_str};
 use crate::app::{CloseTab, SharedProject};
-use crate::prefs::{self, Appearance, ParagraphStyle, Prefs, Scrollbars, TextPrefs, ThemeFamily, UserThemes};
+use crate::prefs::{self, Appearance, ParagraphStyle, Prefs, TextPrefs, ThemeFamily, UserThemes};
 use crate::projects;
 use crate::sync::{CloudStatus, CloudSyncStatus, SyncManager};
 use crate::updates::{self, Status};
@@ -78,10 +78,11 @@ pub enum Section {
     Project,
     Shortcuts,
     Updates,
+    Advanced,
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 8] = [
         Section::Account,
         Section::Export,
         Section::Appearance,
@@ -89,6 +90,7 @@ impl Section {
         Section::Project,
         Section::Shortcuts,
         Section::Updates,
+        Section::Advanced,
     ];
 
     pub fn label(self) -> &'static str {
@@ -100,6 +102,7 @@ impl Section {
             Section::Project => "Project",
             Section::Shortcuts => "Shortcuts",
             Section::Updates => "Updates",
+            Section::Advanced => "Advanced",
         }
     }
 
@@ -119,6 +122,7 @@ impl Section {
             Section::Project => "settings-project",
             Section::Shortcuts => "settings-shortcuts",
             Section::Updates => "settings-updates",
+            Section::Advanced => "settings-advanced",
         }
     }
 
@@ -129,9 +133,10 @@ impl Section {
             Section::Export => "Compile the manuscript to a file, or zip the whole project.",
             Section::Appearance => "How the app looks on this machine.",
             Section::Text => "The type on the page you write on. Per machine, like Appearance.",
-            Section::Project => "This project's name and file, and the other projects on this machine.",
+            Section::Project => "This project's name, and the other projects on this machine.",
             Section::Shortcuts => "Every keyboard shortcut.",
             Section::Updates => "New versions of Wordy.",
+            Section::Advanced => "Your own themes and fonts, and the server Wordy syncs with.",
         }
     }
 }
@@ -154,8 +159,6 @@ pub struct SettingsPanel {
     project: SharedProject,
     sync: Entity<SyncManager>,
     section: Section,
-    /// Result line under the "Compact history" button.
-    compact_status: Option<String>,
     /// The project's name, edited in place.
     name: Entity<InputState>,
     /// Projects on this machine, read when the Project page is shown.
@@ -288,8 +291,7 @@ impl SettingsPanel {
         Self {
             project,
             sync,
-            section: Section::Account,
-            compact_status: None,
+            section: Section::Text,
             name,
             projects: Vec::new(),
             export_title,
@@ -314,6 +316,9 @@ impl SettingsPanel {
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if section == Section::Project {
             self.projects = projects::known_projects(cx);
+        }
+        if section == Section::Account {
+            self.sync.update(cx, |m, cx| m.refresh_cloud(true, cx));
         }
         if self.section != section {
             self.section = section;
@@ -628,17 +633,6 @@ impl SettingsPanel {
                                 .child(Input::new(&self.sync_name).small().disabled(busy)),
                         ),
                 );
-                card = card.child(
-                    h_flex()
-                        .items_center()
-                        .gap_3()
-                        .child(div().w(px(90.)).text_xs().text_color(muted).child("Server"))
-                        .child(
-                            div()
-                                .w(px(360.))
-                                .child(Input::new(&self.sync_server).small().disabled(busy)),
-                        ),
-                );
                 match &status {
                     CloudStatus::Waiting { user_code, .. } => {
                         card = card.child(
@@ -750,35 +744,24 @@ impl SettingsPanel {
                 }
                 let unlink_message = format!("Unlink “{}” from {}?", acct.device_name, acct.email);
                 card = card.child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("cloud-refresh")
-                                .small()
-                                .label("Refresh")
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.sync.update(cx, |m, cx| m.refresh_cloud(false, cx));
-                                })),
-                        )
-                        .child(
-                            Button::new("cloud-unlink")
-                                .small()
-                                .label("Unlink this machine…")
-                                .disabled(busy)
-                                .on_click(cx.listener(move |_, _, window, cx| {
-                                    super::confirm(
-                                        &unlink_message,
-                                        "This machine stops syncing until you link it again. Your projects stay on it.",
-                                        "Unlink",
-                                        window,
-                                        cx,
-                                        |this, cx| {
-                                            this.sync.update(cx, |m, cx| m.unlink_cloud(cx));
-                                        },
-                                    );
-                                })),
-                        ),
+                    h_flex().gap_2().child(
+                        Button::new("cloud-unlink")
+                            .small()
+                            .label("Unlink this machine…")
+                            .disabled(busy)
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                super::confirm(
+                                    &unlink_message,
+                                    "This machine stops syncing until you link it again. Your projects stay on it.",
+                                    "Unlink",
+                                    window,
+                                    cx,
+                                    |this, cx| {
+                                        this.sync.update(cx, |m, cx| m.unlink_cloud(cx));
+                                    },
+                                );
+                            })),
+                    ),
                 );
                 if !remote.is_empty() {
                     card = card.child(div().mt_2().text_sm().font_semibold().child("On the server"));
@@ -879,11 +862,9 @@ impl SettingsPanel {
         card
     }
 
-    /// Theme family, light or dark, and scrollbars, kept per user in
-    /// `prefs.json`.
+    /// Theme family and light or dark, kept per user in `prefs.json`.
     fn render_appearance(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let danger = cx.theme().danger;
         let prefs = Prefs::global(cx).clone();
         let user_themes = UserThemes::global(cx).clone();
         let family_box = section("Theme", cx)
@@ -921,76 +902,6 @@ impl SettingsPanel {
                     })),
             )
             .child(div().text_xs().text_color(muted).child(prefs.theme.blurb(cx)));
-        let dir = prefs::themes_dir();
-        let dir2 = dir.clone();
-        let copy_of = prefs.theme.clone();
-        let own_box = section("Your themes", cx)
-            .child(div().text_xs().text_color(muted).child(
-                "Drop a theme file in this folder and it joins the list above; edit it with Wordy open and the \
-                 change shows as you save. Save a copy of the current theme to start from, and point your editor \
-                 at theme.schema.json in the folder for the keys.",
-            ))
-            .child(
-                div()
-                    .text_sm()
-                    .font_family("monospace")
-                    .child(dir.display().to_string()),
-            )
-            .child(div().text_xs().text_color(muted).child(match user_themes.sets.len() {
-                0 => "No theme files there yet.".to_string(),
-                1 => "1 theme file.".to_string(),
-                n => format!("{n} theme files."),
-            }))
-            .children(
-                user_themes
-                    .errors
-                    .iter()
-                    .map(|(file, err)| div().text_xs().text_color(danger).child(format!("{file}: {err}"))),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        Button::new("themes-open")
-                            .outline()
-                            .small()
-                            .label("Open folder")
-                            .on_click(move |_, _, cx| {
-                                if let Err(e) = std::fs::create_dir_all(&dir) {
-                                    tracing::error!("{}: {e}", dir.display());
-                                }
-                                cx.open_with_system(&dir);
-                            }),
-                    )
-                    .child(
-                        Button::new("themes-reload")
-                            .outline()
-                            .small()
-                            .label("Reload")
-                            .on_click(|_, _, cx| prefs::load_user_themes(cx)),
-                    )
-                    .child(
-                        Button::new("themes-copy")
-                            .outline()
-                            .small()
-                            .label(format!("Save a copy of {}", prefs.theme.label()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.theme_status = Some(match prefs::save_theme_copy(&copy_of, cx) {
-                                    Ok(path) => {
-                                        let name = path.strip_prefix(&dir2).unwrap_or(&path).display().to_string();
-                                        prefs::load_user_themes(cx);
-                                        format!("Saved {name}. Edit it there; it is in the list above.")
-                                    }
-                                    Err(e) => format!("Could not save a copy: {e:#}"),
-                                });
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .when_some(self.theme_status.clone(), |this, status| {
-                this.child(div().text_xs().text_color(muted).child(status))
-            });
         let theme_box = section("Light or dark", cx)
             .child(div().text_xs().text_color(muted).child(
                 "Follow the system's light or dark setting, or pin one. The sun / moon button on the rail and Ctrl-Shift-T flip between light and dark, and pin the result here.",
@@ -1005,35 +916,11 @@ impl SettingsPanel {
                     Prefs::update(Some(window), cx, |p| p.appearance = a)
                 })
             })));
-        let scroll_box = section("Scrollbars", cx)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child("When a pane's scrollbar is drawn."),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .children(Scrollbars::ALL.into_iter().map(|s| {
-                        let id: &'static str = match s {
-                            Scrollbars::Scrolling => "scroll-scrolling",
-                            Scrollbars::Hover => "scroll-hover",
-                            Scrollbars::Always => "scroll-always",
-                        };
-                        choice(id, s.label(), prefs.scrollbars == s, move |window, cx| {
-                            Prefs::update(Some(window), cx, |p| p.scrollbars = s)
-                        })
-                    })),
-            );
         v_flex()
             .gap_3()
             .w_full()
             .child(family_box)
             .child(theme_box)
-            .child(scroll_box)
-            .child(own_box)
             .into_any_element()
     }
 
@@ -1127,54 +1014,6 @@ impl SettingsPanel {
             .child(div().text_xs().text_color(muted).child(
                 "Column width is the widest the text gets; it narrows with the window. Headings scale with the size.",
             ));
-        let dir = prefs::fonts_dir();
-        let files = prefs::user_font_files().len();
-        let select = self.font_select.clone();
-        let own_box = section("Your fonts", cx)
-            .child(div().text_xs().text_color(muted).child(
-                "Drop .ttf, .otf or .ttc files in this folder and Wordy loads them at launch, no install needed. \
-                 Reload after adding some.",
-            ))
-            .child(
-                div()
-                    .text_sm()
-                    .font_family("monospace")
-                    .child(dir.display().to_string()),
-            )
-            .child(div().text_xs().text_color(muted).child(match files {
-                0 => "No font files there yet.".to_string(),
-                1 => "1 font file.".to_string(),
-                n => format!("{n} font files."),
-            }))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("fonts-open")
-                            .outline()
-                            .small()
-                            .label("Open folder")
-                            .on_click(move |_, _, cx| {
-                                if let Err(e) = std::fs::create_dir_all(&dir) {
-                                    tracing::error!("{}: {e}", dir.display());
-                                }
-                                cx.open_with_system(&dir);
-                            }),
-                    )
-                    .child(Button::new("fonts-reload").outline().small().label("Reload").on_click(
-                        move |_, window, cx| {
-                            prefs::load_user_fonts(cx);
-                            let current: SharedString = Prefs::global(cx).text.font.clone().into();
-                            let names = font_names(cx);
-                            select.update(cx, |s, cx| {
-                                s.set_items(names, window, cx);
-                                s.set_selected_value(&current, window, cx);
-                            });
-                            // The editors re-resolve the family on their next layout.
-                            Prefs::apply(Some(window), cx);
-                        },
-                    )),
-            );
         let para_box = section("Paragraphs", cx)
             .child(
                 div()
@@ -1209,54 +1048,14 @@ impl SettingsPanel {
             .w_full()
             .child(font_box)
             .child(type_box)
-            .child(own_box)
             .child(para_box)
             .child(reset)
             .into_any_element()
     }
 
-    /// The project file on disk: size, history, backups, compaction.
+    /// The project's name and the other projects on this machine.
     fn render_project(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = &self.project.project;
         let muted = cx.theme().muted_foreground;
-        let stats = p.history_stats();
-        let backups = self.project.dir().map(|d| storage::backups(d).len()).unwrap_or(0);
-        let mut summary = format!(
-            "{} on disk · {} changes · {} operations · {} backup{} in snapshots/",
-            human_size(stats.file_bytes as usize),
-            stats.changes,
-            stats.ops,
-            backups,
-            if backups == 1 { "" } else { "s" }
-        );
-        if stats.shallow {
-            summary.push_str(" · history compacted");
-        }
-        let file_box = section("Project file", cx)
-            .child(div().text_sm().child(summary))
-            .child(div().text_xs().text_color(muted).child(
-                "Every keystroke is kept as history so the two machines can merge. Compacting drops the history \
-                 before now and keeps only the current text. Do it right after a sync: the other machine must sync \
-                 again before it edits, or copy this folder across instead.",
-            ))
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(
-                        Button::new("compact-history")
-                            .outline()
-                            .small()
-                            .label("Compact history")
-                            .on_click(cx.listener(|this, _, _, cx| this.compact_history(cx))),
-                    )
-                    .children(
-                        self.compact_status
-                            .clone()
-                            .map(|t| div().text_xs().text_color(muted).child(t)),
-                    ),
-            );
-
         let current = self.project.dir().cloned();
         let name_box = section("Name", cx)
             .child(div().w(px(320.)).child(Input::new(&self.name).small()))
@@ -1337,21 +1136,148 @@ impl SettingsPanel {
             .gap_3()
             .w_full()
             .child(name_box)
-            .child(file_box)
             .child(projects_box)
             .into_any_element()
     }
 
-    fn compact_history(&mut self, cx: &mut Context<Self>) {
-        self.compact_status = Some(match self.project.project.compact_history() {
-            Ok(s) => format!(
-                "Compacted: {} on disk, {} operations.",
-                human_size(s.file_bytes as usize),
-                s.ops
-            ),
-            Err(e) => format!("Compaction failed: {e:#}"),
-        });
-        cx.notify();
+    /// The folders for the user's own themes and fonts, and the sync server.
+    fn render_advanced(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
+        let prefs = Prefs::global(cx).clone();
+        let user_themes = UserThemes::global(cx).clone();
+        let sync = self.sync.read(cx);
+        let linked = sync.config.cloud.is_some();
+        let locked = linked || sync.cloud_busy();
+        let dir = prefs::themes_dir();
+        let dir2 = dir.clone();
+        let copy_of = prefs.theme.clone();
+        let themes_box = section("Your themes", cx)
+            .child(div().text_xs().text_color(muted).child(
+                "Drop a theme file in this folder and it joins the themes under Appearance; edit it with Wordy \
+                 open and the change shows as you save. Save a copy of the current theme to start from, and point your editor \
+                 at theme.schema.json in the folder for the keys.",
+            ))
+            .child(
+                div()
+                    .text_sm()
+                    .font_family("monospace")
+                    .child(dir.display().to_string()),
+            )
+            .child(div().text_xs().text_color(muted).child(match user_themes.sets.len() {
+                0 => "No theme files there yet.".to_string(),
+                1 => "1 theme file.".to_string(),
+                n => format!("{n} theme files."),
+            }))
+            .children(
+                user_themes
+                    .errors
+                    .iter()
+                    .map(|(file, err)| div().text_xs().text_color(danger).child(format!("{file}: {err}"))),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        Button::new("themes-open")
+                            .outline()
+                            .small()
+                            .label("Open folder")
+                            .on_click(move |_, _, cx| {
+                                if let Err(e) = std::fs::create_dir_all(&dir) {
+                                    tracing::error!("{}: {e}", dir.display());
+                                }
+                                cx.open_with_system(&dir);
+                            }),
+                    )
+                    .child(
+                        Button::new("themes-copy")
+                            .outline()
+                            .small()
+                            .label(format!("Save a copy of {}", prefs.theme.label()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.theme_status = Some(match prefs::save_theme_copy(&copy_of, cx) {
+                                    Ok(path) => {
+                                        let name = path.strip_prefix(&dir2).unwrap_or(&path).display().to_string();
+                                        prefs::load_user_themes(cx);
+                                        format!("Saved {name}. Edit it there; it is under Appearance now.")
+                                    }
+                                    Err(e) => format!("Could not save a copy: {e:#}"),
+                                });
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when_some(self.theme_status.clone(), |this, status| {
+                this.child(div().text_xs().text_color(muted).child(status))
+            });
+        let dir = prefs::fonts_dir();
+        let files = prefs::user_font_files().len();
+        let select = self.font_select.clone();
+        let fonts_box = section("Your fonts", cx)
+            .child(div().text_xs().text_color(muted).child(
+                "Drop .ttf, .otf or .ttc files in this folder and Wordy loads them at launch, no install needed. \
+                 Reload after adding some.",
+            ))
+            .child(
+                div()
+                    .text_sm()
+                    .font_family("monospace")
+                    .child(dir.display().to_string()),
+            )
+            .child(div().text_xs().text_color(muted).child(match files {
+                0 => "No font files there yet.".to_string(),
+                1 => "1 font file.".to_string(),
+                n => format!("{n} font files."),
+            }))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("fonts-open")
+                            .outline()
+                            .small()
+                            .label("Open folder")
+                            .on_click(move |_, _, cx| {
+                                if let Err(e) = std::fs::create_dir_all(&dir) {
+                                    tracing::error!("{}: {e}", dir.display());
+                                }
+                                cx.open_with_system(&dir);
+                            }),
+                    )
+                    .child(Button::new("fonts-reload").outline().small().label("Reload").on_click(
+                        move |_, window, cx| {
+                            prefs::load_user_fonts(cx);
+                            let current: SharedString = Prefs::global(cx).text.font.clone().into();
+                            let names = font_names(cx);
+                            select.update(cx, |s, cx| {
+                                s.set_items(names, window, cx);
+                                s.set_selected_value(&current, window, cx);
+                            });
+                            // The editors re-resolve the family on their next layout.
+                            Prefs::apply(Some(window), cx);
+                        },
+                    )),
+            );
+        let server_box = section("Server", cx)
+            .child(div().text_xs().text_color(muted).child(if linked {
+                "The server your account is on. To change it, unlink this machine under Account first."
+            } else {
+                "Leave this as it is unless you run your own Wordy server."
+            }))
+            .child(
+                div()
+                    .w(px(360.))
+                    .child(Input::new(&self.sync_server).small().disabled(locked)),
+            );
+        v_flex()
+            .gap_3()
+            .w_full()
+            .child(themes_box)
+            .child(fonts_box)
+            .child(server_box)
+            .into_any_element()
     }
 
     fn render_updates(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1581,6 +1507,7 @@ impl Render for SettingsPanel {
             Section::Project => self.render_project(cx),
             Section::Shortcuts => self.render_shortcuts(cx),
             Section::Updates => self.render_updates(cx),
+            Section::Advanced => self.render_advanced(cx),
         };
         let page = v_flex()
             .gap_1()
