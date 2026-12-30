@@ -1,5 +1,4 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { thisDevice } from "../app/session";
 import { prefs } from "../app/prefs";
 import type { Section, Workspace } from "../app/workspace";
 import { isPage } from "../app/workspace";
@@ -21,6 +20,15 @@ export function Shell({ workspace }: { workspace: Workspace }) {
     const keys = (event: KeyboardEvent) => shortcut(workspace, event);
     window.addEventListener("keydown", keys);
     return () => window.removeEventListener("keydown", keys);
+  }, [workspace]);
+  useEffect(() => {
+    const leaving = () => workspace.rememberPlace();
+    window.addEventListener("pagehide", leaving);
+    document.addEventListener("visibilitychange", leaving);
+    return () => {
+      window.removeEventListener("pagehide", leaving);
+      document.removeEventListener("visibilitychange", leaving);
+    };
   }, [workspace]);
   const { store } = workspace;
   const { ready, name, room } = useSyncExternalStore(store.subscribe, () => store.snapshot);
@@ -184,12 +192,7 @@ const SYNC: Record<RoomState["status"], string> = {
 function StatusBar() {
   const workspace = useWorkspace();
   const { view, focus } = useWorkspaceState((state) => state);
-  const { status, role, unsent, unsaved, presence } = useSnapshot((snapshot) => snapshot.room);
-  const others = new Map(
-    presence
-      .filter(({ device }) => device !== thisDevice)
-      .map(({ device, name }) => [device, name || device]),
-  );
+  const { status, role, unsent, unsaved } = useSnapshot((snapshot) => snapshot.room);
   const words = useSnapshot((snapshot) => snapshot.words.get(view as NodeId));
   const total = useSnapshot((snapshot) => snapshot.manuscriptWords);
   const daily = useSnapshot((snapshot) => snapshot.goals.daily);
@@ -204,16 +207,20 @@ function StatusBar() {
     <footer className="status">
       {words !== undefined && <span>{plural(words, "word")}</span>}
       <SelectionWords />
-      {!!daily && total !== undefined && view !== "home" && (
+      {total !== undefined && view !== "home" && role !== "reader" && (
         <span className="today">
-          <Ring value={today} goal={daily} />
-          {number.format(today)} of {number.format(daily)} today
+          {daily ? (
+            <>
+              <Ring value={today} goal={daily} />
+              {number.format(today)} of {number.format(daily)} today
+            </>
+          ) : (
+            `${plural(today, "word")} today`
+          )}
         </span>
       )}
-      {!focus && total !== undefined && <span>{plural(total, "word")} in the manuscript</span>}
       <span className="gap" />
       {role === "reader" && <span>View only</span>}
-      {others.size > 0 && <span>Also here: {[...others.values()].join(", ")}</span>}
       <span data-sync={status}>{sync}</span>
       {focus && (
         <button type="button" onClick={() => workspace.set({ focus: false })}>

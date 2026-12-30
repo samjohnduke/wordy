@@ -1,5 +1,5 @@
 import type { Command } from "prosemirror-state";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   BLOCKS,
   type Block,
@@ -44,6 +44,7 @@ import {
   useWorkspace,
   useWorkspaceState,
 } from "./hooks";
+import { GoalInput } from "./goal-input";
 import { Icon, IconButton, Menu, number, plural, Ring, SavedInput } from "./kit";
 import { createItem, totalWords } from "./sidebar";
 
@@ -89,7 +90,7 @@ export function NodePane({ id }: { id: NodeId }) {
 function Heading({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
   const workspace = useWorkspace();
   const store = useProjectStore();
-  const words = useSnapshot((snapshot) => snapshot.words.get(node.id) ?? 0);
+  const words = useSnapshot((snapshot) => totalWords(snapshot.outline, snapshot.words, node.id));
   const parent = useSnapshot((snapshot) => snapshot.outline.nodes.get(node.parent!));
   const { project } = store;
   const goal = node.goal ?? 0;
@@ -142,7 +143,7 @@ function Heading({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
             {STATUS_LABELS[node.status]}
           </Menu>
         )}
-        {node.kind === "scene" && (
+        {(node.kind === "scene" || node.kind === "chapter") && (canWrite || goal > 0) && (
           <label className="goal">
             {goal > 0 && (
               <>
@@ -150,19 +151,14 @@ function Heading({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
                 {number.format(words)} of
               </>
             )}
-            <SavedInput
-              value={goal ? String(goal) : ""}
-              inputMode="numeric"
+            <GoalInput
+              key={node.id}
+              goal={node.goal}
               placeholder="Set a word goal"
               data-set={goal > 0 || undefined}
               aria-label="Word goal"
               readOnly={!canWrite}
-              onSave={(text) => {
-                const next = Number.parseInt(text.replace(/\D/g, ""), 10);
-                project.edit(node.id, (one) =>
-                  next > 0 ? one.set("word_goal", next) : one.unset("word_goal"),
-                );
-              }}
+              onSave={(next) => project.setWordGoal(node.id, next)}
             />
             {goal > 0 && "words"}
           </label>
@@ -621,6 +617,25 @@ export function SelectionWords() {
   return <span>{plural(countWords(state.doc.textBetween(from, to, "\n")), "word")} selected</span>;
 }
 
+/** Keeps the open tab in view, and says when the others don't all fit. */
+function useCrowded(view: string, titles: string) {
+  const list = useRef<HTMLDivElement>(null);
+  const [crowded, setCrowded] = useState(false);
+  useLayoutEffect(() => {
+    const { current } = list;
+    if (!current) return;
+    const fit = () => {
+      setCrowded(current.scrollWidth > current.clientWidth);
+      current.querySelector("[data-current]")?.scrollIntoView({ inline: "nearest" });
+    };
+    fit();
+    const watch = new ResizeObserver(fit);
+    watch.observe(current);
+    return () => watch.disconnect();
+  }, [view, titles]);
+  return { list, crowded };
+}
+
 export function Tabs() {
   const workspace = useWorkspace();
   const { tabs, view } = useWorkspaceState((state) => state);
@@ -628,6 +643,9 @@ export function Tabs() {
   const { sidebar, ...stored } = usePrefs();
   const panel = stored[workspace.panelPref];
   const open = isPage(view) ? undefined : outline.nodes.get(view);
+  const shown = tabs.filter((id) => id === view || outline.nodes.has(id));
+  const titleOf = (id: NodeId) => outline.nodes.get(id)?.title ?? "Missing";
+  const { list, crowded } = useCrowded(view, shown.map(titleOf).join("\n"));
   return (
     <div className="tabs">
       <IconButton
@@ -636,15 +654,16 @@ export function Tabs() {
         pressed={sidebar}
         onClick={() => prefs.set({ sidebar: !sidebar })}
       />
-      <div className="tab-list" role="tablist">
-        {tabs.map((id) => {
-          const title = outline.nodes.get(id)?.title ?? "Missing";
+      <div className="tab-list" role="tablist" ref={list}>
+        {shown.map((id) => {
+          const title = titleOf(id);
           return (
             <span key={id} className="tab" data-current={id === view || undefined}>
               <button
                 type="button"
                 role="tab"
                 aria-selected={id === view}
+                title={title}
                 onClick={() => workspace.open(id)}
                 onAuxClick={() => workspace.closeTab(id)}
               >
@@ -661,6 +680,18 @@ export function Tabs() {
           );
         })}
       </div>
+      {crowded && (
+        <Menu
+          label="All open tabs"
+          items={shown.map((id) => ({
+            label: titleOf(id),
+            checked: id === view,
+            run: () => workspace.open(id),
+          }))}
+        >
+          <Icon name="down" />
+        </Menu>
+      )}
       {open && hasBody(open.kind) && (
         <button
           type="button"
