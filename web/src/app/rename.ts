@@ -13,13 +13,17 @@ const number = new Intl.NumberFormat("en");
 const count = (many: number, one: string, more = `${one}s`) =>
   `${number.format(many)} ${many === 1 ? one : more}`;
 
+const startsUpper = (text: string) => text.charAt(0) !== text.charAt(0).toLowerCase();
+
 /** The new name as a use of the old one was written: “MARA”, or “the Warden” mid-sentence. */
 function written(use: string, from: string, to: string): string {
   if (use !== from && use === use.toUpperCase()) return to.toUpperCase();
   const [article = ""] = /^(?:the|an?)\s/.exec(use) ?? [];
   return article && !from.startsWith(article)
     ? to.replace(/^(?:The|An?)\s/, (first) => first.toLowerCase())
-    : to;
+    : startsUpper(use) && !startsUpper(from)
+      ? to.charAt(0).toUpperCase() + to.slice(1)
+      : to;
 }
 
 /** Uses of an entry's old name, `from`, that can only mean that entry. Call once it is called `to`. */

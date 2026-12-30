@@ -15,9 +15,11 @@ pub fn render(c: &Compiled) -> String {
     if !c.author.is_empty() {
         let _ = writeln!(s, "*{}*\n", c.author);
     }
-    for chapter in &c.chapters {
+    for (n, chapter) in c.chapters.iter().enumerate() {
         if let Some(title) = chapter.heading() {
             let _ = writeln!(s, "## {title}\n");
+        } else if n > 0 {
+            let _ = writeln!(s, "{separator}\n");
         }
         for (i, scene) in chapter.scenes.iter().enumerate() {
             if let Some(title) = c.scene_heading(chapter, scene) {

@@ -50,6 +50,11 @@ test("follows how the old name was written", () => {
   const one = scene("The Harbourmaster rose. “THE HARBOURMASTER!” But the Harbourmaster sat.");
   rename(keeper, "The Warden");
   expect(text(one)).toBe("The Warden rose. “THE WARDEN!” But the Warden sat.");
+
+  const captain = entry("the captain");
+  const two = scene("The captain rose, and the captain sat.");
+  rename(captain, "the skipper");
+  expect(text(two)).toBe("The skipper rose, and the skipper sat.");
 });
 
 test("leaves uses that could mean, or are linked to, another entry", () => {

@@ -307,7 +307,7 @@ mod tests {
         let c = compile(&p, &opts);
         assert_eq!(
             crate::markdown::render(&c),
-            "# Book\n\n## Dawn\n\nOne.\n\n## Dusk\n\n### The boat\n\nTwo.\n\n* * *\n\nThree.\n\nFour.\n\n"
+            "# Book\n\n## Dawn\n\nOne.\n\n## Dusk\n\n### The boat\n\nTwo.\n\n* * *\n\nThree.\n\n* * *\n\nFour.\n\n"
         );
         let docx = crate::docx::tests::document_xml(&c);
         let html: String = c.chapters.iter().map(|ch| crate::epub::chapter_body(&c, ch)).collect();
