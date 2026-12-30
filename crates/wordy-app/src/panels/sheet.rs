@@ -532,18 +532,8 @@ impl EntitySheet {
             .ok_or_else(|| anyhow::anyhow!("project has no folder"))?;
         std::fs::create_dir_all(&assets)?;
         let bytes = std::fs::read(src)?;
-        let mut h = DefaultHasher::new();
-        bytes.hash(&mut h);
-        let ext = src
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| format!(".{e}"))
-            .unwrap_or_default();
-        let rel = format!("{:016x}{ext}", h.finish());
-        let dest = assets.join(&rel);
-        if !dest.exists() {
-            std::fs::write(&dest, &bytes)?;
-        }
+        let ext = src.extension().and_then(|e| e.to_str());
+        let rel = store_attachment(&assets, &bytes, ext)?;
         let name = src
             .file_name()
             .and_then(|n| n.to_str())
@@ -1063,11 +1053,31 @@ impl Render for EntitySheet {
     }
 }
 
+/// Write `bytes` under a content-hash name in `assets`. A file already there
+/// can hold something else: a copy cut short, or one edited since.
+fn store_attachment(assets: &Path, bytes: &[u8], ext: Option<&str>) -> anyhow::Result<String> {
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    let hash = h.finish();
+    let ext = ext.map(|e| format!(".{e}")).unwrap_or_default();
+    let mut rel = format!("{hash:016x}{ext}");
+    let mut n = 1;
+    while assets.join(&rel).exists() {
+        if std::fs::read(assets.join(&rel)).is_ok_and(|have| have == bytes) {
+            return Ok(rel);
+        }
+        n += 1;
+        rel = format!("{hash:016x}-{n}{ext}");
+    }
+    storage::write_atomic(&assets.join(&rel), bytes)?;
+    Ok(rel)
+}
+
 #[cfg(test)]
 mod tests {
     use wordy_doc::{NodeKind, Project, Space};
 
-    use super::{clear_match, matching_names, LinkTarget};
+    use super::{clear_match, matching_names, store_attachment, LinkTarget};
 
     #[test]
     fn a_typed_name_finds_titles_and_other_names_but_never_guesses() {
@@ -1100,5 +1110,18 @@ mod tests {
         assert!(ids("Mary").is_empty());
         assert!(ids("Zed").is_empty());
         assert!(ids(" ").is_empty());
+    }
+
+    #[test]
+    fn attaching_again_after_a_copy_was_cut_short_makes_a_whole_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let assets = tmp.path();
+        let first = store_attachment(assets, b"the whole map", Some("png")).unwrap();
+        assert_eq!(store_attachment(assets, b"the whole map", Some("png")).unwrap(), first);
+        std::fs::write(assets.join(&first), b"the wh").unwrap();
+
+        let second = store_attachment(assets, b"the whole map", Some("png")).unwrap();
+        assert_eq!(std::fs::read(assets.join(&second)).unwrap(), b"the whole map");
+        assert_eq!(std::fs::read(assets.join(&first)).unwrap(), b"the wh");
     }
 }
