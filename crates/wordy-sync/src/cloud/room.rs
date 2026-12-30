@@ -6,11 +6,11 @@
 //! [`RoomEvent`]s on the callback; the app applies updates on its own
 //! schedule.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -64,8 +64,9 @@ pub enum RoomEvent {
     Reset,
     /// Replay finished.
     Synced { head: u64, log_count: u64, log_bytes: u64 },
-    /// Our push was stored under this sequence number.
-    Pushed(u64),
+    /// A push was stored under this sequence number. `push` is what sending it
+    /// returned, or `None` for one that an earlier connection sent.
+    Pushed { seq: u64, push: Option<u64> },
     /// The owner changed our role while we were connected.
     Role(String),
     /// Words other devices added (or the room's whole list on connect).
@@ -91,8 +92,8 @@ pub enum RoomEvent {
 }
 
 enum Cmd {
-    Push(Vec<u8>),
-    Snapshot { bytes: Vec<u8>, at: u64 },
+    Push { id: u64, bytes: Vec<u8> },
+    Snapshot { id: u64, bytes: Vec<u8>, at: u64 },
     Words(Vec<String>),
     RescanAssets,
     Stop,
@@ -103,6 +104,7 @@ pub struct RoomHandle {
     tx: Sender<Cmd>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    pushes: AtomicU64,
 }
 
 impl RoomHandle {
@@ -122,18 +124,25 @@ impl RoomHandle {
             tx,
             stop,
             thread: Some(thread),
+            pushes: AtomicU64::new(0),
         }
     }
 
     /// Send one Loro blob (updates since the last push, or a snapshot).
-    pub fn push(&self, bytes: Vec<u8>) {
-        let _ = self.tx.send(Cmd::Push(bytes));
+    /// Returns the id its [`RoomEvent::Pushed`] will carry.
+    pub fn push(&self, bytes: Vec<u8>) -> u64 {
+        let id = self.pushes.fetch_add(1, Ordering::Relaxed);
+        let _ = self.tx.send(Cmd::Push { id, bytes });
+        id
     }
 
     /// Upload a full snapshot taken after applying sequence `at`; it
-    /// becomes the room's base when nothing else landed meanwhile.
-    pub fn upload_snapshot(&self, bytes: Vec<u8>, at: u64) {
-        let _ = self.tx.send(Cmd::Snapshot { bytes, at });
+    /// becomes the room's base when nothing else landed meanwhile. Returns
+    /// an id like [`RoomHandle::push`] does.
+    pub fn upload_snapshot(&self, bytes: Vec<u8>, at: u64) -> u64 {
+        let id = self.pushes.fetch_add(1, Ordering::Relaxed);
+        let _ = self.tx.send(Cmd::Snapshot { id, bytes, at });
+        id
     }
 
     pub fn add_words(&self, words: Vec<String>) {
@@ -188,6 +197,8 @@ fn run(opts: RoomOptions, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, emit: Emit) 
                     assets: &mut assets,
                     since,
                     own: HashSet::new(),
+                    sent: VecDeque::new(),
+                    uploaded: HashMap::new(),
                     synced: false,
                     role: String::new(),
                     server_assets: HashMap::new(),
@@ -308,6 +319,10 @@ struct Conn<'a> {
     since: u64,
     /// Sequence numbers the server acked for our pushes; their echoes are skipped.
     own: HashSet<u64>,
+    /// Pushes over the socket still to be acked, which happens in this order.
+    sent: VecDeque<u64>,
+    /// Pushes over HTTP still to be acked, by sequence number.
+    uploaded: HashMap<u64, u64>,
     synced: bool,
     role: String,
     server_assets: HashMap<String, AssetEntry>,
@@ -428,21 +443,26 @@ impl Conn<'_> {
     fn handle_cmd(&mut self, cmd: Cmd) -> Result<()> {
         match cmd {
             // Meant for the last connection; the app sends it again once synced.
-            Cmd::Push(_) | Cmd::Snapshot { .. } if !self.synced => {}
-            Cmd::Push(bytes) => {
+            Cmd::Push { .. } | Cmd::Snapshot { .. } if !self.synced => {}
+            Cmd::Push { id, bytes } => {
                 if bytes.len() <= MAX_INLINE {
                     self.ws.send(Message::Binary(bytes.into())).context("pushing")?;
+                    self.sent.push_back(id);
                 } else {
                     // The ack still arrives over the socket.
-                    self.client
+                    let (seq, _) = self
+                        .client
                         .put_update(&self.opts.token, &self.opts.project_id, &bytes, None)
                         .context("uploading a large update")?;
+                    self.uploaded.insert(seq, id);
                 }
             }
-            Cmd::Snapshot { bytes, at } => {
-                self.client
+            Cmd::Snapshot { id, bytes, at } => {
+                let (seq, _) = self
+                    .client
                     .put_update(&self.opts.token, &self.opts.project_id, &bytes, Some(at))
                     .context("uploading a snapshot")?;
+                self.uploaded.insert(seq, id);
             }
             Cmd::Words(words) => {
                 if self.writer() {
@@ -535,7 +555,8 @@ impl Conn<'_> {
             ServerMsg::Ack { .. } if !self.synced => {}
             ServerMsg::Ack { seq } => {
                 self.own.insert(seq);
-                self.emit(RoomEvent::Pushed(seq));
+                let push = self.uploaded.remove(&seq).or_else(|| self.sent.pop_front());
+                self.emit(RoomEvent::Pushed { seq, push });
             }
             ServerMsg::Dictionary { words } => self.emit(RoomEvent::Dictionary(words)),
             ServerMsg::Asset { path, sha256, size } => {

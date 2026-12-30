@@ -248,7 +248,7 @@ impl Events {
 
     fn wait_pushed(&self) -> u64 {
         self.wait("pushed", |ev| match ev {
-            RoomEvent::Pushed(seq) => Some(seq),
+            RoomEvent::Pushed { seq, .. } => Some(seq),
             _ => None,
         })
     }

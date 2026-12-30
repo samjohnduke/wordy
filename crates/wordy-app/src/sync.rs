@@ -59,14 +59,22 @@ pub enum CloudSyncStatus {
     Failed(String),
 }
 
+struct Push {
+    id: u64,
+    /// The version it brings the room up to, given those before it.
+    vv: VersionVector,
+    len: usize,
+    snapshot: bool,
+    acked: bool,
+}
+
 /// This project's live connection to its room.
 struct CloudSync {
     room: RoomHandle,
     state: CloudState,
     dir: PathBuf,
-    /// Pushes awaiting their ack, oldest first: the version each one brings
-    /// the room up to, its size, and whether it was a snapshot.
-    in_flight: VecDeque<(VersionVector, usize, bool)>,
+    /// Pushes awaiting their ack, oldest first.
+    in_flight: VecDeque<Push>,
     inbox: Inbox,
     connected: bool,
     synced: bool,
@@ -662,12 +670,11 @@ impl SyncManager {
                 self.push_cloud();
                 self.maybe_compact();
             }
-            RoomEvent::Pushed(seq) => {
+            RoomEvent::Pushed { seq, push } => {
                 c.inbox.reached(seq);
-                if let Some((vv, len, snapshot)) = c.in_flight.pop_front() {
-                    let mut pushed = c.state.vv();
+                let mut pushed = c.state.vv();
+                for Push { vv, len, snapshot, .. } in arrived(&mut c.in_flight, push) {
                     pushed.merge(&vv);
-                    c.state.set_vv(&pushed);
                     if snapshot {
                         c.log_count = 1;
                         c.log_bytes = len as u64;
@@ -677,6 +684,7 @@ impl SyncManager {
                         c.log_bytes += len as u64;
                     }
                 }
+                c.state.set_vv(&pushed);
                 c.save_state();
                 self.maybe_compact();
             }
@@ -818,14 +826,19 @@ impl SyncManager {
         }
         let project = &self.project.project;
         let mut from = c.state.vv();
-        if let Some((vv, _, _)) = c.in_flight.back() {
-            from.merge(vv);
+        if let Some(push) = c.in_flight.back() {
+            from.merge(&push.vv);
         }
         match unsent(project, &from) {
             Ok(Some(b)) => {
                 let len = b.len();
-                c.room.push(b);
-                c.in_flight.push_back((project.doc.oplog_vv(), len, false));
+                c.in_flight.push_back(Push {
+                    id: c.room.push(b),
+                    vv: project.doc.oplog_vv(),
+                    len,
+                    snapshot: false,
+                    acked: false,
+                });
             }
             Ok(None) => {}
             Err(e) => tracing::error!("export for the cloud: {e:#}"),
@@ -851,8 +864,13 @@ impl SyncManager {
             Ok(b) => {
                 let len = b.len();
                 tracing::info!("compacting the cloud log at {} ({len} bytes)", c.inbox.delivered());
-                c.room.upload_snapshot(b, c.inbox.delivered());
-                c.in_flight.push_back((p.doc.oplog_vv(), len, true));
+                c.in_flight.push_back(Push {
+                    id: c.room.upload_snapshot(b, c.inbox.delivered()),
+                    vv: p.doc.oplog_vv(),
+                    len,
+                    snapshot: true,
+                    acked: false,
+                });
             }
             Err(e) => tracing::error!("snapshot for the cloud: {e:#}"),
         }
@@ -881,6 +899,16 @@ fn sync_problem(enabled: bool, damaged: bool, signed_in: bool, status: &CloudSyn
         CloudSyncStatus::Live { stuck: true, .. } => Some("Some changes from another computer can't be read"),
         _ => None,
     }
+}
+
+/// Note that the room has push `id`, and take out what that settles: a push
+/// only counts once everything it builds on has arrived too.
+fn arrived(in_flight: &mut VecDeque<Push>, id: Option<u64>) -> Vec<Push> {
+    if let Some(push) = in_flight.iter_mut().find(|p| Some(p.id) == id) {
+        push.acked = true;
+    }
+    let settled = in_flight.iter().take_while(|p| p.acked).count();
+    in_flight.drain(..settled).collect()
 }
 
 /// What a room that has `from` still lacks. Nothing while some edits are not on
@@ -923,7 +951,7 @@ impl EventEmitter<SyncEvent> for SyncManager {}
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_updates, sync_problem, unsent, CloudSyncStatus};
+    use super::{apply_updates, arrived, sync_problem, unsent, CloudSyncStatus, Push};
     use wordy_doc::{NodeKind, Project, Space};
     use wordy_sync::cloud::Inbox;
     use wordy_sync::loro::{ExportMode, VersionVector};
@@ -951,6 +979,23 @@ mod tests {
         p.save().unwrap();
         theirs.import_bytes(&unsent(&p, &sent).unwrap().unwrap()).unwrap();
         assert_eq!(theirs.children(root).len(), 1);
+    }
+
+    #[test]
+    fn an_answer_only_counts_for_its_own_push() {
+        let push = |id| Push {
+            id,
+            vv: VersionVector::new(),
+            len: 0,
+            snapshot: false,
+            acked: false,
+        };
+        let mut in_flight = [push(4), push(5)].into();
+        let mut settles = |id| -> Vec<u64> { arrived(&mut in_flight, id).iter().map(|p| p.id).collect() };
+        assert_eq!(settles(Some(3)), [0; 0], "sent before the connection dropped");
+        assert_eq!(settles(None), [0; 0]);
+        assert_eq!(settles(Some(5)), [0; 0], "the room may still lack the one before");
+        assert_eq!(settles(Some(4)), [4, 5]);
     }
 
     fn copy_of(p: &Project, dir: &std::path::Path) -> Project {

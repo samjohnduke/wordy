@@ -154,7 +154,35 @@ fn an_answer_meant_for_the_last_connection_hides_nothing() {
 
     let seen = until_synced(&events);
     assert_eq!(seqs(&seen), [6, 7, 8]);
-    assert!(!seen.iter().any(|ev| matches!(ev, RoomEvent::Pushed(_))), "{seen:?}");
+    assert!(
+        !seen.iter().any(|ev| matches!(ev, RoomEvent::Pushed { .. })),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn an_answer_names_the_push_it_is_for() {
+    let server = Server::new();
+    let (room, events) = join(&server, 0);
+    let mut client = server.accept();
+    client.hello();
+    let dropped = room.push(b"for the last connection".to_vec());
+    // The room reads commands between messages, so by its reply it saw that one.
+    client.welcome(0, false);
+    client.synced(0);
+    until_synced(&events);
+
+    let sent = room.push(b"edit".to_vec());
+    assert_ne!(sent, dropped);
+    while !matches!(client.0.read().unwrap(), Message::Binary(_)) {}
+    client.ack(1);
+    client.ack(2);
+    let pushed: Vec<_> = std::iter::from_fn(|| events.recv_timeout(PATIENCE).ok())
+        .filter(|ev| matches!(ev, RoomEvent::Pushed { .. }))
+        .take(2)
+        .collect();
+    let answer = |seq, push| RoomEvent::Pushed { seq, push };
+    assert_eq!(pushed, [answer(1, Some(sent)), answer(2, None)]);
 }
 
 #[test]
