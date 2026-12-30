@@ -62,6 +62,26 @@ are also in 0.1.1. *Reproduced* means in a test, not in the running app.
 - [x] **1.20** Smaller: a reader can still change "Show scene titles"; a failed `project.json` copy
   is reported as a failed save; the web app leaves an old restore position behind; no notice when
   the project could not be locked; a project that only has backups drops out of recents. *Code*
+- [x] **1.21** Once history is a year old, trimming cuts it to today, so a copy that was away can no
+  longer merge (`project.rs`). Keep a year, and never trim a project that syncs. *Released;
+  reproduced*
+- [x] **1.22** The web app drops an edit that arrived before the one it builds on, and stops syncing
+  for good at one it can't read (`web/src/sync/room.ts`). *Released; reproduced*
+- [x] **1.23** A project file that can't be read for a moment is replaced by an older backup
+  (`project.rs`). *Released; reproduced*
+- [x] **1.24** An attachment edited here is overwritten by the synced one (`cloud/room.rs`). Keep both
+  when both changed. *Released; code*
+- [x] **1.25** Quitting from the Dock or shutting down loses the edits if the save fails
+  (`workspace.rs`). macOS can't be asked to wait, so keep a copy and bring it back. *Released; code*
+- [x] **1.26** An attachment whose copy was cut short stays broken, even when added again
+  (`panels/sheet.rs`). *Released; reproduced*
+- [x] **1.27** A damaged `cloud.json` silently turns syncing off (`cloud/state.rs`). *Released;
+  reproduced*
+- [x] **1.28** After a reconnect, an answer to an older upload can count newer edits as sent
+  (`sync.rs`). *Released; code*
+- [ ] **1.29** If the server's copy of a project is made again and already holds more updates than
+  this computer last saw, Wordy doesn't notice and skips the first ones (`project-room.ts:164`,
+  `cloud/state.rs`). Needs an id for the room in the server's `welcome`. *Code*
 
 ## Stage 2: the first five minutes
 
