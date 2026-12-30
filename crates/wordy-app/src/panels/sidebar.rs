@@ -796,7 +796,13 @@ impl SidebarPanel {
         }
         self.finish_rename(true, cx);
         match first_page(&self.project.project) {
-            Ok(Some(chapter)) => self.show_new(chapter, NodeKind::Chapter, window, cx),
+            Ok(Some(chapter)) => {
+                self.changed(cx);
+                self.set_mention_filter(None, cx);
+                self.clear_search(window, cx);
+                self.reveal(chapter, cx);
+                cx.emit(SidebarEvent::Open(chapter));
+            }
             Ok(None) => {}
             Err(e) => tracing::error!("start writing: {e:#}"),
         }

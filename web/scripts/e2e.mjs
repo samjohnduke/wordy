@@ -403,7 +403,7 @@ async function world(run) {
   await titled("Mara");
   await rename("Marta");
   await a.see(".modal h2 >> Change Mara to Marta in your book?");
-  await a.see(".modal p >> 2 places in 1 scene");
+  await a.see(".modal p >> 2 places.");
   await shot(a, "renamed");
   await a.press("Escape");
   await a.gone(".modal");
@@ -743,17 +743,16 @@ async function organising(run) {
   await b.click(".panel-tabs button >> Sheet");
   await b.see(".attachments img");
 
-  step("starting a new book makes a chapter to name and write in, as one item");
+  step("starting a new book puts the caret in its first chapter, one item");
   await a.goto(APP);
   await a.fill(".projects form input", "Second Book");
   await a.press("Enter");
   await a.click(".home .lead button >> Start writing");
-  await titleSelected(a);
-  await a.type("Low Water");
-  await a.press("Enter");
   await poll("the caret in the text", () => inText(a));
   await a.type("Rain.");
   await reads(a, "Rain.");
+  await a.fill(".heading .title", "Low Water");
+  await a.press("Enter");
   equal(await rowNames(a), "Low Water", "rows of a new book");
   equal(await a.eval(`!!document.querySelector(".row .twist")`), false, "an arrow on a page");
   equal(await a.eval(`!!document.querySelector(".heading .within")`), false, "a chapter above");
@@ -871,6 +870,7 @@ async function organising(run) {
   await rows(a, "High Water,Scene 1,Scene 2,Two,Untitled scene");
   await reads(a, "Moved.");
   await menu(a, "Scene 2", "Move to trash");
+  await rows(a, "High Water,Two,Untitled scene");
   await a.click(".row .name >> High Water");
   await reads(a, "Rain.");
   await a.click(".prose p");

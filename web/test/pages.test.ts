@@ -222,7 +222,9 @@ describe("new chapter", () => {
     refresh();
     const chapters = project.children(root);
     expect(chapters.map(isPage)).toEqual([true]);
-    expect(workspace.state.view).toBe(project.children(chapters[0]!)[0]);
+    const [scene] = project.children(chapters[0]!);
+    expect(workspace.state.view).toBe(scene);
+    expect(workspace.takeUnnamed(scene!)).toBe(false);
   });
 
   test("isn't needed when Start writing finds an empty chapter", () => {

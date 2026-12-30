@@ -44,8 +44,8 @@ book. The two act as one item, and the author never sees the scene:
 - Cursor, comments, versions and attachments stay with the scene, as now.
 
 **New chapter** makes the chapter and its blank-titled scene in one change, opens it and selects the title.
-Start writing in an empty book does the same. New Item (Cmd-N) in the manuscript makes a chapter. The New
-menu lists Chapter, Scene, Act in that order.
+Start writing in an empty book makes one too, but puts the cursor on the page. New Item (Cmd-N) in the
+manuscript makes a chapter. The New menu lists Chapter, Scene, Act in that order.
 
 **Add scene**, on a chapter's menu, adds a scene with a blank title at the end and opens it. The chapter
 then has two scenes, so it opens out into rows. New scene, while in a chapter, does the same after the

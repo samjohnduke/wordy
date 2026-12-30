@@ -205,7 +205,7 @@ export class Workspace {
     const items = [...descend(snapshot.outline, root)];
     const empty = items.find((node) => node.kind === "chapter" && !node.children.length);
     if (empty) this.addScene(empty.id);
-    else this.addChapter(root);
+    else this.open(this.store.project.createChapter(root, "New chapter"));
   }
   addChapter(parent: NodeId, after?: NodeId) {
     this.openNew(this.store.project.createChapter(parent, "New chapter", after));
