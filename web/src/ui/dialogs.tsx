@@ -23,10 +23,7 @@ export function Dialogs() {
     return (
       <Picker
         title="Keep in view"
-        onPick={(node) => {
-          workspace.showPanel("reference");
-          workspace.set({ reference: node.id });
-        }}
+        onPick={(node) => workspace.keepInView(node.id)}
         onClose={close}
       />
     );

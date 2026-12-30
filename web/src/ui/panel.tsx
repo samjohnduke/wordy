@@ -22,7 +22,6 @@ const PANELS: Record<Panel, string> = {
   sheet: "Sheet",
   comments: "Comments",
   versions: "Versions",
-  reference: "Reference",
 };
 
 export function SidePanel() {
@@ -46,12 +45,10 @@ export function SidePanel() {
         ))}
       </div>
       <div className="panel-body" role="tabpanel" aria-label={PANELS[panel]}>
-        {panel === "reference" ? (
-          <Reference />
+        {panel === "sheet" ? (
+          <SheetPanel open={open?.id} />
         ) : !open ? (
           <p className="quiet">Open something to see its {PANELS[panel].toLowerCase()}.</p>
-        ) : panel === "sheet" ? (
-          <Sheet key={open.id} id={open.id} />
         ) : panel === "comments" ? (
           <Comments key={open.id} id={open.id} />
         ) : (
@@ -62,15 +59,72 @@ export function SidePanel() {
   );
 }
 
-function useNode(id: NodeId) {
+function useNode(id: NodeId | undefined) {
   const store = useProjectStore();
   useSnapshot((snapshot) => snapshot.revision);
-  return store.project.node(id);
+  return id && store.project.node(id);
 }
 
-function Sheet({ id, readOnly = false }: { id: NodeId; readOnly?: boolean }) {
+/** What is kept in view, or else what is open. */
+function SheetPanel({ open }: { open: NodeId | undefined }) {
+  const workspace = useWorkspace();
+  const { reference, ownSheet } = useWorkspaceState((state) => state);
+  const kept = useNode(ownSheet ? undefined : reference);
+  if (kept && kept.id !== open) return <Kept key={kept.id} id={kept.id} />;
+  return (
+    <>
+      {open && <Sheet key={open} id={open} />}
+      <button
+        type="button"
+        className="button"
+        onClick={() => workspace.set({ dialog: { type: "reference" } })}
+      >
+        Choose something to keep in view
+      </button>
+    </>
+  );
+}
+
+function Kept({ id }: { id: NodeId }) {
+  const workspace = useWorkspace();
+  const node = useNode(id);
+  const words = useSnapshot((snapshot) => snapshot.words.get(id) ?? 0);
+  if (!node) return null;
+  return (
+    <>
+      <div className="inline">
+        <h2 className="gap">{node.title}</h2>
+        <IconButton
+          icon="close"
+          label="Close"
+          onClick={() => workspace.set({ reference: undefined })}
+        />
+      </div>
+      <div className="inline">
+        <button type="button" className="button" onClick={() => workspace.open(id)}>
+          Open
+        </button>
+        <button
+          type="button"
+          className="button"
+          onClick={() => workspace.set({ dialog: { type: "reference" } })}
+        >
+          Change
+        </button>
+      </div>
+      {node.kind === "entity" && <Sheet id={id} />}
+      {words > 0 && <ReferenceText id={id} />}
+      {hasBody(node.kind) && node.kind !== "entity" && (
+        <p className="quiet">{plural(words, "word")}</p>
+      )}
+    </>
+  );
+}
+
+function Sheet({ id }: { id: NodeId }) {
   const { project } = useProjectStore();
-  const canWrite = useCanWrite() && !readOnly;
+  const trashed = useSnapshot((snapshot) => snapshot.outline.nodes.get(id)?.trashed);
+  const canWrite = useCanWrite() && !trashed;
   const node = useNode(id);
   if (!node) return null;
   if (node.kind !== "entity")
@@ -150,10 +204,7 @@ function Cast({ id }: { id: NodeId }) {
       <ul className="links">
         {found.map(([entity, mentions]) => (
           <li key={entity}>
-            <button
-              type="button"
-              onClick={() => workspace.set({ panel: "reference", reference: entity })}
-            >
+            <button type="button" onClick={() => workspace.keepInView(entity)}>
               {outline.nodes.get(entity)?.title ?? "Deleted"}
               <small>{mentions.length}</small>
             </button>
@@ -596,39 +647,6 @@ function Difference({ version }: { version: Version }) {
         return <Tag key={index}>{span.text}</Tag>;
       })}
     </div>
-  );
-}
-
-function Reference() {
-  const workspace = useWorkspace();
-  const id = useWorkspaceState((state) => state.reference);
-  const node = useNode(id ?? ("" as NodeId));
-  const words = useSnapshot((snapshot) => (id ? snapshot.words.get(id) : undefined));
-  const choose = (
-    <button
-      type="button"
-      className="button"
-      onClick={() => workspace.set({ dialog: { type: "reference" } })}
-    >
-      {node ? "Change" : "Choose something to keep in view"}
-    </button>
-  );
-  if (!node || !id) return choose;
-  return (
-    <>
-      <h2>{node.title}</h2>
-      <div className="inline">
-        <button type="button" className="button" onClick={() => workspace.open(id)}>
-          Open
-        </button>
-        {choose}
-      </div>
-      {node.kind === "entity" && <Sheet id={id} readOnly />}
-      {words ? <ReferenceText id={id} /> : null}
-      {hasBody(node.kind) && node.kind !== "entity" && (
-        <p className="quiet">{plural(words ?? 0, "word")}</p>
-      )}
-    </>
   );
 }
 
