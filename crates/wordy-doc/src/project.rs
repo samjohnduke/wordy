@@ -1,6 +1,7 @@
 //! A Wordy project: one LoroDoc plus typed access to its containers.
 
 use std::cell::{Cell, RefCell};
+use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -105,14 +106,21 @@ impl Project {
 
     /// Open an existing project folder.
     ///
-    /// If `project.loro` is missing or will not load (a crash mid-write, a
-    /// bad disk), the newest readable backup in `snapshots/` is used instead,
-    /// the damaged file is moved aside, and [`Project::recovered_from`] says so.
+    /// If `project.loro` is missing or damaged, the newest readable backup in
+    /// `snapshots/` is used instead, the damaged file is moved aside, and
+    /// [`Project::recovered_from`] says so. A file that cannot be read right
+    /// now may be perfectly good, so that is an error.
     pub fn open(dir: &Path) -> Result<Self> {
         let main = storage::snapshot_path(dir);
         let mut recovered_from = None;
         let doc = match Self::load_doc(&main) {
             Ok(doc) => doc,
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() != ErrorKind::NotFound) =>
+            {
+                return Err(e);
+            }
             Err(main_err) => {
                 let mut found = None;
                 for backup in storage::backups(dir) {
@@ -1184,6 +1192,28 @@ mod tests {
         Project::create(&dir2, "Other").unwrap();
         std::fs::write(storage::snapshot_path(&dir2), b"garbage").unwrap();
         assert!(Project::open(&dir2).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_right_now_is_not_replaced_by_a_backup() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Novel");
+        let p = Project::create(&dir, "Novel").unwrap();
+        storage::backup(&dir).unwrap();
+        p.create_node(p.root(Space::Manuscript), NodeKind::Chapter, "Since the backup")
+            .unwrap();
+        p.save().unwrap();
+        let main = storage::snapshot_path(&dir);
+        let allow = |mode| std::fs::set_permissions(&main, std::fs::Permissions::from_mode(mode)).unwrap();
+
+        allow(0o000);
+        assert!(Project::open(&dir).is_err());
+        allow(0o644);
+        let p = Project::open(&dir).unwrap();
+        assert!(p.recovered_from().is_none());
+        assert_eq!(p.children(p.root(Space::Manuscript)).len(), 1);
     }
 
     #[test]
