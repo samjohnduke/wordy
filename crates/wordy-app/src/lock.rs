@@ -33,12 +33,15 @@ impl std::error::Error for InUse {}
 /// Lock the project in `dir`, or fail with [`InUse`]. `None` means it could
 /// not be locked for some other reason and opens as if there were no locks.
 pub fn take(dir: &Path) -> Result<Option<ProjectLock>, InUse> {
-    let config = if cfg!(test) {
+    take_in(&config_dir().join("locks"), dir)
+}
+
+pub fn config_dir() -> PathBuf {
+    if cfg!(test) {
         std::env::temp_dir().join("wordy-tests")
     } else {
         wordy_sync::config::config_dir()
-    };
-    take_in(&config.join("locks"), dir)
+    }
 }
 
 fn take_in(locks: &Path, dir: &Path) -> Result<Option<ProjectLock>, InUse> {

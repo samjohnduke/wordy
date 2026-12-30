@@ -16,6 +16,7 @@ mod projects;
 mod side_panels;
 mod startup;
 mod sync;
+mod unsaved;
 mod updates;
 mod workspace;
 

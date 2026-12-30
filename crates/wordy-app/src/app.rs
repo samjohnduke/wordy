@@ -91,7 +91,7 @@ pub struct ProjectHandle {
 }
 
 impl ProjectHandle {
-    pub fn new(Opened { project, lock }: Opened) -> Self {
+    pub fn new(Opened { project, lock, .. }: Opened) -> Self {
         let index = match project.dir.as_deref().map(Index::open) {
             Some(Ok(ix)) => ix,
             other => {
@@ -398,7 +398,7 @@ pub fn open_project_window(opened: Opened, notice: Option<String>, cx: &mut App)
 /// projects puts the new window where the old one was) else centred.
 /// Remembers the folder as the most recent project.
 pub fn open_project_window_at(
-    opened: Opened,
+    mut opened: Opened,
     notice: Option<String>,
     bounds: Option<WindowBounds>,
     cx: &mut App,
@@ -406,7 +406,7 @@ pub fn open_project_window_at(
     if let Some(dir) = opened.project.dir.clone() {
         Prefs::remember_project(&dir, cx);
     }
-    let notice = projects::opening_notice(notice, opened.lock.is_some());
+    let notice = projects::opening_notice(opened.restored.take().or(notice), opened.lock.is_some());
     let shared: SharedProject = Rc::new(ProjectHandle::new(opened));
     wordy_editor::SpellState::set_custom_words(cx, shared.load_dictionary());
 

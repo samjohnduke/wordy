@@ -12,6 +12,7 @@ use wordy_sync::cloud::CloudState;
 
 use crate::lock::{self, ProjectLock};
 use crate::prefs::Prefs;
+use crate::unsaved;
 
 /// A project folder on this machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub struct KnownProject {
 pub struct Opened {
     pub project: Project,
     pub lock: Option<ProjectLock>,
+    /// What to tell the writer about changes kept from the last quit.
+    pub restored: Option<String>,
 }
 
 /// Open the project in `dir`, unless another copy of Wordy has it.
@@ -32,13 +35,22 @@ pub fn open(dir: &Path) -> Result<Opened> {
     // Opening can already write (a recovery, say), so the lock comes first.
     let lock = lock::take(dir)?;
     let project = Project::open(dir)?;
-    Ok(Opened { project, lock })
+    let restored = unsaved::restore(&project);
+    Ok(Opened {
+        project,
+        lock,
+        restored,
+    })
 }
 
 pub fn create(dir: &Path, name: &str) -> Result<Opened> {
     let project = Project::create(dir, name)?;
     let lock = lock::take(dir)?;
-    Ok(Opened { project, lock })
+    Ok(Opened {
+        project,
+        lock,
+        restored: None,
+    })
 }
 
 /// Drop edit history nobody needs any more. Not for a project that has ever

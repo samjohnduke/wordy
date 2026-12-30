@@ -45,6 +45,7 @@ use crate::prefs::Prefs;
 use crate::projects::{self, KnownProject, Opened};
 use crate::side_panels::{Open, Side, SidePanels, Widths};
 use crate::sync::{SyncEvent, SyncManager};
+use crate::unsaved;
 use crate::updates;
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(1500);
@@ -440,7 +441,9 @@ impl Workspace {
         // The `Quit` action saves before it gets here (`app::quit`). Shutdown
         // and the Dock's Quit only land here, too late to cancel.
         let quit_sub = cx.on_app_quit(|this, cx| {
-            this.save_on_the_way_out(cx);
+            if !this.save_on_the_way_out(cx) {
+                unsaved::keep(&this.project.project);
+            }
             async {}
         });
 
