@@ -32,7 +32,7 @@ export function Settings() {
   const workspace = useWorkspace();
   const canWrite = useCanWrite();
   const spellcheck = useSnapshot((snapshot) => snapshot.spellcheck);
-  const { dictionary, status } = useSnapshot((snapshot) => snapshot.room);
+  const { dictionary, role, status } = useSnapshot((snapshot) => snapshot.room);
   const { theme, fontSize, width, indent, typewriter } = usePrefs();
   const [word, setWord] = useState("");
   return (
@@ -117,7 +117,7 @@ export function Settings() {
               prefs.set({ ...DEFAULT_PREFS, sidebar, textPanel, worldPanel });
             }}
           >
-            Reset
+            Reset to defaults
           </button>
         </section>
         <section>
@@ -131,10 +131,12 @@ export function Settings() {
             />
             Check spelling
           </label>
-          <p className="quiet">
-            Your browser checks spelling here. The words below are the project’s dictionary, which
-            the desktop app uses.
-          </p>
+          {(canWrite || dictionary.length > 0) && (
+            <p className="quiet">
+              Your browser checks spelling here, with its own dictionary. The words you add below
+              are for Wordy on your computer.
+            </p>
+          )}
           {dictionary.length > 0 && <p className="words">{dictionary.join(", ")}</p>}
           {canWrite && (
             <form
@@ -158,7 +160,14 @@ export function Settings() {
             </form>
           )}
           <p>
-            <a href="/account">Share this project</a> or manage your devices on your account page.
+            {role === "owner" ? (
+              <>
+                <a href="/account">Share this project</a> or manage your computers on your account
+                page.
+              </>
+            ) : (
+              <a href="/account">Your account and computers</a>
+            )}
           </p>
         </section>
         <section>
