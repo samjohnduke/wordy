@@ -57,6 +57,7 @@ export class ProjectStore {
     doc: LoroDoc,
     storage: Storage | undefined,
     meta: ProjectMeta | undefined,
+    waiting: Uint8Array[] = [],
   ) {
     this.project = new Project(doc);
     this.histories = new Histories(doc);
@@ -65,6 +66,7 @@ export class ProjectStore {
       doc,
       storage,
       meta,
+      waiting,
       () => (this.project.root("manuscript") ? this.project.name : ""),
       (room) => this.roomChanged(room),
     );
@@ -138,7 +140,7 @@ export class ProjectStore {
     const arrived = room.status === "live" && this.snapshot.room.status !== "live";
     this.update({ room });
     // Only once the room has sent everything, or two devices would each create the folders.
-    if (arrived && room.role !== "reader" && this.project.root("manuscript"))
+    if (arrived && !room.stuck && room.role !== "reader" && this.project.root("manuscript"))
       this.project.ensureRoots();
   }
 

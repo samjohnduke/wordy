@@ -10,6 +10,7 @@ import { ApiError, getUpdate, listProjects, putUpdate, register } from "./api";
 import {
   type Counts,
   countsOf,
+  importAll,
   mergeCounts,
   type ProjectMeta,
   type Role,
@@ -41,6 +42,8 @@ export interface RoomState {
   unsent: boolean;
   /** Set when this browser refuses to store edits; they then live only in this tab. */
   unsaved: string | undefined;
+  /** Some updates can't be applied here; they are kept and tried again. */
+  stuck: boolean;
   presence: Presence[];
   dictionary: string[];
   assets: ReadonlyMap<string, AssetEntry>;
@@ -67,7 +70,12 @@ const isOver = (status: Status) =>
 /** Mirrors crates/wordy-sync/src/cloud/room.rs: one project's live link to its room. */
 export class Room {
   state: RoomState;
+  /** The newest sequence number the room has delivered or acked. */
   private seq: number;
+  /** Delivered, but not applied yet. */
+  private unapplied: { seq: number; bytes: Uint8Array }[];
+  /** Hearing the whole room again, because what is stored can't be trusted. */
+  private replaying: boolean;
   private server: Counts;
   private baseBytes: number;
   private log = { count: 0, bytes: 0, head: 0 };
@@ -90,6 +98,7 @@ export class Room {
     private readonly doc: LoroDoc,
     private readonly storage: Storage | undefined,
     meta: ProjectMeta | undefined,
+    waiting: Uint8Array[],
     private readonly name: () => string,
     private readonly onChange: (state: RoomState) => void,
     private readonly transport: Transport = BROWSER,
@@ -103,10 +112,17 @@ export class Room {
       synced: this.seq > 0,
       unsent: this.behind(),
       unsaved: undefined,
+      stuck: waiting.length > 0,
       presence: [],
       dictionary: [],
       assets: new Map(),
     };
+    this.unapplied = waiting.map((bytes) => ({ seq: 1, bytes }));
+    this.replaying = this.seq > 0 && (!meta?.replayed || this.state.stuck);
+    if (this.replaying) {
+      this.seq = 0;
+      this.server = {};
+    }
     this.stopListening = doc.subscribeLocalUpdates((bytes) => this.edited(bytes));
   }
 
@@ -287,7 +303,7 @@ export class Room {
       await this.transport.register();
       const projects = await this.transport.listProjects();
       // A project the room has never seen is created by connecting; any other must be listed.
-      if (this.seq > 0 && !projects.some(({ id }) => id === this.id))
+      if ((this.seq > 0 || this.replaying) && !projects.some(({ id }) => id === this.id))
         return this.finish("no-access");
     } catch (error) {
       if (this.closed || this.socket) return;
@@ -329,6 +345,7 @@ export class Room {
           this.hello();
           break;
         }
+        if (this.replaying && this.seq === 0) await this.storage?.forgetRoom(this.id);
         this.log = { count: message.log_count, bytes: message.log_bytes, head: message.head };
         this.update({
           role: message.role,
@@ -347,6 +364,8 @@ export class Room {
           this.restarting = false;
           break;
         }
+        this.replaying = false;
+        await this.save(undefined, { replayed: true });
         this.update({ status: "live", synced: true, unsent: this.behind() });
         this.push();
         break;
@@ -409,38 +428,65 @@ export class Room {
       bytes: this.log.bytes + size,
     };
     this.seq = Math.max(this.seq, seq);
-    await this.save(undefined, { seq });
+    await this.save(undefined, { seq: this.cursor() });
+  }
+
+  /** How far the room may count as received here: never past an update that isn't stored. */
+  private cursor(): number {
+    if (this.state.unsaved !== undefined) return 0;
+    return Math.min(this.seq, ...this.unapplied.map(({ seq }) => seq - 1));
   }
 
   private async apply(seq: number, bytes: Uint8Array) {
     if (this.own.delete(seq)) return this.advance(seq, bytes.length);
     if (seq <= this.seq) return;
     await this.held?.gate;
-    const { partialStartVersionVector, partialEndVersionVector, mode } = decodeImportBlobMeta(
-      bytes,
-      false,
-    );
-    const { pending } = this.doc.import(bytes);
-    if (pending) console.warn("Some edits are waiting for others that haven't arrived");
-    const whole = mode === "snapshot" || mode === "shallow-snapshot";
-    const start = countsOf(partialStartVersionVector);
-    const learned = Object.fromEntries(
-      Object.entries(countsOf(partialEndVersionVector)).filter(
-        ([peer]) =>
-          whole || (start[peer as keyof Counts] ?? 0) <= (this.server[peer as keyof Counts] ?? 0),
-      ),
-    ) as Counts;
-    this.server = mergeCounts(this.server, learned);
     this.seq = seq;
-    if (whole) this.baseBytes = bytes.length;
     this.log = {
       head: Math.max(this.log.head, seq),
       // While catching up, the welcome message has already counted these.
       count: this.log.count + (this.online ? 1 : 0),
       bytes: this.log.bytes + (this.online ? bytes.length : 0),
     };
-    await this.save(bytes, { seq, server: learned, ...(whole ? { baseBytes: bytes.length } : {}) });
-    if (this.state.unsent !== this.behind()) this.update({ unsent: this.behind() });
+    const before = this.doc.opCount();
+    const tried = [...this.unapplied, { seq, bytes }];
+    const left = importAll(
+      this.doc,
+      tried.map((update) => update.bytes),
+    );
+    const changed = this.doc.opCount() !== before;
+    this.unapplied = tried.filter((update) => left.includes(update.bytes));
+    const landed = tried.filter((update) => !left.includes(update.bytes));
+    // In any order, as an edit can land before the one it builds on is counted.
+    while (landed.filter((update) => this.learn(update.bytes)).length);
+    for (const update of landed) {
+      const last = update === landed.at(-1);
+      await this.save(
+        changed ? update.bytes : undefined,
+        last ? { seq: this.cursor(), server: this.server, baseBytes: this.baseBytes } : {},
+      );
+    }
+    const stuck = this.unapplied.length > 0;
+    if (this.state.stuck !== stuck) this.update({ stuck });
+    if (this.online && this.state.unsent !== this.behind()) this.update({ unsent: this.behind() });
+  }
+
+  /** Counts what an applied update shows the room to hold. Returns whether that was news. */
+  private learn(bytes: Uint8Array): boolean {
+    const { partialStartVersionVector, partialEndVersionVector, mode } = decodeImportBlobMeta(
+      bytes,
+      false,
+    );
+    const whole = mode === "snapshot" || mode === "shallow-snapshot";
+    if (whole) this.baseBytes = bytes.length;
+    const start = countsOf(partialStartVersionVector);
+    const known = (counts: Counts, peer: string) => counts[peer as keyof Counts] ?? 0;
+    const news = Object.entries(countsOf(partialEndVersionVector)).filter(
+      ([peer, end]) =>
+        end > known(this.server, peer) && (whole || known(start, peer) <= known(this.server, peer)),
+    );
+    this.server = mergeCounts(this.server, Object.fromEntries(news) as Counts);
+    return news.length > 0;
   }
 
   private push() {
@@ -476,7 +522,7 @@ export class Room {
   /** Replaces the room's long list of updates by one snapshot, so new devices open quickly. */
   private compact() {
     const { count, bytes, head } = this.log;
-    if (head !== this.seq) return;
+    if (head !== this.seq || this.unapplied.length) return;
     if (count < COMPACT_COUNT && bytes < Math.max(COMPACT_BYTES, 2 * this.baseBytes)) return;
     const snapshot = this.doc.export({ mode: "snapshot" });
     this.log = { count: 0, bytes: 0, head };

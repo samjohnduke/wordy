@@ -36,7 +36,7 @@ export function Shell({ workspace }: { workspace: Workspace }) {
   );
 }
 
-function Waiting({ room: { status } }: { room: RoomState }) {
+function Waiting({ room: { status, stuck } }: { room: RoomState }) {
   const text: Record<RoomState["status"], string> = {
     connecting: "Opening your project…",
     live: "Opening your project…",
@@ -47,7 +47,11 @@ function Waiting({ room: { status } }: { room: RoomState }) {
   };
   return (
     <main className="notice">
-      <p>{text[status]}</p>
+      <p>
+        {status === "live" && stuck
+          ? "This project can’t be read in this browser yet. Nothing has been deleted. Open it in the newest Wordy on your computer."
+          : text[status]}
+      </p>
       {status === "signed-out" && <a href={signInUrl()}>Sign in</a>}
       <a href="/app">Your projects</a>
     </main>
@@ -136,7 +140,7 @@ function Rail() {
 }
 
 function Notices() {
-  const { status, role, unsaved, unsent } = useSnapshot((snapshot) => snapshot.room);
+  const { status, role, unsaved, unsent, stuck } = useSnapshot((snapshot) => snapshot.room);
   const messages: React.ReactNode[] = [];
   if (status === "signed-out")
     messages.push(
@@ -152,6 +156,10 @@ function Notices() {
   if (unsaved)
     messages.push(
       `This browser won’t store your work (${unsaved}). Keep the tab open until it says “Synced”.`,
+    );
+  if (stuck)
+    messages.push(
+      "Some changes from another device can’t be read here yet. They have been kept, and your own writing is still saved. Open this project in the newest Wordy on your other devices and let each one sync.",
     );
   if (role === "reader" && unsent)
     messages.push(

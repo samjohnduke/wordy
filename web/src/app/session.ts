@@ -117,7 +117,7 @@ export async function createProject(name: string, id: string): Promise<string> {
 export async function openProject(id: string): Promise<ProjectStore> {
   const { storage } = await startSession();
   const stored = await storage?.load(id);
-  if (stored?.meta) return new ProjectStore(id, stored.doc, storage, stored.meta);
+  if (stored?.meta) return new ProjectStore(id, stored.doc, storage, stored.meta, stored.waiting);
   // Connecting to an id nobody has used would create a project, so check that it exists first.
   const remote = (await listProjects()).find((one) => one.id === id);
   if (!remote) throw new NotFound();

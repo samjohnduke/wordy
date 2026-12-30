@@ -1,9 +1,10 @@
 import "fake-indexeddb/auto";
 import type { LoroDoc } from "loro-crdt";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { frameWithSeq } from "../../site/src/server/rooms/protocol";
 import { newDoc } from "../src/doc/project";
 import { Room, type RoomState } from "../src/sync/room";
-import { Storage } from "../src/sync/storage";
+import { countsOf, Storage } from "../src/sync/storage";
 import { FakeServer } from "./server";
 
 let server: FakeServer;
@@ -25,13 +26,14 @@ afterEach(() => {
 
 async function open(browser: string) {
   const storage = await Storage.open(`${browser}-${account}`);
-  const { doc, meta } = await storage.load("p");
+  const { doc, meta, waiting } = await storage.load("p");
   const states: RoomState[] = [];
   const room = new Room(
     "p",
     doc,
     storage,
     meta,
+    waiting,
     () => "Novel",
     (state) => states.push(state),
     server.transport,
@@ -168,6 +170,90 @@ test("a long log is replaced by one snapshot", async () => {
   const b = await open("b");
   await until(() => read(b.doc).length === 520);
   expect(server.uploads).toBe(1);
+});
+
+const piece = (doc: LoroDoc, text: string) => {
+  const from = doc.version();
+  write(doc, text);
+  return doc.export({ mode: "update", from });
+};
+
+test("an edit that builds on a missing one is kept until that arrives", async () => {
+  const other = newDoc();
+  server.store(piece(other, "one "), false);
+  const missing = piece(other, "two ");
+  server.store(piece(other, "three"), false);
+  const many = newDoc();
+  many.getText("elsewhere");
+  for (let i = 0; i < 510; i++) {
+    const from = many.version();
+    many.getText("elsewhere").insert(0, "x");
+    many.commit();
+    server.store(many.export({ mode: "update", from }), false);
+  }
+  const a = await open("a");
+  await settled(a);
+  expect(a.room.state.stuck).toBe(true);
+  expect(read(a.doc)).toBe("one ");
+  write(a.doc, "mine ");
+  await settled(a);
+  expect(server.uploads, "no snapshot without the waiting edit").toBe(0);
+  a.room.close();
+
+  const again = await open("a");
+  await settled(again);
+  expect(again.room.state.stuck).toBe(true);
+  const seq = server.store(missing, false);
+  server.broadcast(frameWithSeq(seq, missing));
+  await until(() => !again.room.state.stuck);
+  for (const word of ["one", "two", "three", "mine"]) expect(read(again.doc)).toContain(word);
+  again.room.close();
+  await until(() => again.room["saving"] === 0);
+  const { doc } = await again.storage.load("p");
+  expect(read(doc)).toBe(read(again.doc));
+});
+
+test("an update that can't be read doesn't stop the rest", async () => {
+  const other = newDoc();
+  write(other, "base ");
+  const offline = newDoc();
+  offline.import(other.export({ mode: "snapshot" }));
+  const late = piece(offline, "offline ");
+  write(other, "later ");
+  server.store(other.export({ mode: "shallow-snapshot", frontiers: other.frontiers() }), false);
+  server.base = 1;
+  server.store(late, false);
+  const a = await open("a");
+  await settled(a);
+  expect(a.room.state.stuck).toBe(true);
+  write(a.doc, "typed here");
+  await settled(a);
+  expect(server.head).toBe(3);
+  const more = piece(other, "and on ");
+  server.broadcast(frameWithSeq(server.store(more, false), more));
+  await until(() => read(a.doc).includes("and on"));
+  a.room.close();
+  expect((await a.storage.projects())[0]).toMatchObject({ seq: 1 });
+});
+
+test("what the earlier web app stored past a gap is heard again", async () => {
+  const other = newDoc();
+  const [one, two, three] = [piece(other, "one "), piece(other, "two "), piece(other, "three")];
+  for (const bytes of [one, three, two]) server.store(bytes, false);
+  const counts = countsOf(other.version());
+  const storage = await Storage.open(`a-${account}`);
+  await storage.append("p", one, { seq: 1, role: "owner" });
+  await storage.append("p", three, { seq: 3, server: counts });
+  for (let i = 0; i < 70; i++) await storage.append("p", one);
+  const { waiting } = await storage.load("p");
+  expect(waiting).toHaveLength(1);
+  storage.close();
+  const a = await open("a");
+  await settled(a);
+  expect(read(a.doc)).toBe("one two three");
+  expect(a.room.state.stuck).toBe(false);
+  a.room.close();
+  expect((await a.storage.projects())[0]).toMatchObject({ seq: 3, replayed: true, server: counts });
 });
 
 test("readers never send, and a promoted reader does", async () => {

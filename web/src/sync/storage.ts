@@ -14,6 +14,15 @@ export interface ProjectMeta {
   /** What the room is known to hold, by peer. */
   server: Counts;
   baseBytes: number;
+  /** Without it `seq` and `server` may count updates that never landed here. */
+  replayed?: boolean;
+}
+
+export interface Stored {
+  doc: LoroDoc;
+  meta: ProjectMeta | undefined;
+  /** Updates that are stored but build on an edit that isn't. */
+  waiting: Uint8Array[];
 }
 
 const COMPACT_AFTER = 60;
@@ -39,6 +48,29 @@ export function mergeCounts(into: Counts, from: Counts): Counts {
 export const countsOf = (version: VersionVector) => Object.fromEntries(version.toJSON()) as Counts;
 export const versionOf = (counts: Counts) =>
   new VersionVector(new Map(Object.entries(counts) as [PeerID, number][]));
+
+/** Imports what it can and returns the rest: updates that can't be read or that miss an edit. */
+export function importAll(doc: LoroDoc, updates: Uint8Array[]): Uint8Array[] {
+  if (!updates.length) return [];
+  try {
+    if (!doc.importBatch(updates).pending) return [];
+  } catch (error) {
+    console.warn("Importing one by one", error);
+  }
+  let left = updates;
+  for (;;) {
+    const tried = left.length;
+    left = left.filter((bytes) => {
+      try {
+        return !!doc.import(bytes).pending;
+      } catch (error) {
+        console.warn("Could not import an update", error);
+        return true;
+      }
+    });
+    if (!left.length || left.length === tried) return left;
+  }
+}
 
 /** This browser's copy of one account's projects. */
 export class Storage {
@@ -70,7 +102,7 @@ export class Storage {
     return request(this.db.transaction("projects").objectStore("projects").getAll());
   }
 
-  async load(id: string): Promise<{ doc: LoroDoc; meta: ProjectMeta | undefined }> {
+  async load(id: string): Promise<Stored> {
     const tx = this.write("projects", "snapshots", "updates");
     const done = finished(tx);
     const updates = tx.objectStore("updates");
@@ -82,15 +114,18 @@ export class Storage {
       request<{ bytes: Uint8Array }[]>(index.getAll(id)),
     ]);
     const doc = newDoc();
-    const blobs = [...(snapshot ? [snapshot] : []), ...rows.map((row) => row.bytes)];
-    if (blobs.length) doc.importBatch(blobs);
+    if (snapshot) doc.import(snapshot);
+    const waiting = importAll(
+      doc,
+      rows.map((row) => row.bytes),
+    );
     // Same transaction as the read, so another tab can't add an update that this would drop.
-    if (keys.length >= COMPACT_AFTER) {
+    if (keys.length >= COMPACT_AFTER && !waiting.length) {
       tx.objectStore("snapshots").put(doc.export({ mode: "snapshot" }), id);
       for (const key of keys) updates.delete(key);
     }
     await done;
-    return { doc, meta };
+    return { doc, meta, waiting };
   }
 
   async create(meta: ProjectMeta, snapshot: Uint8Array) {
