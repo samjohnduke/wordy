@@ -448,7 +448,10 @@ impl Workspace {
         });
 
         let sub = cx.subscribe_in(&sidebar, window, |this, _, ev: &SidebarEvent, window, cx| match ev {
-            SidebarEvent::Open(id) => this.open_node(*id, window, cx),
+            SidebarEvent::Open(id) => {
+                this.show_node(*id, window, cx);
+                this.reveal_sheet(*id, SidePanels::offer, window, cx);
+            }
             SidebarEvent::Changed => this.on_tree_changed(cx),
             SidebarEvent::Removed(id) => {
                 let p = &this.project.project;
@@ -1258,9 +1261,16 @@ impl Workspace {
         self.sidebar.update(cx, |s, cx| s.reveal(id, cx));
     }
 
-    /// Show the sheet of an entry that was just opened, where there is room.
+    /// Show the sheet of an entry that was just opened. In a narrow window `ask`
+    /// settles whether it may cover the sidebar.
     /// Layout restore skips this so a closed dock stays closed.
-    fn reveal_sheet(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
+    fn reveal_sheet(
+        &mut self,
+        id: TreeID,
+        ask: fn(&mut SidePanels, Side),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let is_entity = self
             .project
             .project
@@ -1273,7 +1283,7 @@ impl Workspace {
         let pid = PanelId::from(self.reference.entity_id());
         self.reference.update(cx, |r, cx| r.pin(id, cx));
         if !self.focus_mode {
-            self.panels.offer(Side::Right);
+            ask(&mut self.panels, Side::Right);
             self.fit_panels(window, cx);
         }
         self.dock.update(cx, |dock, cx| dock.select_panel(pid, window, cx));
@@ -1282,7 +1292,7 @@ impl Workspace {
     /// Open something the writer picked, with its sheet beside it if it has one.
     fn open_node(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
         self.show_node(id, window, cx);
-        self.reveal_sheet(id, window, cx);
+        self.reveal_sheet(id, SidePanels::open, window, cx);
     }
 
     /// Show the editor tab for `id`, creating it on first open.
