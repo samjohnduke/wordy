@@ -46,6 +46,7 @@ import {
   useWorkspaceState,
 } from "./hooks";
 import { Icon, IconButton, Menu, number, plural, Ring, SavedInput } from "./kit";
+import { NameCard } from "./name-card";
 import { createItem, totalWords } from "./sidebar";
 
 export function NodePane({ id }: { id: NodeId }) {
@@ -327,6 +328,7 @@ function Body({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
         <style>{`.prose :is(${resolved}) { background: none; border-bottom: 0; }`}</style>
       )}
       <div ref={mount} />
+      <NameCard />
     </>
   );
 }

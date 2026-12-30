@@ -1,5 +1,5 @@
 import type { Node } from "prosemirror-model";
-import { Plugin, PluginKey, type Transaction } from "prosemirror-state";
+import { type EditorState, Plugin, PluginKey, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import type { Matcher } from "../doc/mentions";
 import type { NodeId } from "../doc/schema";
@@ -66,6 +66,49 @@ export function mentionPlugin(matcher: Matcher, own: NodeId): Plugin<Mentions> {
 export function setMatcher(view: EditorView, matcher: Matcher) {
   view.dispatch(view.state.tr.setMeta(mentions, matcher));
 }
+
+export interface NameInText {
+  from: number;
+  to: number;
+  /** More than one when entities share the name. */
+  entities: NodeId[];
+}
+
+function namesIn(state: EditorState, pos: number): NameInText[] {
+  const { parent, depth } = state.doc.resolve(pos);
+  if (!depth) return [];
+  const start = state.doc.resolve(pos).start();
+  const linked: NameInText[] = [];
+  parent.forEach((node, offset) => {
+    const link = node.marks.find((mark) => mark.type.name === "link")?.attrs.value as
+      NodeId | undefined;
+    if (!link) return;
+    const from = start + offset;
+    const last = linked.at(-1);
+    if (last?.to === from && last.entities[0] === link) last.to = from + node.nodeSize;
+    else linked.push({ from, to: from + node.nodeSize, entities: [link] });
+  });
+  const { matcher, own } = mentions.getState(state)!;
+  const detected = matcher
+    .scan(parent.textContent, own)
+    .map(({ from, to, candidates }) => ({
+      from: start + from,
+      to: start + to,
+      entities: candidates,
+    }))
+    .filter((name) => !linked.some((link) => link.from < name.to && name.from < link.to));
+  return [...linked, ...detected];
+}
+
+/** The name whose text includes the character after `pos`. */
+export const nameFrom = (state: EditorState, pos: number) =>
+  namesIn(state, pos).find(({ from, to }) => from <= pos && pos < to);
+
+/** The name the caret is in, or has just been typed after. */
+export const nameBeside = (state: EditorState) => {
+  const { head } = state.selection;
+  return nameFrom(state, head) ?? namesIn(state, head).find(({ to }) => to === head);
+};
 
 /** Marks the paragraphs being worked on, which focus mode leaves at full strength. */
 export const focusPlugin = () =>

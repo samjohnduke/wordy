@@ -17,6 +17,7 @@ import {
   useWorkspaceState,
 } from "./hooks";
 import { dateTime, IconButton, Modal, plural, SavedInput } from "./kit";
+import { usePicture } from "./picture";
 
 const PANELS: Record<Panel, string> = {
   sheet: "Sheet",
@@ -351,30 +352,12 @@ function Attachments({ id, canWrite }: { id: NodeId; canWrite: boolean }) {
   );
 }
 
-const PICTURES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"];
-
-function AttachmentView({ attachment: { name, path, mime } }: { attachment: Attachment }) {
+function AttachmentView({ attachment }: { attachment: Attachment }) {
+  const { name, path } = attachment;
   const store = useProjectStore();
   const workspace = useWorkspace();
   const available = useSnapshot((snapshot) => snapshot.room.assets.has(path));
-  const [url, setUrl] = useState<string>();
-  const picture = PICTURES.includes(mime);
-
-  useEffect(() => {
-    if (!picture || !available) return;
-    let made: string | undefined;
-    let gone = false;
-    store.download(path, mime).then(
-      (blob) => {
-        if (!gone) setUrl((made = URL.createObjectURL(blob)));
-      },
-      (error: unknown) => console.warn("Couldn't load attachment", error),
-    );
-    return () => {
-      gone = true;
-      if (made) URL.revokeObjectURL(made);
-    };
-  }, [store, path, mime, picture, available]);
+  const picture = usePicture(attachment);
 
   const save = () =>
     workspace.attempt(async () => {
@@ -388,7 +371,7 @@ function AttachmentView({ attachment: { name, path, mime } }: { attachment: Atta
     });
   return (
     <button type="button" disabled={!available} onClick={save} title={`Download ${name}`}>
-      {url && <img src={url} alt="" />}
+      {picture.state === "ready" && <img src={picture.url} alt="" />}
       {name}
       {!available && <small>Not available yet</small>}
     </button>

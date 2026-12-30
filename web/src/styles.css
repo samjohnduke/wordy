@@ -1256,6 +1256,69 @@ mark {
   border: 0;
   border-top: 1px solid var(--rule);
 }
+.name-card {
+  position: fixed;
+  z-index: 10;
+  display: grid;
+  gap: 6px;
+  width: 300px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 12px;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: var(--sheet);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
+  font-size: 14px;
+  cursor: default;
+}
+.name-card .who {
+  display: flex;
+  gap: 12px;
+}
+.name-card .who > div {
+  min-width: 0;
+}
+.name-card strong,
+.name-card .who small,
+.name-card .about {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.name-card strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+.name-card .portrait {
+  width: 56px;
+  height: 56px;
+  flex: none;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--paper-3);
+}
+.name-card img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.name-card .choice {
+  margin: 0 -6px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  text-align: left;
+}
+.name-card .choice:hover {
+  background: var(--paper-3);
+}
+.name-card .link {
+  justify-self: start;
+}
 .swatch {
   width: 14px;
   height: 14px;
