@@ -964,9 +964,18 @@ input.title:not([type="checkbox"]) {
 .shell[data-focus] .heading > :not(:focus),
 .shell[data-focus] .prose[contenteditable="true"] > :not(.active),
 .shell[data-focus] .prose[contenteditable="true"] > .break:not(.active)::before,
-.shell[data-focus] .prose[contenteditable="true"] > :not(.active) > * {
-  color: color-mix(in srgb, var(--ink) 30%, var(--paper));
+.shell[data-focus] .prose[contenteditable="true"] > :not(.active) * {
+  --faded: color-mix(in srgb, var(--ink) 30%, var(--paper));
+  color: var(--faded);
+  text-decoration-color: var(--faded);
+}
+.shell[data-focus] .prose[contenteditable="true"] > :not(.active) .mention {
   text-decoration-color: transparent;
+}
+.shell[data-focus] .prose[contenteditable="true"] > :not(.active) :is(mark, .comment) {
+  --veil: color-mix(in srgb, var(--paper) 70%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 15%, transparent);
+  background-image: linear-gradient(var(--veil), var(--veil));
 }
 .prose h1,
 .prose h2,
