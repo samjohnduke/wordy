@@ -1288,6 +1288,7 @@ dialog::backdrop {
 }
 .modal footer {
   display: flex;
+  flex-wrap: wrap;
   justify-content: end;
   gap: 8px;
 }

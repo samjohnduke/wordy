@@ -35,6 +35,7 @@ import { schema } from "../editor/schema";
 import { createEditor, type Editor } from "../editor/view";
 import { prefs } from "../app/prefs";
 import type { OutlineNode } from "../app/outline";
+import { askAfterRename } from "../app/rename";
 import { isPage, type Workspace } from "../app/workspace";
 import {
   useCanWrite,
@@ -93,13 +94,7 @@ function Heading({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
   const parent = useSnapshot((snapshot) => snapshot.outline.nodes.get(node.parent!));
   const { project } = store;
   const goal = node.goal ?? 0;
-  const renamed = (from: string, to: string) => {
-    if (node.kind !== "entity") return;
-    const count = project
-      .linkedMentions(node.id, from)
-      .reduce((sum, mention) => sum + mention.count, 0);
-    if (count) workspace.set({ dialog: { type: "renamed", entity: node.id, from, to, count } });
-  };
+  const renamed = (from: string, to: string) => askAfterRename(workspace, node.id, from, to);
   const header = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!workspace.takeUnnamed(node.id)) return;

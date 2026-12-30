@@ -16,6 +16,7 @@ import {
 import { queryPattern } from "../editor/annotations";
 import { descend, liveNodes, matchesFilter, type Outline, type OutlineNode } from "../app/outline";
 import { readStored, store as remember } from "../app/prefs";
+import { askAfterRename } from "../app/rename";
 import type { Workspace } from "../app/workspace";
 import {
   useCanWrite,
@@ -284,15 +285,8 @@ function Row({
     setRenaming(undefined);
     const next = title.trim();
     if (!next || next === node.title) return;
-    const count =
-      node.kind === "entity"
-        ? project.linkedMentions(id, node.title).reduce((sum, one) => sum + one.count, 0)
-        : 0;
     store.rename(id, next);
-    if (count)
-      workspace.set({
-        dialog: { type: "renamed", entity: id, from: node.title, to: next, count },
-      });
+    askAfterRename(workspace, id, node.title, next);
   };
 
   return (

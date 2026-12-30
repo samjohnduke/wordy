@@ -10,7 +10,7 @@ import {
   useWorkspace,
   useWorkspaceState,
 } from "./hooks";
-import { Modal, plural } from "./kit";
+import { Modal } from "./kit";
 
 export function Dialogs() {
   const workspace = useWorkspace();
@@ -172,7 +172,7 @@ function LinkPicker({
 }
 
 function Renamed({
-  dialog: { entity, from, to, count },
+  dialog: { entity, from, to, offer },
   onClose,
 }: {
   dialog: Extract<Dialog, { type: "renamed" }>;
@@ -180,26 +180,23 @@ function Renamed({
 }) {
   const store = useProjectStore();
   return (
-    <Modal title="Update the text too?" onClose={onClose}>
-      <p>
-        “{from}” is linked in {plural(count, "place")}. Change {count === 1 ? "it" : "them"} to “
-        {to}”?
-      </p>
+    <Modal title={offer.message} onClose={onClose}>
+      <p>{offer.detail}</p>
       <footer>
-        <button type="button" className="button" onClick={onClose}>
-          Leave the text
-        </button>
-        <button
-          type="button"
-          className="button primary"
-          autoFocus
-          onClick={() => {
-            store.renameMentions(entity, from, to);
-            onClose();
-          }}
-        >
-          Change to “{to}”
-        </button>
+        {offer.answers.toReversed().map(({ label, replace, recognise }, index, { length }) => (
+          <button
+            key={label}
+            type="button"
+            className={index === length - 1 ? "button primary" : "button"}
+            onClick={() => {
+              if (replace) store.renameMentions(entity, from, to);
+              if (recognise) store.project.edit(entity, (one) => one.addTo("aliases", from.trim()));
+              onClose();
+            }}
+          >
+            {label}
+          </button>
+        ))}
       </footer>
     </Modal>
   );
