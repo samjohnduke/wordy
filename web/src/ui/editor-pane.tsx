@@ -36,6 +36,7 @@ import { createEditor, type Editor } from "../editor/view";
 import { withKeys } from "../app/keys";
 import { prefs } from "../app/prefs";
 import type { OutlineNode } from "../app/outline";
+import { askAfterRename } from "../app/rename";
 import { isPage, type Workspace } from "../app/workspace";
 import {
   useCanWrite,
@@ -47,6 +48,7 @@ import {
 } from "./hooks";
 import { GoalInput } from "./goal-input";
 import { Icon, IconButton, Menu, number, plural, Ring, SavedInput } from "./kit";
+import { NameCard } from "./name-card";
 import { createItem, totalWords } from "./sidebar";
 
 export function NodePane({ id }: { id: NodeId }) {
@@ -95,13 +97,7 @@ function Heading({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
   const parent = useSnapshot((snapshot) => snapshot.outline.nodes.get(node.parent!));
   const { project } = store;
   const goal = node.goal ?? 0;
-  const renamed = (from: string, to: string) => {
-    if (node.kind !== "entity") return;
-    const count = project
-      .linkedMentions(node.id, from)
-      .reduce((sum, mention) => sum + mention.count, 0);
-    if (count) workspace.set({ dialog: { type: "renamed", entity: node.id, from, to, count } });
-  };
+  const renamed = (from: string, to: string) => askAfterRename(workspace, node.id, from, to);
   const header = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!workspace.takeUnnamed(node.id)) return;
@@ -286,12 +282,11 @@ function Body({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
         if (prefs.get().typewriter && (typed || moved)) centreCaret(created, scroller);
       },
       onComposing: (composing) => (composing ? room.hold() : room.release()),
-      onOpenEntity: (ids, event) => {
-        const [entity] = ids;
-        if (!entity) return;
-        if (event.shiftKey) return workspace.open(entity);
-        workspace.showPanel("reference");
-        workspace.set({ reference: entity });
+      onOpenEntity: (entities) => {
+        const { nodes } = workspace.store.snapshot.outline;
+        const [first, ...others] = entities.filter((entity) => nodes.has(entity));
+        if (others.length) workspace.set({ dialog: { type: "which", entities } });
+        else if (first) workspace.open(first);
       },
       onOpenComment: (comment) => {
         workspace.showPanel("comments");
@@ -330,6 +325,7 @@ function Body({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
         <style>{`.prose :is(${resolved}) { background: none; border-bottom: 0; }`}</style>
       )}
       <div ref={mount} />
+      <NameCard />
     </>
   );
 }

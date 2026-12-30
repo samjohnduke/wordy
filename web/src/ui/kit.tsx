@@ -31,9 +31,28 @@ const ICONS = {
   down: "M6 9l6 6 6-6",
   back: "M15 6l-6 6 6 6",
   focus: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5M9 12h6",
+  person: "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8",
+  place:
+    "M20 10c0 5-5.5 10.2-7.4 11.8a1 1 0 0 1-1.2 0C9.5 20.2 4 15 4 10a8 8 0 0 1 16 0M12 7a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
+  culture: "M3 7l9-5 9 5zM6 18v-7M10 18v-7M14 18v-7M18 18v-7M3 22h18",
+  system:
+    "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4M12 2v2M12 20v2M2 12h2M14 12h8M7 3.3l4 7M17 3.3l-1 1.8M20.7 7l-1.8 1M20.7 17l-1.8-1M17 20.7l-1-1.8M7 20.7l4-7M3.3 17l1.8-1M3.3 7l1.8 1",
+  object:
+    "M11 21.7a2 2 0 0 0 2 0l7-4a2 2 0 0 0 1-1.7V8a2 2 0 0 0-1-1.7l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.7zM12 22V12M3.3 7l8.7 5 8.7-5M7.5 4.3l9 5.1",
+  other: "M12 3l4.5 7h-9zM3 14h7v7H3zM17.5 14a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7",
   clear: "M7 5h12M13 5l-1.5 6M10 15l-1 4M4 4l16 16",
 } as const;
 export type IconName = keyof typeof ICONS;
+
+/** By template id, with the same pictures as the desktop app. */
+export const ENTITY_ICONS: Record<string, IconName> = {
+  character: "person",
+  location: "place",
+  culture: "culture",
+  system: "system",
+  object: "object",
+  custom: "other",
+};
 
 export const Icon = ({ name }: { name: IconName }) => (
   <svg viewBox="0 0 24 24" className="icon" aria-hidden="true">

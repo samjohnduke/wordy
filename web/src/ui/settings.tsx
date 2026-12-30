@@ -12,7 +12,8 @@ const READING_SHORTCUTS: [string, string][] = [
   [keys("Mod+P"), "Open anything"],
   [keys("Mod+Shift+F"), "Search the project"],
   [keys("Mod+F"), "Find on this page"],
-  [MAC ? "⌘-click" : "Ctrl+click", "Look up a name"],
+  [keys("Mod+J"), "Show a name’s card"],
+  [MAC ? "⌘-click" : "Ctrl+click", "Open a name’s page"],
   [keys("Mod+Shift+D"), "Focus mode"],
   [keys("Mod+Shift+Y"), "Typewriter scrolling"],
 ];

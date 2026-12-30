@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { keys } from "../app/keys";
-import { appearances, entitiesIn } from "../app/mentions";
+import { appearances, entitiesIn, placeOf } from "../app/mentions";
 import { liveNodes } from "../app/outline";
 import type { Panel } from "../app/workspace";
 import { isPage } from "../app/workspace";
@@ -18,12 +18,12 @@ import {
   useWorkspaceState,
 } from "./hooks";
 import { dateTime, IconButton, Modal, plural, SavedInput } from "./kit";
+import { usePicture } from "./picture";
 
 const PANELS: Record<Panel, string> = {
   sheet: "Sheet",
   comments: "Comments",
   versions: "Versions",
-  reference: "Reference",
 };
 
 export function SidePanel() {
@@ -47,12 +47,10 @@ export function SidePanel() {
         ))}
       </div>
       <div className="panel-body" role="tabpanel" aria-label={PANELS[panel]}>
-        {panel === "reference" ? (
-          <Reference />
+        {panel === "sheet" ? (
+          <SheetPanel open={open?.id} />
         ) : !open ? (
           <p className="quiet">Open something to see its {PANELS[panel].toLowerCase()}.</p>
-        ) : panel === "sheet" ? (
-          <Sheet key={open.id} id={open.id} />
         ) : panel === "comments" ? (
           <Comments key={open.id} id={open.id} />
         ) : (
@@ -63,15 +61,72 @@ export function SidePanel() {
   );
 }
 
-function useNode(id: NodeId) {
+function useNode(id: NodeId | undefined) {
   const store = useProjectStore();
   useSnapshot((snapshot) => snapshot.revision);
-  return store.project.node(id);
+  return id && store.project.node(id);
 }
 
-function Sheet({ id, readOnly = false }: { id: NodeId; readOnly?: boolean }) {
+/** What is kept in view, or else what is open. */
+function SheetPanel({ open }: { open: NodeId | undefined }) {
+  const workspace = useWorkspace();
+  const { reference, ownSheet } = useWorkspaceState((state) => state);
+  const kept = useNode(ownSheet ? undefined : reference);
+  if (kept && kept.id !== open) return <Kept key={kept.id} id={kept.id} />;
+  return (
+    <>
+      {open && <Sheet key={open} id={open} />}
+      <button
+        type="button"
+        className="button"
+        onClick={() => workspace.set({ dialog: { type: "reference" } })}
+      >
+        Choose something to keep in view
+      </button>
+    </>
+  );
+}
+
+function Kept({ id }: { id: NodeId }) {
+  const workspace = useWorkspace();
+  const node = useNode(id);
+  const words = useSnapshot((snapshot) => snapshot.words.get(id) ?? 0);
+  if (!node) return null;
+  return (
+    <>
+      <div className="inline">
+        <h2 className="gap">{node.title}</h2>
+        <IconButton
+          icon="close"
+          label="Close"
+          onClick={() => workspace.set({ reference: undefined })}
+        />
+      </div>
+      <div className="inline">
+        <button type="button" className="button" onClick={() => workspace.open(id)}>
+          Open
+        </button>
+        <button
+          type="button"
+          className="button"
+          onClick={() => workspace.set({ dialog: { type: "reference" } })}
+        >
+          Change
+        </button>
+      </div>
+      {node.kind === "entity" && <Sheet id={id} />}
+      {words > 0 && <ReferenceText id={id} />}
+      {hasBody(node.kind) && node.kind !== "entity" && (
+        <p className="quiet">{plural(words, "word")}</p>
+      )}
+    </>
+  );
+}
+
+function Sheet({ id }: { id: NodeId }) {
   const { project } = useProjectStore();
-  const canWrite = useCanWrite() && !readOnly;
+  const trashed = useSnapshot((snapshot) => snapshot.outline.nodes.get(id)?.trashed);
+  const canWrite = useCanWrite() && !trashed;
   const node = useNode(id);
   if (!node) return null;
   if (node.kind !== "entity")
@@ -151,10 +206,7 @@ function Cast({ id }: { id: NodeId }) {
       <ul className="links">
         {found.map(([entity, mentions]) => (
           <li key={entity}>
-            <button
-              type="button"
-              onClick={() => workspace.set({ panel: "reference", reference: entity })}
-            >
+            <button type="button" onClick={() => workspace.keepInView(entity)}>
               {outline.nodes.get(entity)?.title ?? "Deleted"}
               <small>{mentions.length}</small>
             </button>
@@ -178,10 +230,11 @@ function Appearances({ id }: { id: NodeId }) {
       <ul className="links">
         {found.map(({ node, text, mentions }) => {
           const { from, to } = mentions[0]!;
+          const place = placeOf(outline, node);
           return (
             <li key={node.id}>
               <button type="button" onClick={() => workspace.open(node.id, { from, to })}>
-                {node.title}
+                {place ? `${place}, ${node.title}` : node.title}
                 <small>{mentions.length}</small>
                 <q>{snippet(text, from, to)}</q>
               </button>
@@ -300,30 +353,12 @@ function Attachments({ id, canWrite }: { id: NodeId; canWrite: boolean }) {
   );
 }
 
-const PICTURES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"];
-
-function AttachmentView({ attachment: { name, path, mime } }: { attachment: Attachment }) {
+function AttachmentView({ attachment }: { attachment: Attachment }) {
+  const { name, path } = attachment;
   const store = useProjectStore();
   const workspace = useWorkspace();
   const available = useSnapshot((snapshot) => snapshot.room.assets.has(path));
-  const [url, setUrl] = useState<string>();
-  const picture = PICTURES.includes(mime);
-
-  useEffect(() => {
-    if (!picture || !available) return;
-    let made: string | undefined;
-    let gone = false;
-    store.download(path, mime).then(
-      (blob) => {
-        if (!gone) setUrl((made = URL.createObjectURL(blob)));
-      },
-      (error: unknown) => console.warn("Couldn't load attachment", error),
-    );
-    return () => {
-      gone = true;
-      if (made) URL.revokeObjectURL(made);
-    };
-  }, [store, path, mime, picture, available]);
+  const picture = usePicture(attachment);
 
   const save = () =>
     workspace.attempt(async () => {
@@ -337,7 +372,7 @@ function AttachmentView({ attachment: { name, path, mime } }: { attachment: Atta
     });
   return (
     <button type="button" disabled={!available} onClick={save} title={`Download ${name}`}>
-      {url && <img src={url} alt="" />}
+      {picture.state === "ready" && <img src={picture.url} alt="" />}
       {name}
       {!available && <small>Not available yet</small>}
     </button>
@@ -478,6 +513,7 @@ function Versions({ id }: { id: NodeId }) {
   const node = useNode(id);
   const [label, setLabel] = useState("");
   const [comparing, setComparing] = useState<Version>();
+  const [deleting, setDeleting] = useState<Version>();
   if (!node || !hasBody(node.kind)) return <p className="quiet">Only texts have versions.</p>;
   const versions = store.project.versions(id);
   return (
@@ -536,7 +572,7 @@ function Versions({ id }: { id: NodeId }) {
                   >
                     Restore
                   </button>
-                  <button type="button" onClick={() => store.project.removeVersion(version.id)}>
+                  <button type="button" onClick={() => setDeleting(version)}>
                     Delete
                   </button>
                 </>
@@ -548,6 +584,34 @@ function Versions({ id }: { id: NodeId }) {
       {comparing && (
         <Modal title={`Since “${comparing.label}”`} onClose={() => setComparing(undefined)}>
           <Difference version={comparing} />
+        </Modal>
+      )}
+      {deleting && (
+        <Modal
+          title={`Delete the version “${deleting.label}”?`}
+          onClose={() => setDeleting(undefined)}
+        >
+          <p>Your current text stays as it is. You can’t undo this.</p>
+          <footer>
+            <button
+              type="button"
+              className="button"
+              autoFocus
+              onClick={() => setDeleting(undefined)}
+            >
+              Keep it
+            </button>
+            <button
+              type="button"
+              className="button danger"
+              onClick={() => {
+                store.project.removeVersion(deleting.id);
+                setDeleting(undefined);
+              }}
+            >
+              Delete version
+            </button>
+          </footer>
         </Modal>
       )}
     </>
@@ -563,45 +627,12 @@ function Difference({ version }: { version: Version }) {
   const changed = spans.some((span) => span.kind);
   return (
     <div className="diff">
-      {!changed && <p className="quiet">Nothing has changed.</p>}
+      {!changed && <p className="quiet">Nothing has changed since this version.</p>}
       {spans.map((span, index) => {
         const Tag = span.kind ?? "span";
         return <Tag key={index}>{span.text}</Tag>;
       })}
     </div>
-  );
-}
-
-function Reference() {
-  const workspace = useWorkspace();
-  const id = useWorkspaceState((state) => state.reference);
-  const node = useNode(id ?? ("" as NodeId));
-  const words = useSnapshot((snapshot) => (id ? snapshot.words.get(id) : undefined));
-  const choose = (
-    <button
-      type="button"
-      className="button"
-      onClick={() => workspace.set({ dialog: { type: "reference" } })}
-    >
-      {node ? "Change" : "Choose something to keep in view"}
-    </button>
-  );
-  if (!node || !id) return choose;
-  return (
-    <>
-      <h2>{node.title}</h2>
-      <div className="inline">
-        <button type="button" className="button" onClick={() => workspace.open(id)}>
-          Open
-        </button>
-        {choose}
-      </div>
-      {node.kind === "entity" && <Sheet id={id} readOnly />}
-      {words ? <ReferenceText id={id} /> : null}
-      {hasBody(node.kind) && node.kind !== "entity" && (
-        <p className="quiet">{plural(words ?? 0, "word")}</p>
-      )}
-    </>
   );
 }
 

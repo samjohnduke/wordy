@@ -2,18 +2,20 @@ import type { NodeId, Space } from "../doc/schema";
 import type { Editor } from "../editor/view";
 import { type Place, Places } from "./places";
 import { prefs, readStored, store } from "./prefs";
+import type { RenameOffer } from "./rename";
 import type { ProjectStore } from "./store";
 
 export type Page = "home" | "settings";
 export type ViewId = Page | NodeId;
-export type Panel = "sheet" | "comments" | "versions" | "reference";
+export type Panel = "sheet" | "comments" | "versions";
 export type Section = Space | "search";
 
 export type Dialog =
   | { type: "open" }
   | { type: "link"; range?: { from: number; to: number } }
   | { type: "reference" }
-  | { type: "renamed"; entity: NodeId; from: string; to: string; count: number }
+  | { type: "which"; entities: NodeId[] }
+  | { type: "renamed"; entity: NodeId; from: string; to: string; offer: RenameOffer }
   | { type: "delete"; node: NodeId };
 
 export interface WorkspaceState {
@@ -25,6 +27,8 @@ export interface WorkspaceState {
   find: "closed" | "find" | "replace";
   focus: boolean;
   reference: NodeId | undefined;
+  /** Whether the sheet tab shows what is open rather than `reference`. */
+  ownSheet: boolean;
   /** The comment being looked at, and whether its text is being written. */
   comment: { id: string; editing: boolean } | undefined;
   notice: string | undefined;
@@ -61,6 +65,7 @@ export class Workspace {
       find: "closed",
       focus: false,
       reference: undefined,
+      ownSheet: false,
       comment: undefined,
       notice: undefined,
       editorTick: 0,
@@ -106,6 +111,7 @@ export class Workspace {
       tabs,
       find: "closed",
       comment: undefined,
+      ownSheet: node?.kind === "entity",
       ...(node && this.state.section !== "search" ? { section: node.space } : {}),
     });
   }
@@ -192,6 +198,11 @@ export class Workspace {
   showPanel(panel: Panel) {
     prefs.set({ [this.panelPref]: true });
     this.set({ panel, focus: false });
+  }
+
+  keepInView(reference: NodeId) {
+    this.showPanel("sheet");
+    this.set({ reference, ownSheet: false });
   }
 
   notify(notice: string) {

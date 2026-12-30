@@ -23,7 +23,7 @@ export interface EditorOptions {
   onWriting?: () => void;
   onUpdate?: (view: EditorView, change: { typed: boolean; moved: boolean }) => void;
   onComposing?: (composing: boolean) => void;
-  onOpenEntity: (ids: NodeId[], event: MouseEvent) => void;
+  onOpenEntity: (ids: NodeId[]) => void;
   onOpenComment?: (id: string) => void;
 }
 
@@ -93,7 +93,7 @@ export function createEditor(mount: HTMLElement, options: EditorOptions) {
       const mention = target.closest<HTMLElement>("[data-entities]")?.dataset.entities;
       const entities = link ? [link] : mention?.split(" ");
       if (!entities) return false;
-      options.onOpenEntity(entities as NodeId[], event);
+      options.onOpenEntity(entities as NodeId[]);
       return true;
     },
     transformPastedText: (text) => text.normalize("NFC"),

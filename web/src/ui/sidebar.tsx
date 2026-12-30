@@ -16,6 +16,7 @@ import { queryPattern } from "../editor/annotations";
 import { descend, matchesFilter, unfoldTo, type Outline, type OutlineNode } from "../app/outline";
 import { readStored, store as remember } from "../app/prefs";
 import { searchProject } from "../app/search";
+import { askAfterRename } from "../app/rename";
 import type { Workspace } from "../app/workspace";
 import {
   useCanWrite,
@@ -24,7 +25,7 @@ import {
   useWorkspace,
   useWorkspaceState,
 } from "./hooks";
-import { Icon, Menu, type MenuItem, number, StatusMark } from "./kit";
+import { ENTITY_ICONS, Icon, Menu, type MenuItem, number, StatusMark } from "./kit";
 
 export function totalWords(outline: Outline, words: ReadonlyMap<NodeId, number>, id: NodeId) {
   let sum = words.get(id) ?? 0;
@@ -317,15 +318,8 @@ function Row({
     setRenaming(undefined);
     const next = title.trim();
     if (!next || next === node.title) return;
-    const count =
-      node.kind === "entity"
-        ? project.linkedMentions(id, node.title).reduce((sum, one) => sum + one.count, 0)
-        : 0;
     store.rename(id, next);
-    if (count)
-      workspace.set({
-        dialog: { type: "renamed", entity: id, from: node.title, to: next, count },
-      });
+    askAfterRename(workspace, id, node.title, next);
   };
 
   return (
@@ -397,6 +391,10 @@ function Row({
         >
           <Icon name="chevron" />
         </button>
+      ) : node.kind === "entity" ? (
+        <span className="entity-type">
+          <Icon name={ENTITY_ICONS[templateById(node.template).id]!} />
+        </span>
       ) : (
         <StatusMark status={node.space === "manuscript" ? node.status : undefined} />
       )}

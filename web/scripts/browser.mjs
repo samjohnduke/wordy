@@ -200,7 +200,7 @@ export class Page {
     return this.eval(`(${this.locate(find)})?.textContent`);
   }
 
-  async click(find, { button = "left", count = 1, modifiers = 0 } = {}) {
+  async hover(find) {
     await this.see(find);
     const at = await this.eval(`(() => {
       const el = ${this.locate(find)};
@@ -209,6 +209,11 @@ export class Page {
       return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     })()`);
     await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
+    return at;
+  }
+
+  async click(find, { button = "left", count = 1, modifiers = 0 } = {}) {
+    const at = await this.hover(find);
     for (let clickCount = 1; clickCount <= count; clickCount++) {
       const event = { ...at, button, clickCount, modifiers };
       await this.send("Input.dispatchMouseEvent", { type: "mousePressed", ...event });

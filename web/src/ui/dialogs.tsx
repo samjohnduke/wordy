@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useMemo, useState } from "react";
+import { type KeyboardEvent, useCallback, useMemo, useState } from "react";
 import { liveNodes, type OutlineNode, trail } from "../app/outline";
 import type { Dialog } from "../app/workspace";
 import { KIND_LABELS, SPACE_LABELS, templateById } from "../doc/schema";
@@ -10,7 +10,7 @@ import {
   useWorkspace,
   useWorkspaceState,
 } from "./hooks";
-import { Modal, plural } from "./kit";
+import { Modal } from "./kit";
 
 export function Dialogs() {
   const workspace = useWorkspace();
@@ -23,14 +23,12 @@ export function Dialogs() {
     return (
       <Picker
         title="Keep in view"
-        onPick={(node) => {
-          workspace.showPanel("reference");
-          workspace.set({ reference: node.id });
-        }}
+        onPick={(node) => workspace.keepInView(node.id)}
         onClose={close}
       />
     );
   if (dialog.type === "link") return <LinkPicker dialog={dialog} onClose={close} />;
+  if (dialog.type === "which") return <Which dialog={dialog} onClose={close} />;
   if (dialog.type === "renamed") return <Renamed dialog={dialog} onClose={close} />;
   return <Delete dialog={dialog} onClose={close} />;
 }
@@ -171,8 +169,27 @@ function LinkPicker({
   );
 }
 
+function Which({
+  dialog: { entities },
+  onClose,
+}: {
+  dialog: Extract<Dialog, { type: "which" }>;
+  onClose: () => void;
+}) {
+  const workspace = useWorkspace();
+  const filter = useCallback((node: OutlineNode) => entities.includes(node.id), [entities]);
+  return (
+    <Picker
+      title="Which one?"
+      filter={filter}
+      onPick={(node) => workspace.open(node.id)}
+      onClose={onClose}
+    />
+  );
+}
+
 function Renamed({
-  dialog: { entity, from, to, count },
+  dialog: { entity, from, to, offer },
   onClose,
 }: {
   dialog: Extract<Dialog, { type: "renamed" }>;
@@ -180,26 +197,23 @@ function Renamed({
 }) {
   const store = useProjectStore();
   return (
-    <Modal title="Update the text too?" onClose={onClose}>
-      <p>
-        “{from}” is linked in {plural(count, "place")}. Change {count === 1 ? "it" : "them"} to “
-        {to}”?
-      </p>
+    <Modal title={offer.message} onClose={onClose}>
+      <p>{offer.detail}</p>
       <footer>
-        <button type="button" className="button" onClick={onClose}>
-          Leave the text
-        </button>
-        <button
-          type="button"
-          className="button primary"
-          autoFocus
-          onClick={() => {
-            store.renameMentions(entity, from, to);
-            onClose();
-          }}
-        >
-          Change to “{to}”
-        </button>
+        {offer.answers.toReversed().map(({ label, replace, recognise }, index, { length }) => (
+          <button
+            key={label}
+            type="button"
+            className={index === length - 1 ? "button primary" : "button"}
+            onClick={() => {
+              if (replace) store.renameMentions(entity, from, to);
+              if (recognise) store.project.edit(entity, (one) => one.addTo("aliases", from.trim()));
+              onClose();
+            }}
+          >
+            {label}
+          </button>
+        ))}
       </footer>
     </Modal>
   );
