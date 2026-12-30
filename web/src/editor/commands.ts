@@ -329,7 +329,8 @@ export function editingPlugins(actions: EditorActions): Plugin[] {
       "Mod-Alt-1": setBlock("h1"),
       "Mod-Alt-2": setBlock("h2"),
       "Mod-Alt-3": setBlock("h3"),
-      "Mod-Shift-q": setBlock("quote"),
+      // Shift-Mod-Q logs out of a Mac and closes some browsers elsewhere.
+      "Mod-Alt-4": setBlock("quote"),
       "Mod-Shift-Enter": insertSceneBreak,
       "Mod-k": call(() => actions.pickLink()),
       "Mod-Shift-l": removeLink,

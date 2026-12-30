@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { MAC, withKeys } from "../app/keys";
 import { thisDevice } from "../app/session";
 import { prefs } from "../app/prefs";
 import type { Section, Workspace } from "../app/workspace";
@@ -96,7 +97,7 @@ const SECTIONS: { section: Section; label: string; icon: IconName }[] = [
   { section: "manuscript", label: "Manuscript", icon: "manuscript" },
   { section: "world", label: "World", icon: "world" },
   { section: "notes", label: "Notes", icon: "notes" },
-  { section: "search", label: "Search (⇧⌘F)", icon: "search" },
+  { section: "search", label: withKeys("Search", "Mod+Shift+F"), icon: "search" },
 ];
 
 function Rail() {
@@ -110,7 +111,7 @@ function Rail() {
       </a>
       <IconButton
         icon="home"
-        label="Home (⌘0)"
+        label={withKeys("Home", "Mod+0")}
         pressed={view === "home"}
         onClick={() => workspace.open("home")}
       />
@@ -131,7 +132,7 @@ function Rail() {
       <span className="gap" />
       <IconButton
         icon="settings"
-        label="Settings (⌘,)"
+        label={withKeys("Settings", "Mod+,")}
         pressed={view === "settings"}
         onClick={() => workspace.open("settings")}
       />
@@ -230,7 +231,8 @@ function shortcut(workspace: Workspace, event: KeyboardEvent) {
   if (event.defaultPrevented && !writing) return;
   if (event.key === "Escape" && workspace.state.focus && !workspace.state.dialog)
     return workspace.set({ focus: false });
-  if (!event.metaKey && !event.ctrlKey) return;
+  // On a Mac, Ctrl with a letter moves the caret or deletes.
+  if (!(MAC ? event.metaKey : event.ctrlKey)) return;
   const find = (mode: "find" | "replace") => () => {
     if (workspace.editor) workspace.set({ find: mode });
   };
@@ -242,8 +244,8 @@ function shortcut(workspace: Workspace, event: KeyboardEvent) {
   const actions: Record<string, () => void> = {
     KeyP: () => workspace.set({ dialog: { type: "open" } }),
     KeyF: find("find"),
-    KeyH: find("replace"),
-    "Alt+KeyF": find("replace"),
+    // Cmd-H hides the browser.
+    [MAC ? "Alt+KeyF" : "KeyH"]: find("replace"),
     KeyG: step(1),
     "Shift+KeyG": step(-1),
     "Shift+KeyF": () => {

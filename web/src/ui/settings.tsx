@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { keys, MAC } from "../app/keys";
 import { DEFAULT_PREFS, prefs, type Theme } from "../app/prefs";
 import { useCanWrite, usePrefs, useProjectStore, useSnapshot, useWorkspace } from "./hooks";
 
@@ -7,19 +8,23 @@ const THEMES: Record<Theme, string> = {
   light: "Light",
   dark: "Dark",
 };
-const SHORTCUTS: [string, string][] = [
-  ["⌘P", "Open anything"],
-  ["⇧⌘F", "Search the project"],
-  ["⌘F, ⌥⌘F", "Find, replace"],
-  ["⌘K or [[", "Link a character or place"],
-  ["⌘-click", "Look up a name"],
-  ["⇧⌘M", "Comment"],
-  ["⇧⌘↩ or ***", "Scene break"],
-  ["⌥⌘0 to ⌥⌘3", "Paragraph and headings"],
-  ["⇧⌘Q", "Quote"],
-  ["⇧⌘H", "Highlight"],
-  ["⇧⌘D", "Focus mode"],
-  ["⇧⌘Y", "Typewriter scrolling"],
+const READING_SHORTCUTS: [string, string][] = [
+  [keys("Mod+P"), "Open anything"],
+  [keys("Mod+Shift+F"), "Search the project"],
+  [keys("Mod+F"), "Find on this page"],
+  [MAC ? "⌘-click" : "Ctrl+click", "Look up a name"],
+  [keys("Mod+Shift+D"), "Focus mode"],
+  [keys("Mod+Shift+Y"), "Typewriter scrolling"],
+];
+const WRITING_SHORTCUTS: [string, string][] = [
+  [keys(MAC ? "Mod+Alt+F" : "Mod+H"), "Replace on this page"],
+  [`${keys("Mod+K")} or [[`, "Link a character or place"],
+  [keys("Mod+Shift+M"), "Comment"],
+  [`${keys("Mod+Shift+Enter")} or ***`, "Scene break"],
+  [keys("Mod+Alt+0"), "Paragraph"],
+  [`${keys("Mod+Alt+1")} / 2 / 3`, "Headings"],
+  [keys("Mod+Alt+4"), "Quote"],
+  [keys("Mod+Shift+H"), "Highlight"],
 ];
 
 export function Settings() {
@@ -158,12 +163,11 @@ export function Settings() {
         </section>
         <section>
           <h2>Shortcuts</h2>
-          <p className="quiet">On Windows and Linux, use Ctrl for ⌘ and Alt for ⌥.</p>
           <dl className="shortcuts">
-            {SHORTCUTS.map(([keys, does]) => (
-              <div key={keys}>
+            {[...READING_SHORTCUTS, ...(canWrite ? WRITING_SHORTCUTS : [])].map(([chord, does]) => (
+              <div key={chord}>
                 <dt>
-                  <kbd>{keys}</kbd>
+                  <kbd>{chord}</kbd>
                 </dt>
                 <dd>{does}</dd>
               </div>

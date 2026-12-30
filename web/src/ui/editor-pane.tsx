@@ -33,6 +33,7 @@ import {
 } from "../editor/commands";
 import { schema } from "../editor/schema";
 import { createEditor, type Editor } from "../editor/view";
+import { withKeys } from "../app/keys";
 import { prefs } from "../app/prefs";
 import type { OutlineNode } from "../app/outline";
 import { isPage, type Workspace } from "../app/workspace";
@@ -418,11 +419,11 @@ const BLOCK_LABELS: Record<Block, string> = {
   break: "Scene break",
 };
 const FORMAT_KEYS: Record<Format, { label: string; keys: string; sample: string }> = {
-  bold: { label: "Bold", keys: "⌘B", sample: "B" },
-  italic: { label: "Italic", keys: "⌘I", sample: "I" },
-  underline: { label: "Underline", keys: "⌘U", sample: "U" },
-  strike: { label: "Strikethrough", keys: "⇧⌘X", sample: "S" },
-  smallcaps: { label: "Small caps", keys: "⇧⌘K", sample: "Aa" },
+  bold: { label: "Bold", keys: "Mod+B", sample: "B" },
+  italic: { label: "Italic", keys: "Mod+I", sample: "I" },
+  underline: { label: "Underline", keys: "Mod+U", sample: "U" },
+  strike: { label: "Strikethrough", keys: "Mod+Shift+X", sample: "S" },
+  smallcaps: { label: "Small caps", keys: "Mod+Shift+K", sample: "Aa" },
 };
 
 function Toolbar({ node }: { node: NodeId }) {
@@ -468,7 +469,7 @@ function Toolbar({ node }: { node: NodeId }) {
             type="button"
             className={`icon-button sample ${format}`}
             aria-label={label}
-            title={`${label} (${keys})`}
+            title={withKeys(label, keys)}
             aria-pressed={marks.some((mark) => mark.type.name === format)}
             onClick={() => run(toggleFormat(format))}
           >
@@ -498,16 +499,24 @@ function Toolbar({ node }: { node: NodeId }) {
       <span className="divider" />
       <IconButton
         icon="link"
-        label="Link a character or place (⌘K)"
+        label={withKeys("Link a character or place", "Mod+K")}
         onClick={() => workspace.set({ dialog: { type: "link" } })}
       />
       <IconButton
         icon="comment"
-        label="Comment (⇧⌘M)"
+        label={withKeys("Comment", "Mod+Shift+M")}
         onClick={() => startComment(workspace, node)}
       />
-      <IconButton icon="break" label="Scene break (⇧⌘↩)" onClick={() => run(insertSceneBreak)} />
-      <IconButton icon="clear" label="Clear formatting (⌘\)" onClick={() => run(clearFormatting)} />
+      <IconButton
+        icon="break"
+        label={withKeys("Scene break", "Mod+Shift+Enter")}
+        onClick={() => run(insertSceneBreak)}
+      />
+      <IconButton
+        icon="clear"
+        label={withKeys("Clear formatting", "Mod+\\")}
+        onClick={() => run(clearFormatting)}
+      />
     </div>
   );
 }
@@ -567,8 +576,16 @@ function FindBar({ canWrite }: { canWrite: boolean }) {
         }}
       />
       <output>{replaced ? `Replaced ${replaced}` : text && found}</output>
-      <IconButton icon="up" label="Previous match (⇧⌘G)" onClick={() => stepMatch(view, -1)} />
-      <IconButton icon="down" label="Next match (⌘G)" onClick={() => stepMatch(view, 1)} />
+      <IconButton
+        icon="up"
+        label={withKeys("Previous match", "Mod+Shift+G")}
+        onClick={() => stepMatch(view, -1)}
+      />
+      <IconButton
+        icon="down"
+        label={withKeys("Next match", "Mod+G")}
+        onClick={() => stepMatch(view, 1)}
+      />
       <button
         type="button"
         className="icon-button"
@@ -665,7 +682,7 @@ export function Tabs() {
         <button
           type="button"
           className="pick"
-          title="Focus mode (⇧⌘D)"
+          title={withKeys("Focus mode", "Mod+Shift+D")}
           onClick={() => {
             workspace.set({ focus: true });
             workspace.editor?.view.focus();
