@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use anyhow::Result;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::Panel;
@@ -18,11 +19,12 @@ use crate::app::{
     SharedProject, SidebarActivate, SidebarBack, SidebarDown, SidebarLeft, SidebarRename, SidebarRight, SidebarTrash,
     SidebarUp, SIDEBAR_CONTEXT,
 };
+use crate::panels::empty::first_page;
 use crate::panels::settings::{Section, SettingsPanel};
 use crate::{describe, icons};
 
 pub enum SidebarEvent {
-    /// Open a node with a body in an editor tab.
+    /// Open a node with text, or a page, in an editor tab.
     Open(TreeID),
     /// Titles, order, or metadata changed.
     Changed,
@@ -51,12 +53,14 @@ enum Place {
 }
 
 /// Where a new `kind` made at `anchor` goes. Chapters sit side by side: one
-/// made from a chapter, or from a scene in it, follows that chapter.
+/// made from a chapter, or from a scene in it, follows that chapter. Acts sit
+/// side by side at the top level.
 fn place(project: &Project, anchor: TreeID, kind: NodeKind) -> Place {
-    if kind == NodeKind::Chapter {
+    if matches!(kind, NodeKind::Chapter | NodeKind::Act) {
         let mut at = Some(anchor);
         while let Some(node) = at.and_then(|id| project.node(id).ok()) {
-            if node.kind() == NodeKind::Chapter {
+            let top_level = node.parent() == Some(project.root(node.space()));
+            if node.kind() == NodeKind::Chapter && kind == NodeKind::Chapter || top_level && kind == NodeKind::Act {
                 return Place::After(node.id);
             }
             at = node.parent();
@@ -69,9 +73,59 @@ fn place(project: &Project, anchor: TreeID, kind: NodeKind) -> Place {
     }
 }
 
+/// What can be made in `space`, in menu order. New Item makes the first.
+fn new_kinds(space: Space) -> &'static [NodeKind] {
+    match space {
+        Space::Manuscript => &[NodeKind::Chapter, NodeKind::Scene, NodeKind::Act],
+        Space::World => &[NodeKind::Entity, NodeKind::Folder],
+        Space::Notes => &[NodeKind::Note, NodeKind::Folder],
+    }
+}
+
+/// What the menu on `id` calls making a `kind` from it.
+fn new_label(project: &Project, id: TreeID, kind: NodeKind) -> &'static str {
+    let in_chapter = kind == NodeKind::Scene && project.node(id).is_ok_and(|n| n.kind() == NodeKind::Chapter);
+    match (in_chapter, needs_a_scene(project, id)) {
+        (true, true) => "Start writing",
+        (true, false) => "Add scene",
+        _ => kind.default_title(),
+    }
+}
+
+/// Make a `kind` at `place`. Scenes start without a name, and a chapter with
+/// the scene its text goes in.
+fn make(project: &Project, place: Place, kind: NodeKind) -> Result<TreeID> {
+    match (kind, place) {
+        (NodeKind::Chapter, Place::Inside(parent)) => project.create_chapter(parent),
+        (NodeKind::Chapter, Place::After(sibling)) => project.create_chapter_after(sibling),
+        (NodeKind::Scene, Place::Inside(parent)) => project.add_scene(parent),
+        (NodeKind::Scene, Place::After(sibling)) => project.add_scene_after(sibling),
+        (_, Place::Inside(parent)) => project.create_node(parent, kind, kind.default_title()),
+        (_, Place::After(sibling)) => project.create_node_after(sibling, kind, kind.default_title()),
+    }
+}
+
+/// A chapter with nothing in it yet to write in.
+fn needs_a_scene(project: &Project, id: TreeID) -> bool {
+    project.node(id).is_ok_and(|n| n.kind() == NodeKind::Chapter) && project.children(id).is_empty()
+}
+
+/// What `id` holds, as the author sees it: a page is one item.
+fn children_shown(project: &Project, id: TreeID) -> Vec<TreeID> {
+    if project.page_scene(id).is_some() {
+        return Vec::new();
+    }
+    project.children(id)
+}
+
+/// Whether `id` has rows of its own to fold away. A page has none.
+fn folds(project: &Project, id: TreeID) -> bool {
+    project.node(id).is_ok_and(|n| n.kind().is_container()) && project.page_scene(id).is_none()
+}
+
 /// The rows under `parent`, top to bottom, leaving out what is folded away.
 fn unfolded_rows(project: &Project, parent: TreeID, collapsed: &HashSet<TreeID>, out: &mut Vec<TreeID>) {
-    for child in project.children(parent) {
+    for child in children_shown(project, parent) {
         out.push(child);
         if !collapsed.contains(&child) {
             unfolded_rows(project, child, collapsed, out);
@@ -123,9 +177,12 @@ fn new_title(template: Template) -> String {
 
 /// What to say before `id` and everything inside it is deleted for good.
 fn delete_warning(project: &Project, id: TreeID) -> Option<(String, String)> {
-    let title = project.node(id).ok()?.title();
+    project.node(id).ok()?;
+    let title = project.full_title(id);
     let mut inside = 0;
-    project.walk(id, &mut |_, _| inside += 1);
+    project.walk(id, &mut |id, _| {
+        inside += usize::from(project.page_chapter(id).is_none())
+    });
     let detail = match inside {
         0 => "You can't undo this.".to_string(),
         1 => "The 1 item inside it goes too. You can't undo this.".to_string(),
@@ -157,6 +214,11 @@ impl Render for DragNode {
     }
 }
 
+/// Only a scene can join a page. A chapter dropped in one would bury the page's text.
+fn can_drop_into(project: &Project, dragged: TreeID, target: TreeID) -> bool {
+    project.page_scene(target).is_none() || project.node(dragged).is_ok_and(|n| n.kind() == NodeKind::Scene)
+}
+
 /// Where a dragged row would land relative to the row under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DropZone {
@@ -174,8 +236,13 @@ enum AfterNaming {
     Stay,
 }
 
-fn after_naming(created: bool, has_body: bool, still_focused: bool) -> AfterNaming {
-    if created && has_body {
+fn after_naming(naming: Naming, has_text: bool, still_focused: bool) -> AfterNaming {
+    let open = match naming {
+        Naming::New => true,
+        Naming::NewAndOpen => still_focused,
+        Naming::Old => false,
+    };
+    if open && has_text {
         AfterNaming::Open
     } else if still_focused {
         AfterNaming::FocusTree
@@ -184,10 +251,29 @@ fn after_naming(created: bool, has_body: bool, still_focused: bool) -> AfterNami
     }
 }
 
+/// The title `typed` for `id` leaves it with. Nothing typed keeps the one it
+/// has, except on a scene that goes back to its number.
+fn title_to_save(project: &Project, id: TreeID, typed: &str) -> Option<String> {
+    let title = project.node(id).ok()?.title();
+    let typed = typed.trim();
+    if typed == title || (typed.is_empty() && !project.can_be_untitled(id)) {
+        return None;
+    }
+    Some(typed.to_string())
+}
+
+/// What a name box is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Naming {
+    Old,
+    New,
+    /// A new page, open behind the name box.
+    NewAndOpen,
+}
+
 struct Rename {
     id: TreeID,
-    /// Naming a new item rather than renaming an old one.
-    created: bool,
+    naming: Naming,
     input: Entity<InputState>,
     _sub: Subscription,
 }
@@ -198,6 +284,8 @@ pub struct SidebarPanel {
     selected: Option<TreeID>,
     collapsed: HashSet<TreeID>,
     rename: Option<Rename>,
+    /// A new chapter to name. Its tab takes the keyboard when it opens, so the box waits for that.
+    name_once_open: Option<TreeID>,
     /// Row under a dragged node and where it would drop.
     drop_hint: Option<(TreeID, DropZone)>,
     show_trash: bool,
@@ -234,6 +322,7 @@ impl SidebarPanel {
             selected: None,
             collapsed: HashSet::new(),
             rename: None,
+            name_once_open: None,
             drop_hint: None,
             show_trash: false,
             search,
@@ -417,8 +506,15 @@ impl SidebarPanel {
         }
     }
 
+    /// The selected item. What was picked may have become a page's scene, or
+    /// stopped being one, since.
+    fn selection(&self) -> Option<TreeID> {
+        self.selected.map(|id| self.project.project.item(id))
+    }
+
     /// Select `id` and scroll to it, leaving folded items folded.
     pub fn select(&mut self, id: Option<TreeID>, cx: &mut Context<Self>) {
+        let id = id.map(|id| self.project.project.item(id));
         self.selected = id;
         self.scroll_to = id;
         cx.notify();
@@ -428,7 +524,8 @@ impl SidebarPanel {
     /// the list only moves when the change came from elsewhere.
     pub fn follow(&mut self, id: TreeID, cx: &mut Context<Self>) {
         let hold_still = std::mem::take(&mut self.hold_still);
-        if self.selected == Some(id) {
+        let id = self.project.project.item(id);
+        if self.selection() == Some(id) {
             return;
         }
         if hold_still {
@@ -439,6 +536,14 @@ impl SidebarPanel {
         }
     }
 
+    /// The page `id` has opened and taken the keyboard: name it if it is new.
+    pub fn name_if_new(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.project.project.item(id);
+        if self.name_once_open.take() == Some(id) {
+            self.begin_rename(id, Naming::NewAndOpen, window, cx);
+        }
+    }
+
     pub fn hold_still(&mut self) {
         self.hold_still = true;
     }
@@ -446,6 +551,7 @@ impl SidebarPanel {
     /// Select `id`, unfold it and every ancestor so the row and its children
     /// show, and scroll to it.
     pub fn reveal(&mut self, id: TreeID, cx: &mut Context<Self>) {
+        let id = self.project.project.item(id);
         if unfold_to(&self.project.project, id, &mut self.collapsed) {
             cx.emit(SidebarEvent::LayoutChanged);
         }
@@ -507,7 +613,7 @@ impl SidebarPanel {
 
     /// The selected item, if its row is on show for keys to act on.
     fn selected_row(&self) -> Option<TreeID> {
-        self.selected.filter(|id| self.visible_rows().contains(id))
+        self.selection().filter(|id| self.visible_rows().contains(id))
     }
 
     /// Scroll to the item waiting for it, if the tree shows its row.
@@ -538,7 +644,7 @@ impl SidebarPanel {
         if rows.is_empty() {
             return;
         }
-        let ix = self.selected.and_then(|s| rows.iter().position(|r| *r == s));
+        let ix = self.selection().and_then(|s| rows.iter().position(|r| *r == s));
         let next = match ix {
             Some(i) => (i as isize + delta).clamp(0, rows.len() as isize - 1) as usize,
             None if delta > 0 => 0,
@@ -565,7 +671,7 @@ impl SidebarPanel {
         let Some(id) = self.selected_row() else { return };
         let p = &self.project.project;
         let Ok(node) = p.node(id) else { return };
-        if node.kind().is_container() && !self.collapsed.contains(&id) && !p.children(id).is_empty() {
+        if !self.collapsed.contains(&id) && !children_shown(p, id).is_empty() {
             self.set_folded(id, true, cx);
         } else if let Some(parent) = node.parent() {
             let parent_is_root = p
@@ -587,8 +693,7 @@ impl SidebarPanel {
         }
         let Some(id) = self.selected_row() else { return };
         let p = &self.project.project;
-        let Ok(node) = p.node(id) else { return };
-        if !node.kind().is_container() {
+        if !folds(p, id) {
             return;
         }
         if self.collapsed.contains(&id) {
@@ -609,10 +714,7 @@ impl SidebarPanel {
             return;
         }
         let Some(id) = self.selected_row() else { return };
-        let Ok(node) = self.project.project.node(id) else {
-            return;
-        };
-        if node.kind().is_container() {
+        if folds(&self.project.project, id) {
             self.toggle_folded(id, cx);
         } else {
             self.activate(id, cx);
@@ -621,7 +723,7 @@ impl SidebarPanel {
 
     fn on_back(&mut self, _: &SidebarBack, window: &mut Window, cx: &mut Context<Self>) {
         if self.rename.is_some() {
-            cx.propagate();
+            self.cancel_rename(window, cx);
             return;
         }
         if !self.query.is_empty() {
@@ -637,7 +739,7 @@ impl SidebarPanel {
             return;
         }
         if let Some(id) = self.selected_row() {
-            self.begin_rename(id, false, window, cx);
+            self.begin_rename(id, Naming::Old, window, cx);
         }
     }
 
@@ -665,45 +767,43 @@ impl SidebarPanel {
         cx.notify();
     }
 
-    /// The kinds a user may create in this space: (leaf, container).
-    fn kinds(&self) -> (NodeKind, NodeKind) {
-        match self.space {
-            Space::Manuscript => (NodeKind::Scene, NodeKind::Chapter),
-            Space::World => (NodeKind::Entity, NodeKind::Folder),
-            Space::Notes => (NodeKind::Note, NodeKind::Folder),
-        }
-    }
-
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.project.project.commit_meta();
         cx.emit(SidebarEvent::Changed);
         cx.notify();
     }
 
-    /// Create the space's leaf kind next to the selection (or at the root).
+    /// Create what this space is mostly made of, next to the selection.
     pub fn new_leaf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_by_selection(new_kinds(self.space)[0], window, cx);
+    }
+
+    fn new_by_selection(&mut self, kind: NodeKind, window: &mut Window, cx: &mut Context<Self>) {
+        let anchor = creation_anchor(&self.project.project, self.selection(), self.space);
+        self.create(anchor, kind, window, cx);
+    }
+
+    /// The header's button: a folder at the top level.
+    fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.project.project.root(self.space);
+        self.create(root, NodeKind::Folder, window, cx);
+    }
+
+    /// Start a book with nothing to write in yet.
+    pub fn start_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.read_only() {
             return;
         }
-        let (leaf, _) = self.kinds();
-        let anchor = creation_anchor(&self.project.project, self.selected, self.space);
-        self.create(anchor, leaf, window, cx);
-    }
-
-    /// The header's button: a chapter goes by the selection, a folder at the
-    /// top level.
-    fn new_container(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (_, container) = self.kinds();
-        let project = &self.project.project;
-        let anchor = match container {
-            NodeKind::Chapter => creation_anchor(project, self.selected, self.space),
-            _ => project.root(self.space),
-        };
-        self.create(anchor, container, window, cx);
+        self.finish_rename(true, cx);
+        match first_page(&self.project.project) {
+            Ok(Some(chapter)) => self.show_new(chapter, NodeKind::Chapter, window, cx),
+            Ok(None) => {}
+            Err(e) => tracing::error!("start writing: {e:#}"),
+        }
     }
 
     /// Create something of this type in World, beside the selection.
-    fn new_of_type(&mut self, template: Template, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn new_of_type(&mut self, template: Template, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.read_only() {
             return;
         }
@@ -719,7 +819,17 @@ impl SidebarPanel {
             tracing::error!("set type: {e:#}");
         }
         self.changed(cx);
-        self.begin_rename(id, true, window, cx);
+        self.begin_rename(id, Naming::New, window, cx);
+    }
+
+    /// The + menu in the manuscript.
+    fn new_menu(this: &WeakEntity<Self>, menu: PopupMenu) -> PopupMenu {
+        new_kinds(Space::Manuscript).iter().fold(menu, |menu, kind| {
+            let this = this.clone();
+            menu.item(PopupMenuItem::new(kind.default_title()).on_click(move |_, window, cx| {
+                this.update(cx, |s, cx| s.new_by_selection(*kind, window, cx)).ok();
+            }))
+        })
     }
 
     /// The + menu in World: one entry per type.
@@ -736,39 +846,49 @@ impl SidebarPanel {
         })
     }
 
-    /// Create `kind` at `anchor` (see `place`) and start naming it.
+    /// Create `kind` at `anchor` (see `place`) and show it.
     fn create(&mut self, anchor: TreeID, kind: NodeKind, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.read_only() {
             return;
         }
         self.finish_rename(true, cx);
         let p = &self.project.project;
-        let result = match place(p, anchor, kind) {
-            Place::Inside(parent) => p.create_node(parent, kind, kind.default_title()),
-            Place::After(sibling) => p.create_node_after(sibling, kind, kind.default_title()),
-        };
-        match result {
-            Ok(id) => {
-                self.changed(cx);
-                if self.settings.is_some() && kind.has_body() {
-                    // The Settings sections are in the tree's place, so there is no row to name it in.
-                    cx.emit(SidebarEvent::Open(id));
-                    return;
-                }
-                self.set_mention_filter(None, cx);
-                self.clear_search(window, cx);
-                self.reveal(id, cx);
-                // Name it first; committing the name opens it (see `commit_rename`).
-                self.begin_rename(id, true, window, cx);
-            }
+        match make(p, place(p, anchor, kind), kind) {
+            Ok(id) => self.show_new(id, kind, window, cx),
             Err(e) => tracing::error!("create node: {e:#}"),
         }
     }
 
-    fn begin_rename(&mut self, id: TreeID, created: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Save something just made, and open it or start naming it.
+    fn show_new(&mut self, id: TreeID, kind: NodeKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.changed(cx);
+        let p = &self.project.project;
+        let text = p.text_node(id);
+        if self.settings.is_some() && text.is_some() {
+            // The Settings sections are in the tree's place, so there is no row to name it in.
+            cx.emit(SidebarEvent::Open(id));
+            return;
+        }
+        let numbered = p.can_be_untitled(id);
+        self.set_mention_filter(None, cx);
+        self.clear_search(window, cx);
+        self.reveal(id, cx);
+        if kind == NodeKind::Chapter && text.is_some() {
+            self.name_once_open = Some(id);
+            cx.emit(SidebarEvent::Open(id));
+        } else if numbered {
+            cx.emit(SidebarEvent::Open(id));
+        } else {
+            // Name it first; committing the name opens it (see `commit_rename`).
+            self.begin_rename(id, Naming::New, window, cx);
+        }
+    }
+
+    fn begin_rename(&mut self, id: TreeID, naming: Naming, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.read_only() {
             return;
         }
+        let id = self.project.project.item(id);
         let Ok(node) = self.project.project.node(id) else {
             return;
         };
@@ -776,7 +896,8 @@ impl SidebarPanel {
         if self.rename.as_ref().is_some_and(|r| r.id != id) {
             self.finish_rename(true, cx);
         }
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
+        let shown = self.project.project.display_title(id);
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(title).placeholder(shown));
         input.update(cx, |s, cx| {
             s.focus(window, cx);
             s.select_all(window, cx);
@@ -787,7 +908,7 @@ impl SidebarPanel {
         });
         self.rename = Some(Rename {
             id,
-            created,
+            naming,
             input,
             _sub: sub,
         });
@@ -798,13 +919,31 @@ impl SidebarPanel {
         let Some(rename) = self.rename.as_ref() else {
             return;
         };
-        let (id, created) = (rename.id, rename.created);
-        let naming = rename.input.read(cx).focus_handle(cx).is_focused(window);
-        if !self.finish_rename(true, cx) {
-            return;
+        let (id, naming) = (rename.id, rename.naming);
+        let focused = rename.input.read(cx).focus_handle(cx).is_focused(window);
+        if self.finish_rename(true, cx) {
+            self.go_on_from_naming(id, naming, focused, window, cx);
         }
-        let has_body = self.project.project.node(id).is_ok_and(|n| n.kind().has_body());
-        match after_naming(created, has_body, naming) {
+    }
+
+    /// Escape: leave the name as it was. Something new stays, with the name it started with.
+    fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(rename) = self.rename.take() {
+            self.go_on_from_naming(rename.id, rename.naming, true, window, cx);
+            cx.notify();
+        }
+    }
+
+    fn go_on_from_naming(
+        &mut self,
+        id: TreeID,
+        naming: Naming,
+        focused: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let has_text = self.project.project.text_node(id).is_some();
+        match after_naming(naming, has_text, focused) {
             AfterNaming::Open => cx.emit(SidebarEvent::Open(id)),
             AfterNaming::FocusTree => window.focus(&self.focus, cx),
             AfterNaming::Stay => {}
@@ -821,25 +960,23 @@ impl SidebarPanel {
             cx.notify();
             return false;
         }
-        let value = rename.input.read(cx).value().trim().to_string();
-        if !value.is_empty() {
-            if let Ok(node) = self.project.project.node(rename.id) {
-                let from = node.title();
-                if from != value {
-                    if let Err(e) = node.set_title(&value) {
-                        tracing::error!("rename: {e:#}");
-                    } else if announce {
-                        cx.emit(SidebarEvent::Renamed {
-                            id: rename.id,
-                            from,
-                            to: value.clone(),
-                        });
-                    } else if node.kind() == NodeKind::Entity {
-                        let p = &self.project.project;
-                        if let Err(e) = p.keep_old_name(&p.rename(rename.id, &from, &value)) {
-                            tracing::error!("keep the old name: {e:#}");
-                        }
-                    }
+        let p = &self.project.project;
+        if let (Ok(node), Some(to)) = (
+            p.node(rename.id),
+            title_to_save(p, rename.id, &rename.input.read(cx).value()),
+        ) {
+            let from = node.title();
+            if let Err(e) = node.set_title(&to) {
+                tracing::error!("rename: {e:#}");
+            } else if announce {
+                cx.emit(SidebarEvent::Renamed {
+                    id: rename.id,
+                    from,
+                    to,
+                });
+            } else if node.kind() == NodeKind::Entity {
+                if let Err(e) = p.keep_old_name(&p.rename(rename.id, &from, &to)) {
+                    tracing::error!("keep the old name: {e:#}");
                 }
             }
         }
@@ -946,7 +1083,7 @@ impl SidebarPanel {
             return;
         }
         let frac: f32 = (pos.y - b.origin.y) / b.size.height;
-        let zone = if is_container {
+        let zone = if is_container && can_drop_into(&self.project.project, dragged, id) {
             if frac < 0.25 {
                 DropZone::Before
             } else if frac > 0.75 {
@@ -972,7 +1109,7 @@ impl SidebarPanel {
         if let Err(e) = self.project.project.trash_node(id) {
             tracing::error!("trash: {e:#}");
         }
-        if self.selected == Some(id) {
+        if self.selection() == Some(id) {
             self.selected = None;
         }
         cx.emit(SidebarEvent::Removed(id));
@@ -1029,10 +1166,8 @@ impl SidebarPanel {
 
     fn activate(&mut self, id: TreeID, cx: &mut Context<Self>) {
         self.selected = Some(id);
-        if let Ok(node) = self.project.project.node(id) {
-            if node.kind().has_body() {
-                cx.emit(SidebarEvent::Open(id));
-            }
+        if self.project.project.text_node(id).is_some() {
+            cx.emit(SidebarEvent::Open(id));
         }
         cx.notify();
     }
@@ -1041,7 +1176,7 @@ impl SidebarPanel {
     fn node_menu(
         project: &SharedProject,
         this: WeakEntity<Self>,
-        (leaf, container): (NodeKind, NodeKind),
+        kinds: &'static [NodeKind],
         id: TreeID,
         in_trash: bool,
         menu: PopupMenu,
@@ -1071,28 +1206,20 @@ impl SidebarPanel {
                 }));
         }
 
+        let menu = kinds.iter().fold(menu, |menu, kind| {
+            let this = this.clone();
+            menu.item(
+                PopupMenuItem::new(new_label(&project.project, id, *kind)).on_click(move |_, window, cx| {
+                    this.update(cx, |s, cx| s.create(id, *kind, window, cx)).ok();
+                }),
+            )
+        });
         let mut menu = menu
-            .item(PopupMenuItem::new(leaf.default_title()).on_click({
-                let this = this.clone();
-                move |_, window, cx| {
-                    this.update(cx, |s, cx| s.create(id, leaf, window, cx))
-                        .ok()
-                        .unwrap_or(())
-                }
-            }))
-            .item(PopupMenuItem::new(container.default_title()).on_click({
-                let this = this.clone();
-                move |_, window, cx| {
-                    this.update(cx, |s, cx| s.create(id, container, window, cx))
-                        .ok()
-                        .unwrap_or(())
-                }
-            }))
             .separator()
             .item(PopupMenuItem::new("Rename").on_click({
                 let this = this.clone();
                 move |_, window, cx| {
-                    this.update(cx, |s, cx| s.begin_rename(id, false, window, cx))
+                    this.update(cx, |s, cx| s.begin_rename(id, Naming::Old, window, cx))
                         .ok()
                         .unwrap_or(())
                 }
@@ -1110,7 +1237,7 @@ impl SidebarPanel {
                 move |_, _, cx| this.update(cx, |s, cx| s.move_by(id, 1, cx)).ok().unwrap_or(())
             }));
 
-        if kind == NodeKind::Scene {
+        if matches!(kind, NodeKind::Scene | NodeKind::Chapter) {
             let include = node.include_in_compile();
             menu = menu
                 .separator()
@@ -1135,19 +1262,22 @@ impl SidebarPanel {
             return out;
         }
         let kind = node.kind();
-        let children = self.project.project.children(id);
+        let p = &self.project.project;
+        let children = children_shown(p, id);
         let is_container = kind.is_container();
+        let folds = folds(p, id);
+        let title: SharedString = p.display_title(id).into();
         let collapsed = self.collapsed.contains(&id);
-        let selected = self.selected == Some(id);
+        let selected = self.selection() == Some(id);
         let theme = cx.theme();
-        let dim = kind == NodeKind::Scene && !node.include_in_compile();
+        let dim = self.space == Space::Manuscript && !p.is_in_book(id);
         let renaming = self.rename.as_ref().filter(|r| r.id == id).map(|r| r.input.clone());
         let renaming_none = renaming.is_none();
         let menu_project = self.project.clone();
         let menu_this = self.weak.clone();
-        let menu_kinds = self.kinds();
+        let menu_kinds = new_kinds(self.space);
 
-        let chevron = if is_container {
+        let chevron = if folds {
             div()
                 .id(ElementId::Name(format!("chev-{id}").into()))
                 .w(px(14.))
@@ -1182,12 +1312,12 @@ impl SidebarPanel {
                 .whitespace_nowrap()
                 .when(is_container, |d| d.font_semibold())
                 .when(dim, |d| d.text_color(theme.muted_foreground).italic())
-                .child(node.title())
+                .child(title.clone())
                 .into_any_element(),
         };
 
         // Containers show how much they hold, so a folded chapter is not a mystery.
-        let count: Option<AnyElement> = (is_container && !children.is_empty()).then(|| {
+        let count: Option<AnyElement> = (!children.is_empty()).then(|| {
             div()
                 .flex_shrink_0()
                 .text_xs()
@@ -1197,7 +1327,19 @@ impl SidebarPanel {
         });
 
         let hint = self.drop_hint.filter(|h| h.0 == id).map(|h| h.1);
-        let title: SharedString = node.title().into();
+        let start = (renaming_none && !in_trash && !self.project.read_only() && needs_a_scene(p, id)).then(|| {
+            div()
+                .id(ElementId::Name(format!("start-{id}").into()))
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .hover(|s| s.underline())
+                .child(new_label(p, id, NodeKind::Scene))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.create(id, NodeKind::Scene, window, cx);
+                }))
+        });
         let marker = |top: bool| {
             div()
                 .absolute()
@@ -1228,6 +1370,7 @@ impl SidebarPanel {
             .child(chevron)
             .child(label)
             .children(count)
+            .children(start)
             .children(hint.filter(|h| *h == DropZone::Before).map(|_| marker(true)))
             .children(hint.filter(|h| *h == DropZone::After).map(|_| marker(false)))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1261,7 +1404,7 @@ impl SidebarPanel {
             });
         out.push(row.into_any_element());
 
-        if is_container && !collapsed {
+        if !collapsed {
             for child in children {
                 out.extend(self.render_node(child, depth + 1, in_trash, cx));
             }
@@ -1300,7 +1443,7 @@ impl Render for SidebarPanel {
         self.scroll_to_waiting();
         let root = self.project.project.root(self.space);
         let trash = self.project.project.trash(self.space);
-        let (leaf, container) = self.kinds();
+        let leaf = new_kinds(self.space)[0];
         let read_only = self.project.read_only();
         let items: Vec<AnyElement> = self
             .project
@@ -1323,7 +1466,16 @@ impl Render for SidebarPanel {
                 d.child(
                     h_flex()
                         .gap_0p5()
-                        .child(if self.space == Space::World {
+                        .child(if self.space == Space::Manuscript {
+                            let this = self.weak.clone();
+                            Button::new("new-in-book")
+                                .ghost()
+                                .xsmall()
+                                .label("+")
+                                .tooltip("New chapter, scene or act…")
+                                .dropdown_menu(move |menu, _, _| Self::new_menu(&this, menu))
+                                .into_any_element()
+                        } else if self.space == Space::World {
                             let this = self.weak.clone();
                             Button::new("new-of-type")
                                 .ghost()
@@ -1341,14 +1493,16 @@ impl Render for SidebarPanel {
                                 .on_click(cx.listener(|this, _, window, cx| this.new_leaf(window, cx)))
                                 .into_any_element()
                         })
-                        .child(
-                            Button::new("new-container")
-                                .ghost()
-                                .xsmall()
-                                .label("▣")
-                                .tooltip(container.default_title())
-                                .on_click(cx.listener(|this, _, window, cx| this.new_container(window, cx))),
-                        ),
+                        .when(self.space != Space::Manuscript, |d| {
+                            d.child(
+                                Button::new("new-folder")
+                                    .ghost()
+                                    .xsmall()
+                                    .label("▣")
+                                    .tooltip(NodeKind::Folder.default_title())
+                                    .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
+                            )
+                        }),
                 )
             });
 
@@ -1380,7 +1534,7 @@ impl Render for SidebarPanel {
                         .ghost()
                         .xsmall()
                         .label("×")
-                        .tooltip("Show every scene again")
+                        .tooltip("Show the whole book again")
                         .on_click(cx.listener(|this, _, _, cx| this.set_mention_filter(None, cx))),
                 )
         });
@@ -1446,14 +1600,13 @@ impl Render for SidebarPanel {
                                     .p_3()
                                     .text_sm()
                                     .text_color(muted)
-                                    .child(format!("No scene mentions {name} yet.")),
+                                    .child(format!("Nothing in the book mentions {name} yet.")),
                             );
                         }
-                        // The welcome page already offers the first chapter.
                         let (hint, action) = match self.space {
-                            Space::Manuscript => ("Your chapters and scenes will be listed here.", None),
-                            Space::World => ("No people, places or things yet.", Some("Add a character")),
-                            Space::Notes => ("No notes yet.", Some("New note")),
+                            Space::Manuscript => ("Chapters and scenes will line up here.", "New chapter"),
+                            Space::World => ("No people, places or things yet.", "Add a character"),
+                            Space::Notes => ("No notes yet.", "New note"),
                         };
                         d.child(
                             v_flex()
@@ -1461,7 +1614,7 @@ impl Render for SidebarPanel {
                                 .gap_2()
                                 .items_start()
                                 .child(div().text_sm().text_color(muted).child(hint))
-                                .when_some(action.filter(|_| !read_only), |d, action| {
+                                .when(!read_only, |d| {
                                     d.child(Button::new("empty-create").outline().small().label(action).on_click(
                                         cx.listener(move |this, _, window, cx| this.create(root, leaf, window, cx)),
                                     ))
@@ -1492,17 +1645,109 @@ impl Render for SidebarPanel {
 #[cfg(test)]
 mod tests {
     use super::{
-        after_naming, creation_anchor, delete_warning, drawn_rows, new_title, place, templates, unfold_to,
-        unfolded_rows, AfterNaming, HashSet, NodeKind, Place, Project, Space,
+        after_naming, can_drop_into, creation_anchor, delete_warning, drawn_rows, folds, make, new_kinds, new_label,
+        new_title, place, templates, title_to_save, unfold_to, unfolded_rows, AfterNaming, HashSet, Naming, NodeKind,
+        Place, Project, Space, TreeID,
     };
 
     #[test]
     fn only_a_new_item_opens_once_it_is_named() {
-        assert_eq!(after_naming(true, true, true), AfterNaming::Open);
-        assert_eq!(after_naming(true, true, false), AfterNaming::Open);
-        assert_eq!(after_naming(true, false, true), AfterNaming::FocusTree);
-        assert_eq!(after_naming(false, true, true), AfterNaming::FocusTree);
-        assert_eq!(after_naming(false, true, false), AfterNaming::Stay);
+        assert_eq!(after_naming(Naming::New, true, true), AfterNaming::Open);
+        assert_eq!(after_naming(Naming::New, true, false), AfterNaming::Open);
+        assert_eq!(after_naming(Naming::New, false, true), AfterNaming::FocusTree);
+        assert_eq!(after_naming(Naming::Old, true, true), AfterNaming::FocusTree);
+        assert_eq!(after_naming(Naming::Old, true, false), AfterNaming::Stay);
+    }
+
+    #[test]
+    fn naming_a_new_page_goes_on_to_its_text_unless_the_writer_clicked_elsewhere() {
+        assert_eq!(after_naming(Naming::NewAndOpen, true, true), AfterNaming::Open);
+        assert_eq!(after_naming(Naming::NewAndOpen, true, false), AfterNaming::Stay);
+    }
+
+    fn page(p: &Project, title: &str) -> (TreeID, TreeID) {
+        let chapter = p.create_chapter(p.root(Space::Manuscript)).unwrap();
+        p.node(chapter).unwrap().set_title(title).unwrap();
+        (chapter, p.page_scene(chapter).unwrap())
+    }
+
+    #[test]
+    fn the_new_menu_starts_with_a_chapter() {
+        assert_eq!(
+            new_kinds(Space::Manuscript),
+            [NodeKind::Chapter, NodeKind::Scene, NodeKind::Act]
+        );
+        assert_eq!(new_kinds(Space::World)[0], NodeKind::Entity);
+        assert_eq!(new_kinds(Space::Notes)[0], NodeKind::Note);
+    }
+
+    #[test]
+    fn a_page_is_one_row_until_it_gains_a_scene() {
+        let p = Project::new_in_memory("t").unwrap();
+        let root = p.root(Space::Manuscript);
+        let (chapter, first) = page(&p, "Dawn");
+        let rows = || {
+            let mut out = Vec::new();
+            unfolded_rows(&p, root, &HashSet::new(), &mut out);
+            out
+        };
+        assert_eq!(rows(), [chapter]);
+        assert!(!folds(&p, chapter));
+
+        let second = make(&p, place(&p, chapter, NodeKind::Scene), NodeKind::Scene).unwrap();
+        assert_eq!(rows(), [chapter, first, second]);
+        assert!(folds(&p, chapter));
+        let middle = make(&p, place(&p, first, NodeKind::Scene), NodeKind::Scene).unwrap();
+        assert_eq!(rows(), [chapter, first, middle, second]);
+
+        p.trash_node(middle).unwrap();
+        p.trash_node(first).unwrap();
+        assert_eq!(rows(), [chapter]);
+        assert_eq!(p.text_node(chapter), Some(second));
+    }
+
+    #[test]
+    fn the_scene_command_says_what_it_does_to_a_chapter() {
+        let p = Project::new_in_memory("t").unwrap();
+        let empty = p
+            .create_node(p.root(Space::Manuscript), NodeKind::Chapter, "One")
+            .unwrap();
+        assert_eq!(new_label(&p, empty, NodeKind::Scene), "Start writing");
+        assert_eq!(new_label(&p, empty, NodeKind::Chapter), "New chapter");
+        let scene = make(&p, place(&p, empty, NodeKind::Scene), NodeKind::Scene).unwrap();
+        assert_eq!(p.page_scene(empty), Some(scene));
+        assert_eq!(new_label(&p, empty, NodeKind::Scene), "Add scene");
+        p.add_scene(empty).unwrap();
+        assert_eq!(new_label(&p, scene, NodeKind::Scene), "New scene");
+    }
+
+    #[test]
+    fn only_a_numbered_scene_can_lose_its_name() {
+        let p = Project::new_in_memory("t").unwrap();
+        let (chapter, first) = page(&p, "Dawn");
+        p.add_scene(chapter).unwrap();
+        assert_eq!(title_to_save(&p, chapter, "  "), None);
+        assert_eq!(title_to_save(&p, chapter, "Dawn"), None);
+        assert_eq!(title_to_save(&p, chapter, " Dusk "), Some("Dusk".into()));
+        assert_eq!(title_to_save(&p, first, ""), None, "nothing typed, nothing saved");
+        p.node(first).unwrap().set_title("The boat").unwrap();
+        assert_eq!(title_to_save(&p, first, ""), Some(String::new()));
+
+        let loose = p.add_scene(p.root(Space::Manuscript)).unwrap();
+        p.node(loose).unwrap().set_title("Prologue").unwrap();
+        assert_eq!(title_to_save(&p, loose, ""), None);
+    }
+
+    #[test]
+    fn only_a_scene_can_be_dropped_into_a_page() {
+        let p = Project::new_in_memory("t").unwrap();
+        let (dawn, _) = page(&p, "Dawn");
+        let (dusk, _) = page(&p, "Dusk");
+        let loose = p.add_scene(p.root(Space::Manuscript)).unwrap();
+        assert!(!can_drop_into(&p, dusk, dawn));
+        assert!(can_drop_into(&p, loose, dawn));
+        p.move_into(loose, dawn).unwrap();
+        assert_eq!(p.display_title(loose), "Scene 2");
     }
 
     #[test]
@@ -1540,6 +1785,9 @@ mod tests {
         assert_eq!(place(&p, loose, NodeKind::Chapter), Place::After(loose));
         assert_eq!(place(&p, act, NodeKind::Chapter), Place::Inside(act));
         assert_eq!(place(&p, root, NodeKind::Chapter), Place::Inside(root));
+        assert_eq!(place(&p, scene, NodeKind::Act), Place::After(chapter));
+        assert_eq!(place(&p, act, NodeKind::Act), Place::After(act));
+        assert_eq!(place(&p, root, NodeKind::Act), Place::Inside(root));
         assert_eq!(place(&p, chapter, NodeKind::Scene), Place::Inside(chapter));
         assert_eq!(place(&p, scene, NodeKind::Scene), Place::After(scene));
 
@@ -1633,5 +1881,8 @@ mod tests {
         p.create_node(chapter, NodeKind::Scene, "Dusk").unwrap();
         p.trash_node(chapter).unwrap();
         assert_eq!(detail(), "The 2 items inside it go too. You can't undo this.");
+
+        let (page, _) = page(&p, "Dusk");
+        assert_eq!(delete_warning(&p, page).unwrap().1, "You can't undo this.");
     }
 }

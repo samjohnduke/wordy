@@ -137,10 +137,13 @@ pub fn typst_source(c: &Compiled) -> String {
     ));
 
     for chapter in &c.chapters {
-        s.push_str(&format!("#heading(level: 1, {})\n\n", lit(&chapter.title)));
+        match chapter.heading() {
+            Some(title) => s.push_str(&format!("#heading(level: 1, {})\n\n", lit(title))),
+            None => s.push_str("#pagebreak(weak: true)\n\n"),
+        }
         for (i, scene) in chapter.scenes.iter().enumerate() {
-            if c.scene_titles && (chapter.scenes.len() > 1 || scene.title != chapter.title) {
-                s.push_str(&format!("#heading(level: 2, {})\n\n", lit(&scene.title)));
+            if let Some(title) = c.scene_heading(chapter, scene) {
+                s.push_str(&format!("#heading(level: 2, {})\n\n", lit(title)));
             } else if i > 0 {
                 s.push_str("#sep\n\n");
             }

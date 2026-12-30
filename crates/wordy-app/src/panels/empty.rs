@@ -33,7 +33,7 @@ const EMPTY_LIMIT: usize = 8;
 pub enum EmptyCenterEvent {
     /// A match was chosen; the workspace opens it like a palette hit.
     Open { id: TreeID, space: Space, has_body: bool },
-    /// Make the first chapter and scene, and open the scene.
+    /// Make the first chapter and open it.
     StartWriting,
     /// The tab this covers was clicked.
     Uncover,
@@ -61,7 +61,7 @@ enum Offer {
 }
 
 fn offer(project: &Project, read_only: bool) -> Offer {
-    let unwritten = project.children(project.root(Space::Manuscript)).is_empty();
+    let unwritten = project.manuscript_scenes().is_empty();
     match (unwritten, read_only) {
         (true, false) => Offer::StartWriting,
         (true, true) if project.all_nodes().is_empty() => Offer::NothingYet,
@@ -69,17 +69,26 @@ fn offer(project: &Project, read_only: bool) -> Offer {
     }
 }
 
-/// Give an empty manuscript its first chapter and scene, and return the
-/// scene. `None` when the manuscript already has something in it.
-pub fn first_scene(project: &Project) -> Result<Option<TreeID>> {
+/// Give a manuscript with no scenes a page to write on, and return its
+/// chapter: the first chapter it has, or a new one. The caller commits.
+/// `None` when there is a scene already.
+pub fn first_page(project: &Project) -> Result<Option<TreeID>> {
     let root = project.root(Space::Manuscript);
-    if !project.children(root).is_empty() {
+    let (mut act, mut chapter, mut written) = (None, None, false);
+    project.walk(root, &mut |id, node| match node.kind() {
+        NodeKind::Act => act = act.or(Some(id)),
+        NodeKind::Chapter => chapter = chapter.or(Some(id)),
+        NodeKind::Scene => written = true,
+        _ => {}
+    });
+    if written {
         return Ok(None);
     }
-    let chapter = project.create_node(root, NodeKind::Chapter, "Chapter 1")?;
-    let scene = project.create_node(chapter, NodeKind::Scene, "Scene 1")?;
-    project.commit_meta();
-    Ok(Some(scene))
+    if let Some(chapter) = chapter {
+        project.add_scene(chapter)?;
+        return Ok(Some(chapter));
+    }
+    project.create_chapter(act.unwrap_or(root)).map(Some)
 }
 
 struct Hit {
@@ -102,7 +111,7 @@ pub struct EmptyCenter {
 
 impl EmptyCenter {
     pub fn new(project: SharedProject, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Jump to a scene, character or note…"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Jump to a chapter, character or note…"));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
                 this.selected = 0;
@@ -158,9 +167,9 @@ impl EmptyCenter {
         }
         let p = &self.project.project;
         let mut ranked: Vec<(u8, usize, Hit)> = Vec::new();
-        for (order, id) in p.all_nodes().into_iter().enumerate() {
+        for (order, id) in p.items().into_iter().enumerate() {
             let Ok(n) = p.node(id) else { continue };
-            let title = n.title();
+            let title = p.display_title(id);
             let Some(rank) = match_rank(&title, &query, &terms) else {
                 continue;
             };
@@ -171,7 +180,7 @@ impl EmptyCenter {
                     id,
                     title,
                     space: n.space(),
-                    has_body: n.kind().has_body(),
+                    has_body: p.text_node(id).is_some(),
                 },
             ));
         }
@@ -256,7 +265,7 @@ impl Render for EmptyCenter {
         let none = searching && rows.is_empty();
         let offer = self.offer();
         let line = match offer {
-            Offer::StartWriting => "Your book starts here, with Chapter 1 and a blank scene.",
+            Offer::StartWriting => "Your book starts here.",
             Offer::PickAPage => "Pick a page from the sidebar, or search.",
             Offer::NothingYet => "There is nothing in this book yet.",
         };
@@ -395,22 +404,36 @@ impl DockAreaRenderer for WordyDockRenderer {
 
 #[cfg(test)]
 mod tests {
-    use super::{first_scene, offer, NodeKind, Offer, Project, Space};
+    use super::{first_page, offer, NodeKind, Offer, Project, Space};
 
     #[test]
-    fn an_empty_book_starts_with_one_chapter_and_scene() {
+    fn an_empty_book_starts_with_one_page() {
         let p = Project::new_in_memory("t").unwrap();
         assert_eq!(offer(&p, false), Offer::StartWriting);
 
-        let scene = first_scene(&p).unwrap().unwrap();
+        let chapter = first_page(&p).unwrap().unwrap();
+        let scene = p.page_scene(chapter).unwrap();
         assert_eq!(p.manuscript_scenes(), [scene]);
-        let chapter = p.node(scene).unwrap().parent().unwrap();
-        assert_eq!(p.node(chapter).unwrap().title(), "Chapter 1");
+        assert_eq!(p.display_title(scene), "New chapter");
         assert_eq!(p.children(p.root(Space::Manuscript)), [chapter]);
 
         assert_eq!(offer(&p, false), Offer::PickAPage);
-        assert_eq!(first_scene(&p).unwrap(), None);
+        assert_eq!(first_page(&p).unwrap(), None);
         assert_eq!(p.manuscript_scenes(), [scene]);
+    }
+
+    #[test]
+    fn a_book_with_only_empty_chapters_starts_in_the_first_one() {
+        let p = Project::new_in_memory("t").unwrap();
+        let act = p
+            .create_node(p.root(Space::Manuscript), NodeKind::Act, "Act One")
+            .unwrap();
+        let chapter = p.create_node(act, NodeKind::Chapter, "Dawn").unwrap();
+        p.create_node(act, NodeKind::Chapter, "Dusk").unwrap();
+        assert_eq!(offer(&p, false), Offer::StartWriting);
+        assert_eq!(first_page(&p).unwrap(), Some(chapter));
+        assert_eq!(p.children(act).len(), 2);
+        assert_eq!(p.display_title(chapter), "Dawn");
     }
 
     #[test]

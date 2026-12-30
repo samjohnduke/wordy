@@ -8,6 +8,7 @@ pub mod diff;
 pub mod marks;
 pub mod mentions;
 pub mod node;
+pub mod pages;
 pub mod paragraphs;
 pub mod project;
 pub mod renames;

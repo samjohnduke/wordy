@@ -112,7 +112,7 @@ impl Index {
         let mut n = 0usize;
         for id in project.all_nodes() {
             if let Ok(node) = project.node(id) {
-                index_node(&tx, &node, matcher)?;
+                index_node(&tx, project, &node, matcher)?;
                 n += 1;
             }
         }
@@ -127,7 +127,7 @@ impl Index {
         remove_node(&tx, id)?;
         if project.is_live(id) {
             if let Ok(node) = project.node(id) {
-                index_node(&tx, &node, matcher)?;
+                index_node(&tx, project, &node, matcher)?;
             }
         }
         tx.commit()?;
@@ -282,7 +282,7 @@ fn remove_node(tx: &rusqlite::Transaction<'_>, id: TreeID) -> Result<()> {
     Ok(())
 }
 
-fn index_node(tx: &rusqlite::Transaction<'_>, node: &Node, matcher: &Matcher) -> Result<()> {
+fn index_node(tx: &rusqlite::Transaction<'_>, project: &Project, node: &Node, matcher: &Matcher) -> Result<()> {
     let id = node.id.to_string();
     let plain = node.plain_text();
     let words = wordy_doc::count_words(&plain) as i64;
@@ -292,15 +292,17 @@ fn index_node(tx: &rusqlite::Transaction<'_>, node: &Node, matcher: &Matcher) ->
             id,
             node.kind().as_str(),
             node.space().as_str(),
-            node.title(),
+            project.display_title(node.id),
             words,
             node.created().unwrap_or(0),
         ],
     )?;
     if node.kind().has_body() {
+        // A numbered scene's "Scene 2" is not something to find it by.
+        let title = project.node(project.item(node.id))?.title();
         tx.execute(
             "INSERT INTO fts_body(id, title, body, details) VALUES (?1, ?2, ?3, ?4)",
-            params![id, node.title(), plain, details(node)],
+            params![id, title, plain, details(node)],
         )?;
     }
 
@@ -457,5 +459,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(leftovers, 0);
+    }
+
+    #[test]
+    fn a_page_is_found_by_its_chapter_and_a_number_finds_nothing() {
+        let p = Project::new_in_memory("Book").unwrap();
+        let chapter = p.create_chapter(p.root(Space::Manuscript)).unwrap();
+        p.node(chapter).unwrap().set_title("Dawn").unwrap();
+        let scene = p.page_scene(chapter).unwrap();
+        p.node(scene).unwrap().body().unwrap().insert(0, "Rain fell.").unwrap();
+        let mut ix = Index::in_memory().unwrap();
+        ix.rebuild(&p, &Matcher::empty()).unwrap();
+        for query in ["dawn", "rain"] {
+            let hits = ix.search(query, 10).unwrap();
+            assert_eq!(hits.len(), 1, "{query}");
+            assert_eq!((hits[0].node, hits[0].title.as_str()), (scene, "Dawn"));
+        }
+
+        p.add_scene(chapter).unwrap();
+        ix.rebuild(&p, &Matcher::empty()).unwrap();
+        assert_eq!(ix.search("rain", 10).unwrap()[0].title, "Scene 1");
+        assert!(ix.search("scene", 10).unwrap().is_empty());
     }
 }

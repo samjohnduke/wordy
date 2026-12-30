@@ -25,6 +25,7 @@ pub fn type_label(node: &Node) -> &'static str {
 
 /// "Chapter 3 · Scene", "Character": what a search result is and where to find it.
 pub fn place_and_type(project: &Project, id: TreeID) -> String {
+    let id = project.item(id);
     let Ok(node) = project.node(id) else {
         return String::new();
     };
@@ -41,15 +42,15 @@ pub fn place_and_type(project: &Project, id: TreeID) -> String {
 }
 
 /// The title of the chapter a manuscript item sits in. Without a chapter, the
-/// act or folder directly around it.
+/// act or folder directly around it. A page is the chapter itself.
 pub fn chapter(project: &Project, id: TreeID) -> Option<String> {
     let mut around = None;
-    let mut at = project.node(id).ok()?.parent();
+    let mut at = project.node(project.item(id)).ok()?.parent();
     while let Some(node) = at.and_then(|id| project.node(id).ok()) {
         match node.kind() {
             NodeKind::Root => break,
-            NodeKind::Chapter => return Some(node.title()),
-            _ => around = around.or_else(|| Some(node.title())),
+            NodeKind::Chapter => return Some(project.display_title(node.id)),
+            _ => around = around.or_else(|| Some(project.display_title(node.id))),
         }
         at = node.parent();
     }
@@ -108,7 +109,7 @@ mod tests {
         let node = p.node(id).unwrap();
         Backlink {
             node: id,
-            title: node.title(),
+            title: p.display_title(id),
             space: node.space().as_str().into(),
             kind: LinkKind::Auto,
             count,
@@ -146,6 +147,24 @@ mod tests {
         );
         assert_eq!(appearance(&p, &backlink(&p, ferry, 2)), "Chapter 3, The Ferry, twice");
         assert_eq!(appearance(&p, &backlink(&p, ferry, 3)), "Chapter 3, The Ferry, 3 times");
+    }
+
+    #[test]
+    fn a_page_is_named_once_and_its_scenes_are_numbered() {
+        let p = Project::new_in_memory("t").unwrap();
+        let act = p
+            .create_node(p.root(Space::Manuscript), NodeKind::Act, "Act One")
+            .unwrap();
+        let dawn = p.create_chapter(act).unwrap();
+        p.node(dawn).unwrap().set_title("Dawn").unwrap();
+        let scene = p.page_scene(dawn).unwrap();
+        assert_eq!(appearance(&p, &backlink(&p, scene, 1)), "Act One, Dawn, once");
+        assert_eq!(place_and_type(&p, scene), "Act One · Chapter");
+        assert_eq!(place_and_type(&p, dawn), "Act One · Chapter");
+
+        let second = p.add_scene(dawn).unwrap();
+        assert_eq!(appearance(&p, &backlink(&p, second, 1)), "Dawn, Scene 2, once");
+        assert_eq!(place_and_type(&p, scene), "Dawn · Scene");
     }
 
     #[test]

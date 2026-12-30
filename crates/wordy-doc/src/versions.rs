@@ -99,8 +99,8 @@ impl Project {
     pub fn manuscript_word_count(&self) -> i64 {
         self.manuscript_scenes()
             .into_iter()
+            .filter(|id| self.is_in_book(*id))
             .filter_map(|id| self.node(id).ok())
-            .filter(|n| n.include_in_compile())
             .map(|n| n.word_count() as i64)
             .sum()
     }

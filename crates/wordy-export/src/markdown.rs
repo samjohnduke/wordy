@@ -16,10 +16,12 @@ pub fn render(c: &Compiled) -> String {
         let _ = writeln!(s, "*{}*\n", c.author);
     }
     for chapter in &c.chapters {
-        let _ = writeln!(s, "## {}\n", chapter.title);
+        if let Some(title) = chapter.heading() {
+            let _ = writeln!(s, "## {title}\n");
+        }
         for (i, scene) in chapter.scenes.iter().enumerate() {
-            if c.scene_titles && (chapter.scenes.len() > 1 || scene.title != chapter.title) {
-                let _ = writeln!(s, "### {}\n", scene.title);
+            if let Some(title) = c.scene_heading(chapter, scene) {
+                let _ = writeln!(s, "### {title}\n");
             } else if i > 0 {
                 let _ = writeln!(s, "{separator}\n");
             }

@@ -17,7 +17,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::rc::Rc;
-use wordy_doc::{storage, NodeKind, Project, Rename, Space, TreeID, Version, BULK_ORIGIN};
+use wordy_doc::{storage, templates, NodeKind, Project, Rename, Space, TreeID, Version, BULK_ORIGIN};
 use wordy_editor::SpellState;
 
 use crate::app::{
@@ -27,13 +27,13 @@ use crate::app::{
     SpaceNotes, SpaceWorld, ToggleFocusMode, ToggleReference, ToggleSpellcheck, ToggleTheme, ToggleTypewriter, Zoom,
     QUICK_OPEN_CONTEXT,
 };
-use crate::describe::{self, count};
+use crate::describe::{self, count, grouped};
 use crate::keys::{shortcut, with_shortcut};
 use crate::layout::{Layout, ScenePosition};
 use crate::lock;
 use crate::menus;
 use crate::panels::editor::{EditorPanel, EditorPanelEvent};
-use crate::panels::empty::{self, EmptyCenter, EmptyCenterEvent, Shown, WordyDockRenderer};
+use crate::panels::empty::{EmptyCenter, EmptyCenterEvent, Shown, WordyDockRenderer};
 use crate::panels::home::{HomeEvent, HomePanel};
 use crate::panels::reference::{ReferenceEvent, ReferencePanel};
 use crate::panels::settings::{Section, SettingsEvent, SettingsPanel};
@@ -159,7 +159,7 @@ fn palette_actions(has_editor: bool, read_only: bool) -> Vec<(&'static str, &'st
         ("View", "Typewriter scrolling", Box::new(ToggleTypewriter)),
         ("View", "Switch light or dark", Box::new(ToggleTheme)),
         ("Project", "Search the project", Box::new(SearchProject)),
-        ("Project", "New scene or page", Box::new(NewItem)),
+        ("Project", "New chapter or page", Box::new(NewItem)),
         ("Project", "Save now", Box::new(Save)),
         ("Project", "Export book…", Box::new(ExportBook)),
         ("Project", "Check spelling while typing", Box::new(ToggleSpellcheck)),
@@ -844,16 +844,19 @@ impl Workspace {
         if uses.is_empty() {
             return;
         }
-        let is_scene = |id: &TreeID| p.node(*id).is_ok_and(|n| n.kind() == NodeKind::Scene);
-        let scenes = uses.iter().filter(|(id, _)| is_scene(id)).count();
-        let found = places(uses.iter().map(|(_, n)| n).sum(), scenes, uses.len() - scenes);
+        let of = |kind| {
+            let is_kind = |id: &TreeID| p.node(*id).is_ok_and(|n| n.kind() == kind);
+            uses.iter().filter(|(id, _)| is_kind(id)).count()
+        };
+        let total = uses.iter().map(|(_, n)| n).sum();
+        let found = places(total, of(NodeKind::Scene), of(NodeKind::Note), of(NodeKind::Entity));
         let (from, to) = (&rename.from, &rename.to);
         let rx = window.prompt(
             PromptLevel::Info,
             &format!("Change {from} to {to} in your book?"),
             Some(&format!(
-                "{from} is in {found}. Wordy saves a version of each one first. \
-                 If you keep {from}, it still counts as {to}."
+                "{from} is in {found}. If you change it, Wordy saves a version of each one first. \
+                 If you keep it, Wordy still knows {from} means {to}."
             )),
             &[PromptButton::ok("Change"), PromptButton::cancel(format!("Keep {from}"))],
             cx,
@@ -896,7 +899,7 @@ impl Workspace {
         let p = &project.project;
         let mut changed = 0;
         for (node, _) in p.uses_of_old_name(rename) {
-            let label = format!("Before changing {} to {}", rename.from, rename.to);
+            let label = format!("Before {} became {}", rename.from, rename.to);
             if let Err(e) = p.save_version(node, &label) {
                 tracing::error!("version before a rename: {e:#}");
                 continue;
@@ -950,6 +953,7 @@ impl Workspace {
         let home = cx.new(|cx| HomePanel::new(self.project.clone(), cx));
         let sub = cx.subscribe_in(&home, window, |this, _, ev: &HomeEvent, window, cx| match ev {
             HomeEvent::Write => this.write(window, cx),
+            HomeEvent::AddCharacter => this.add_character(window, cx),
             HomeEvent::Activated => {
                 this.bring_to_front(None);
                 this.front = Fixed::Home;
@@ -1272,6 +1276,7 @@ impl Workspace {
 
     /// Show the editor tab for `id`, creating it on first open.
     fn show_node(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.project.project.text_node(id).unwrap_or(id);
         if let Some(panel) = self.editors.get(&id).cloned() {
             let pid = PanelId::from(panel.entity_id());
             self.dock.update(cx, |dock, cx| dock.select_panel(pid, window, cx));
@@ -1340,7 +1345,10 @@ impl Workspace {
                 EditorPanelEvent::ViewVersion(v) => this.view_version(v.clone(), window, cx),
                 EditorPanelEvent::Activated => {
                     this.bring_to_front(Some(id));
-                    this.sidebar.update(cx, |s, cx| s.follow(id, cx));
+                    this.sidebar.update(cx, |s, cx| {
+                        s.follow(id, cx);
+                        s.name_if_new(id, window, cx);
+                    });
                     this.layout_changed(cx);
                     cx.notify();
                 }
@@ -1396,15 +1404,19 @@ impl Workspace {
         if self.project.read_only() {
             return;
         }
-        match empty::first_scene(&self.project.project) {
-            Ok(Some(scene)) => {
-                self.on_tree_changed(cx);
-                self.set_space(Space::Manuscript, cx);
-                self.open_node(scene, window, cx);
-            }
-            Ok(None) => {}
-            Err(e) => tracing::error!("start writing: {e:#}"),
+        self.set_space(Space::Manuscript, cx);
+        self.open_panel(Side::Left, window, cx);
+        self.sidebar.update(cx, |s, cx| s.start_writing(window, cx));
+    }
+
+    fn add_character(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
         }
+        self.set_space(Space::World, cx);
+        self.open_panel(Side::Left, window, cx);
+        self.sidebar
+            .update(cx, |s, cx| s.new_of_type(templates::DEFAULT, window, cx));
     }
 
     fn close_nodes(&mut self, ids: Vec<TreeID>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1704,7 +1716,7 @@ impl Workspace {
             });
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Jump to a scene, character or note…"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Jump to a chapter, character or note…"));
         input.update(cx, |s, cx| s.focus(window, cx));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
@@ -1778,9 +1790,9 @@ impl Workspace {
 
         let p = &self.project.project;
         let mut ranked: Vec<(u8, usize, QuickOpenHit)> = Vec::new();
-        for (order, id) in p.all_nodes().into_iter().enumerate() {
+        for (order, id) in p.items().into_iter().enumerate() {
             let Ok(n) = p.node(id) else { continue };
-            let title = n.title();
+            let title = p.display_title(id);
             let kind = n.kind();
             let other_names = || {
                 if kind == NodeKind::Entity {
@@ -1800,7 +1812,7 @@ impl Workspace {
                     title,
                     also_called,
                     space: n.space(),
-                    has_body: kind.has_body(),
+                    has_body: p.text_node(id).is_some(),
                 },
             ));
         }
@@ -2751,13 +2763,21 @@ impl Render for Workspace {
     }
 }
 
-/// How many places in how many scenes an old name is used, for the question
-/// after a rename. Notes and World pages are counted apart.
-fn places(uses: usize, scenes: usize, others: usize) -> String {
-    let pages = match (scenes, others) {
-        (0, n) => count(n, "page"),
-        (n, 0) => count(n, "scene"),
-        (n, m) => format!("{} and {}", count(n, "scene"), count(m, "other page")),
+/// Where an old name is used, for the question after a rename.
+fn places(uses: usize, scenes: usize, notes: usize, entries: usize) -> String {
+    let entries = match entries {
+        1 => (1, "1 World entry".to_string()),
+        n => (n, format!("{} World entries", grouped(n as i64))),
+    };
+    let mut pages: Vec<String> = [(scenes, count(scenes, "scene")), (notes, count(notes, "note")), entries]
+        .into_iter()
+        .filter_map(|(n, words)| (n > 0).then_some(words))
+        .collect();
+    let last = pages.pop().unwrap_or_default();
+    let pages = if pages.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", pages.join(", "))
     };
     format!("{} in {pages}", count(uses, "place"))
 }
@@ -2837,6 +2857,16 @@ mod tests {
     }
 
     #[test]
+    fn a_book_of_empty_chapters_has_no_page_to_go_on_with() {
+        let p = Project::new_in_memory("t").unwrap();
+        let root = p.root(Space::Manuscript);
+        p.create_node(root, NodeKind::Chapter, "One").unwrap();
+        assert_eq!(page_to_write(&p, &[]), None);
+        let page = p.create_chapter(root).unwrap();
+        assert_eq!(page_to_write(&p, &[]), p.page_scene(page));
+    }
+
+    #[test]
     fn next_and_previous_stop_at_the_ends() {
         assert_eq!(step(Some(0), 1, 3), Some(1));
         assert_eq!(step(Some(2), 1, 3), None);
@@ -2849,10 +2879,10 @@ mod tests {
 
     #[test]
     fn a_rename_says_how_much_would_change() {
-        assert_eq!(places(1, 1, 0), "1 place in 1 scene");
-        assert_eq!(places(12, 3, 0), "12 places in 3 scenes");
-        assert_eq!(places(5, 2, 1), "5 places in 2 scenes and 1 other page");
-        assert_eq!(places(2, 0, 2), "2 places in 2 pages");
+        assert_eq!(places(1, 1, 0, 0), "1 place in 1 scene");
+        assert_eq!(places(12, 3, 0, 0), "12 places in 3 scenes");
+        assert_eq!(places(5, 2, 1, 1), "5 places in 2 scenes, 1 note and 1 World entry");
+        assert_eq!(places(2, 0, 0, 2), "2 places in 2 World entries");
     }
 
     #[test]

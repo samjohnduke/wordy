@@ -854,7 +854,7 @@ impl EntitySheet {
         );
         if backlinks.is_empty() {
             section = section.child(div().text_sm().text_color(cx.theme().muted_foreground).child(format!(
-                "Not mentioned anywhere yet. Type this name in a scene, or link it with {}.",
+                "Not mentioned anywhere yet. Type this name in a chapter, or link it with {}.",
                 shortcut(&wordy_editor::InsertLink, cx)
             )));
         }

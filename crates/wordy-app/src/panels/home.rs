@@ -4,7 +4,7 @@
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::Panel;
-use gpui_kit::component::{v_flex, ActiveTheme as _, IconName, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use wordy_doc::Project;
@@ -15,6 +15,7 @@ use crate::describe::count;
 pub enum HomeEvent {
     /// Open the page the author was last on, or make the first one.
     Write,
+    AddCharacter,
     /// The tab became the displayed one.
     Activated,
     /// The tab was closed.
@@ -114,6 +115,7 @@ impl Render for HomePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &self.project.project;
         let theme = cx.theme();
+        let starting = p.manuscript_scenes().is_empty() && !self.project.read_only();
         let button = invitation(p, self.project.read_only()).map(|label| {
             Button::new("home-write")
                 .label(label)
@@ -135,7 +137,24 @@ impl Render for HomePanel {
                     .text_color(theme.muted_foreground)
                     .child(count(p.manuscript_word_count() as usize, "word")),
             )
-            .children(button.map(|b| div().pt_4().child(b)))
+            .when(starting, |d| {
+                d.child(div().pt_4().font_semibold().child("Start your first chapter"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_center()
+                            .text_color(theme.muted_foreground)
+                            .child("It opens on a blank page. You can add more chapters and scenes as you go."),
+                    )
+            })
+            .child(h_flex().pt_4().gap_2().children(button).when(starting, |d| {
+                d.child(
+                    Button::new("home-character")
+                        .outline()
+                        .label("Add a character")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::AddCharacter))),
+                )
+            }))
     }
 }
 

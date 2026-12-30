@@ -658,8 +658,10 @@ impl Project {
     pub fn duplicate_node(&self, id: TreeID) -> Result<TreeID> {
         let src = self.node(id)?;
         let parent = src.parent().ok_or_else(|| anyhow!("cannot duplicate a root"))?;
-        let title = format!("{} copy", src.title());
-        let new_id = self.copy_subtree(id, parent, Some(&title))?;
+        let title = Some(src.title())
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| format!("{t} copy"));
+        let new_id = self.copy_subtree(id, parent, title.as_deref())?;
         self.tree().mov_after(new_id, id)?;
         Ok(new_id)
     }

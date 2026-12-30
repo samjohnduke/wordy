@@ -463,7 +463,7 @@ impl EditorPanel {
                         .xsmall()
                         .label("Link")
                         .selected(marks.link.is_some())
-                        .tooltip_with_action("Link to a scene, character, place or note", &InsertLink, ctx)
+                        .tooltip_with_action("Link to a chapter, character, place or note", &InsertLink, ctx)
                         .on_click(run(&weak, |e, window, cx| e.open_link_picker(window, cx)))
                         .into_any_element(),
                 ),
@@ -716,8 +716,8 @@ impl EditorPanel {
     }
 
     pub fn title(&self) -> SharedString {
-        match self.node.and_then(|id| self.project.project.node(id).ok()) {
-            Some(n) => n.title().into(),
+        match self.node {
+            Some(id) => self.project.project.full_title(id).into(),
             None => "Untitled".into(),
         }
     }
@@ -1088,7 +1088,7 @@ impl Render for EditorPanel {
                         .items_center()
                         .justify_center()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Open a scene from the sidebar to start writing."),
+                        .child("Open a chapter from the sidebar to start writing."),
                 )
                 .into_any_element(),
         }

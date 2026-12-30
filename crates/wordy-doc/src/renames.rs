@@ -6,7 +6,7 @@ use anyhow::Result;
 use loro::{CommitOptions, TreeID};
 
 use crate::marks;
-use crate::mentions::{EntityNames, Matcher};
+use crate::mentions::Matcher;
 use crate::paragraphs::Paragraphs;
 use crate::project::Project;
 
@@ -17,33 +17,32 @@ pub struct Rename {
     pub from: String,
     pub to: String,
     everyone: Matcher,
-    old_name: Matcher,
 }
 
 impl Rename {
     /// The new text for every use of the old name in the body of `node`, in order.
     /// Uses that could mean another entry are left out.
     pub fn edits(&self, paras: &Paragraphs, node: Option<TreeID>) -> Vec<(Range<usize>, String)> {
+        if node == Some(self.entity) {
+            return Vec::new();
+        }
         let id = self.entity.to_string();
         let links = paras.link_spans();
-        let itself = node.filter(|n| *n == self.entity);
         let mut out = Vec::new();
-        for (r, link) in &links {
-            if *link == id {
-                let text = paras.slice_cp(r.clone());
-                for m in self.old_name.scan(&text) {
-                    let before = text[..m.range.start].chars().count();
-                    out.push((r.start + before, text[m.range].to_string()));
-                }
-            }
-        }
         for p in paras.iter() {
-            for m in self.everyone.scan_excluding(&p.text, itself) {
+            for m in self.everyone.scan(&p.text) {
                 let found = &p.text[m.range.clone()];
+                if found.to_lowercase() != self.from.to_lowercase() {
+                    continue;
+                }
                 let start = p.start_cp + p.byte_to_cp(m.range.start);
                 let end = p.start_cp + p.byte_to_cp(m.range.end);
-                let linked = links.iter().any(|(l, _)| l.start < end && start < l.end);
-                if !linked && m.candidates == [self.entity] && found.to_lowercase() == self.from.to_lowercase() {
+                let mut linked = links.iter().filter(|(l, _)| l.start < end && start < l.end).peekable();
+                let ours = match linked.peek() {
+                    Some(_) => linked.all(|(_, to)| *to == id),
+                    None => m.candidates == [self.entity],
+                };
+                if ours {
                     out.push((start, found.to_string()));
                 }
             }
@@ -91,16 +90,11 @@ impl Project {
         for e in names.iter_mut().filter(|e| e.id == entity) {
             e.names.push(from.clone());
         }
-        let old_name = Matcher::new(&[EntityNames {
-            id: entity,
-            names: vec![from.clone()],
-        }]);
         Rename {
             entity,
             to: to.trim().to_string(),
             from,
             everyone: Matcher::new(&names),
-            old_name,
         }
     }
 
@@ -209,6 +203,11 @@ mod tests {
     fn a_longer_name_of_the_same_entry_stays() {
         let b = book("Mara, or Mara Vance.");
         assert_eq!(b.renamed("Mara", "Mara Vance"), "Mara Vance, or Mara Vance.");
+
+        let b = book("Mara Vance.");
+        let body = b.p.node(b.scene).unwrap().body().unwrap();
+        body.mark(0..10, "link", b.mara.to_string()).unwrap();
+        assert_eq!(b.renamed("Mara", "Mara Vance"), "Mara Vance.", "linked or not");
     }
 
     #[test]
@@ -260,7 +259,8 @@ mod tests {
     fn counts_live_pages_and_skips_the_entry_and_the_trash() {
         let b = book("Mara. Mara.");
         let entry = b.p.node(b.mara).unwrap().body().unwrap();
-        entry.insert(0, "Mara is tall.").unwrap();
+        entry.insert(0, "Mara is tall. Mara.").unwrap();
+        entry.mark(0..4, "link", b.mara.to_string()).unwrap();
         let gone = b.p.duplicate_node(b.scene).unwrap();
         b.p.trash_node(gone).unwrap();
         b.p.node(b.mara).unwrap().set_title("Marta").unwrap();

@@ -66,21 +66,23 @@ pub fn render(c: &Compiled) -> Result<Vec<u8>> {
         for _ in 0..3 {
             docx = docx.add_paragraph(Paragraph::new());
         }
-        docx = docx.add_paragraph(
-            Paragraph::new()
-                .style("ChapterTitle")
-                .keep_next(true)
-                .line_spacing(
-                    LineSpacing::new()
-                        .after(DOUBLE as u32)
-                        .line(DOUBLE)
-                        .line_rule(LineSpacingType::Auto),
-                )
-                .add_run(Run::new().add_text(&chapter.title).bold()),
-        );
+        if let Some(title) = chapter.heading() {
+            docx = docx.add_paragraph(
+                Paragraph::new()
+                    .style("ChapterTitle")
+                    .keep_next(true)
+                    .line_spacing(
+                        LineSpacing::new()
+                            .after(DOUBLE as u32)
+                            .line(DOUBLE)
+                            .line_rule(LineSpacingType::Auto),
+                    )
+                    .add_run(Run::new().add_text(title).bold()),
+            );
+        }
         for (i, scene) in chapter.scenes.iter().enumerate() {
-            if c.scene_titles && (chapter.scenes.len() > 1 || scene.title != chapter.title) {
-                docx = docx.add_paragraph(centered(&scene.title, true).keep_next(true));
+            if let Some(title) = c.scene_heading(chapter, scene) {
+                docx = docx.add_paragraph(centered(title, true).keep_next(true));
             } else if i > 0 {
                 docx = docx.add_paragraph(centered(separator, false));
             }

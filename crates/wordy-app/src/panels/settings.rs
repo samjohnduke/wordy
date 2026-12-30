@@ -393,7 +393,7 @@ impl SettingsPanel {
         let compiled = wordy_export::compile(&self.project.project, &opts);
         if compiled.chapters.is_empty() {
             self.set_status(
-                "Nothing to export yet. Write something in a scene, and check that “Include in the book” is on for it."
+                "Nothing to export yet. Write something in a chapter, and check that “Include in the book” is on for it."
                     .into(),
                 None,
                 false,
@@ -550,7 +550,7 @@ impl SettingsPanel {
                     })),
             )
             .child(div().text_xs().text_color(muted).child(format!(
-                "{} · {} · {}. Scenes and folders with “Include in the book” off are left out.",
+                "{} · {} · {}. Chapters and scenes with “Include in the book” off are left out.",
                 count(compiled.chapters.len(), "chapter"),
                 count(compiled.scene_count(), "scene"),
                 count(compiled.word_count(), "word")
@@ -1421,7 +1421,7 @@ impl SettingsPanel {
                 vec![
                     (
                         k(&[&app::QuickOpen]),
-                        "Quick open: jump to any scene, character or note; type > for commands",
+                        "Quick open: jump to any chapter, character or note; type > for commands",
                     ),
                     (
                         k(&[&app::FocusSidebar]),
@@ -1467,7 +1467,10 @@ impl SettingsPanel {
                         .to_string(),
                         "Open the full sheet for a name",
                     ),
-                    (k(&[&app::NewItem]), "New scene or page next to the selection"),
+                    (
+                        k(&[&app::NewItem]),
+                        "New chapter, character or note next to the selection",
+                    ),
                     (k(&[&app::Save]), "Save now and keep a backup"),
                     (k(&[&app::Find, &app::Replace]), "Find / find and replace on this page"),
                     (k(&[&app::FindNext, &app::FindPrev]), "Next / previous match"),

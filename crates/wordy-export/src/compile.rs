@@ -34,6 +34,11 @@ pub struct Chapter {
 }
 
 impl Chapter {
+    /// The heading to print over it: a chapter without a title has none.
+    pub(crate) fn heading(&self) -> Option<&str> {
+        Some(self.title.as_str()).filter(|t| !t.trim().is_empty())
+    }
+
     pub fn word_count(&self) -> usize {
         self.scenes.iter().map(|s| s.word_count()).sum()
     }
@@ -55,6 +60,13 @@ pub(crate) const BOOK_SEPARATOR: &str = "* * *";
 impl Compiled {
     pub(crate) fn separator_or<'a>(&'a self, usual: &'a str) -> &'a str {
         self.separator.as_deref().unwrap_or(usual)
+    }
+
+    /// The title to print over `scene`. Without one it is set apart from the
+    /// scene before by the separator.
+    pub(crate) fn scene_heading<'a>(&self, chapter: &Chapter, scene: &'a Scene) -> Option<&'a str> {
+        let wanted = self.scene_titles && (chapter.scenes.len() > 1 || scene.title != chapter.title);
+        Some(scene.title.as_str()).filter(|t| wanted && !t.trim().is_empty())
     }
 
     pub fn word_count(&self) -> usize {
@@ -274,6 +286,38 @@ mod tests {
                 assert!(!out.contains(leak), "{leak} in {out}");
             }
         }
+    }
+
+    #[test]
+    fn a_scene_without_a_title_prints_none() {
+        let p = Project::new_in_memory("Book").unwrap();
+        let root = p.root(Space::Manuscript);
+        let write = |id, text: &str| p.node(id).unwrap().body().unwrap().insert(0, text).unwrap();
+        let page = p.create_chapter(root).unwrap();
+        p.node(page).unwrap().set_title("Dawn").unwrap();
+        write(p.page_scene(page).unwrap(), "One.");
+        let both = p.create_node(root, NodeKind::Chapter, "Dusk").unwrap();
+        write(p.create_node(both, NodeKind::Scene, "The boat").unwrap(), "Two.");
+        write(p.add_scene(both).unwrap(), "Three.");
+        write(p.create_node(root, NodeKind::Scene, "").unwrap(), "Four.");
+        let opts = CompileOptions {
+            scene_titles: true,
+            ..Default::default()
+        };
+        let c = compile(&p, &opts);
+        assert_eq!(
+            crate::markdown::render(&c),
+            "# Book\n\n## Dawn\n\nOne.\n\n## Dusk\n\n### The boat\n\nTwo.\n\n* * *\n\nThree.\n\nFour.\n\n"
+        );
+        let docx = crate::docx::tests::document_xml(&c);
+        let html: String = c.chapters.iter().map(|ch| crate::epub::chapter_body(&c, ch)).collect();
+        for out in [docx, crate::pdf::typst_source(&c), html] {
+            assert!(!out.contains("Scene 2") && !out.contains("Untitled"), "{out}");
+        }
+        crate::epub::render(&c).unwrap();
+
+        p.node(page).unwrap().set_include_in_compile(false).unwrap();
+        assert_eq!(compile(&p, &opts).chapters[0].title, "Dusk");
     }
 
     #[test]

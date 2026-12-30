@@ -57,7 +57,7 @@ fn menus(read_only: bool) -> Vec<Menu> {
         // The app takes this one when no window does, so macOS never greys it out.
         Menu::new("File").items(
             (!read_only)
-                .then(|| MenuItem::action("New Scene or Page", NewItem))
+                .then(|| MenuItem::action("New Chapter or Page", NewItem))
                 .into_iter()
                 .chain([
                     MenuItem::action("New Project…", NewProject),

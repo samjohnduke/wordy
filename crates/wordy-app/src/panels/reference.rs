@@ -302,9 +302,9 @@ impl ReferencePanel {
     }
 
     fn render_pinned(&self, pinned: &Pinned, cx: &mut Context<Self>) -> AnyElement {
-        let Ok(node) = self.project.project.node(pinned.id) else {
+        if self.project.project.node(pinned.id).is_err() {
             return div().p_2().child("This item no longer exists.").into_any_element();
-        };
+        }
         let id = pinned.id;
         let muted = cx.theme().muted_foreground;
 
@@ -347,7 +347,7 @@ impl ReferencePanel {
                 .pb_2()
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .child(self.title_row(node.title(), None, cx))
+                .child(self.title_row(self.project.project.full_title(id), None, cx))
                 .child(
                     div()
                         .text_xs()
@@ -397,7 +397,7 @@ impl ReferencePanel {
             .border_color(cx.theme().border)
             .child(
                 self.title_row(
-                    node.title(),
+                    self.project.project.full_title(id),
                     Some(
                         Button::new("ref-open")
                             .ghost()
@@ -483,7 +483,7 @@ impl Render for ReferencePanel {
                     .text_sm()
                     .text_align(TextAlign::Center)
                     .text_color(cx.theme().muted_foreground)
-                    .child("Rest the pointer on a name in a scene and choose “Keep open”, or open a character or place, to see and edit its sheet here."),
+                    .child("Rest the pointer on a name in the text and choose “Keep open”, or open a character or place, to see and edit its sheet here."),
             ),
         }
     }

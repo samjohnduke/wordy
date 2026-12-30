@@ -129,3 +129,74 @@ fn restores_what_the_web_app_trashed() {
     p.restore_node(p.children(p.trash(Space::Manuscript))[0]).unwrap();
     assert_eq!(titles(), ["One", "Two", "Three", "Four"]);
 }
+
+/// Where the two apps swap books of pages by hand, as `desktop-pages.loro` and
+/// `web-pages.loro`:
+/// `WORDY_PAGES_DIR=… cargo test -p wordy-doc --test web_interop -- --ignored pages`
+fn swapped(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("WORDY_PAGES_DIR").expect("set WORDY_PAGES_DIR")).join(name)
+}
+
+fn book_of_pages() -> Project {
+    let p = Project::new_in_memory("Pages").unwrap();
+    let root = p.root(Space::Manuscript);
+    let write = |id: TreeID, text: &str| p.node(id).unwrap().body().unwrap().insert(0, text).unwrap();
+
+    let dawn = p.create_chapter(root).unwrap();
+    p.node(dawn).unwrap().set_title("Dawn").unwrap();
+    write(p.page_scene(dawn).unwrap(), "The tide went out.");
+
+    let dusk = p.create_chapter(root).unwrap();
+    p.node(dusk).unwrap().set_title("Dusk").unwrap();
+    write(p.page_scene(dusk).unwrap(), "First.");
+    write(p.add_scene(dusk).unwrap(), "Second.");
+
+    write(p.add_scene(root).unwrap(), "Loose.");
+    p.commit_meta();
+    p
+}
+
+fn check_book_of_pages(p: &Project) {
+    let [dawn, dusk, loose] = p.children(p.root(Space::Manuscript))[..] else {
+        panic!("three items at the top");
+    };
+    let [first, second] = p.children(dusk)[..] else {
+        panic!("two scenes in Dusk");
+    };
+    let page = p.page_scene(dawn).expect("Dawn is a page");
+    assert_eq!(p.items(), [dawn, dusk, first, second, loose]);
+    for (id, stored, shown, text) in [
+        (page, "", "Dawn", "The tide went out."),
+        (first, "", "Dusk, Scene 1", "First."),
+        (second, "", "Dusk, Scene 2", "Second."),
+        (loose, "", "Untitled scene", "Loose."),
+    ] {
+        let node = p.node(id).unwrap();
+        assert_eq!((node.title().as_str(), p.full_title(id).as_str()), (stored, shown));
+        assert_eq!(node.plain_text().trim_end(), text);
+    }
+    assert_eq!(p.manuscript_word_count(), 7);
+}
+
+#[test]
+fn a_book_of_pages_reads_as_it_was_written() {
+    check_book_of_pages(&book_of_pages());
+}
+
+#[test]
+#[ignore = "swaps files with the web app"]
+fn write_a_book_of_pages() {
+    std::fs::write(
+        swapped("desktop-pages.loro"),
+        book_of_pages().export_snapshot().unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+#[ignore = "swaps files with the web app"]
+fn read_the_web_apps_book_of_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(swapped("web-pages.loro"), snapshot_path(dir.path())).unwrap();
+    check_book_of_pages(&Project::open(dir.path()).unwrap());
+}

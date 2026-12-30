@@ -50,13 +50,13 @@ pub fn render(c: &Compiled) -> Result<Vec<u8>> {
 
     for (i, chapter) in c.chapters.iter().enumerate() {
         let href = format!("chapter-{:03}.xhtml", i + 1);
-        let page = xhtml(&chapter.title, &chapter_body(c, chapter));
-        book.add_content(
-            EpubContent::new(href, page.as_bytes())
-                .title(&chapter.title)
-                .reftype(ReferenceType::Text),
-        )
-        .map_err(err)?;
+        let page = xhtml(chapter.heading().unwrap_or(&c.title), &chapter_body(c, chapter));
+        let mut content = EpubContent::new(href, page.as_bytes()).reftype(ReferenceType::Text);
+        // Only what has a title is listed in the table of contents.
+        if let Some(title) = chapter.heading() {
+            content = content.title(title);
+        }
+        book.add_content(content).map_err(err)?;
     }
 
     let mut out = Vec::new();
@@ -75,10 +75,13 @@ fn title_body(c: &Compiled) -> String {
 
 pub(crate) fn chapter_body(c: &Compiled, chapter: &Chapter) -> String {
     let separator = esc(c.separator_or(BOOK_SEPARATOR));
-    let mut s = format!("<h1>{}</h1>\n", esc(&chapter.title));
+    let mut s = String::new();
+    if let Some(title) = chapter.heading() {
+        let _ = writeln!(s, "<h1>{}</h1>", esc(title));
+    }
     for (i, scene) in chapter.scenes.iter().enumerate() {
-        if c.scene_titles && (chapter.scenes.len() > 1 || scene.title != chapter.title) {
-            let _ = writeln!(s, "<h2>{}</h2>", esc(&scene.title));
+        if let Some(title) = c.scene_heading(chapter, scene) {
+            let _ = writeln!(s, "<h2>{}</h2>", esc(title));
         } else if i > 0 {
             let _ = writeln!(s, "<p class=\"sep\">{separator}</p>");
         }
