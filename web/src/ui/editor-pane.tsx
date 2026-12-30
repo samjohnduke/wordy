@@ -521,6 +521,7 @@ function FindBar({ canWrite }: { canWrite: boolean }) {
   const [matchCase, setMatchCase] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const view = workspace.editor?.view;
+  const replacing = canWrite && mode === "replace";
 
   useEffect(() => {
     if (mode === "closed") return;
@@ -530,17 +531,19 @@ function FindBar({ canWrite }: { canWrite: boolean }) {
   useEffect(() => {
     // On moving to another text, the first render still sees the editor that is on its way out.
     if (view && !view.isDestroyed)
-      setQuery(view, mode === "closed" || !text ? undefined : { text, matchCase });
-  }, [view, mode, text, matchCase]);
+      setQuery(
+        view,
+        mode === "closed" || !text ? undefined : { text, matchCase, wholeWords: replacing },
+      );
+  }, [view, mode, text, matchCase, replacing]);
 
   if (mode === "closed" || !view) return null;
-  const { matches, current } = searchState(view);
-  const step = (by: 1 | -1) => {
-    stepMatch(view, by);
-    requestAnimationFrame(() =>
-      document.querySelector(".found.current")?.scrollIntoView({ block: "center" }),
-    );
-  };
+  const { matches, current, replaced } = searchState(view);
+  const found = !matches.length
+    ? "No matches"
+    : current < 0
+      ? plural(matches.length, "match", "matches")
+      : `${current + 1} of ${matches.length}`;
   const close = () => {
     workspace.set({ find: "closed" });
     view.focus();
@@ -560,14 +563,12 @@ function FindBar({ canWrite }: { canWrite: boolean }) {
         aria-label="Find"
         onChange={(event) => setText(event.target.value.normalize("NFC"))}
         onKeyDown={(event) => {
-          if (event.key === "Enter") step(event.shiftKey ? -1 : 1);
+          if (event.key === "Enter") stepMatch(view, event.shiftKey ? -1 : 1);
         }}
       />
-      <output>
-        {text && (matches.length ? `${current + 1} of ${matches.length}` : "No matches")}
-      </output>
-      <IconButton icon="up" label="Previous match (⇧⌘G)" onClick={() => step(-1)} />
-      <IconButton icon="down" label="Next match (⌘G)" onClick={() => step(1)} />
+      <output>{replaced ? `Replaced ${replaced}` : text && found}</output>
+      <IconButton icon="up" label="Previous match (⇧⌘G)" onClick={() => stepMatch(view, -1)} />
+      <IconButton icon="down" label="Next match (⌘G)" onClick={() => stepMatch(view, 1)} />
       <button
         type="button"
         className="icon-button"
@@ -577,13 +578,16 @@ function FindBar({ canWrite }: { canWrite: boolean }) {
       >
         Aa
       </button>
-      {canWrite && mode === "replace" && (
+      {replacing && (
         <>
           <input
             value={replacement}
-            placeholder="Replace with"
+            placeholder="Replace whole words"
             aria-label="Replace with"
             onChange={(event) => setReplacement(event.target.value.normalize("NFC"))}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") replaceMatch(view, replacement);
+            }}
           />
           <button
             type="button"
@@ -597,13 +601,9 @@ function FindBar({ canWrite }: { canWrite: boolean }) {
             type="button"
             className="button"
             disabled={!matches.length}
-            onClick={() =>
-              workspace.notify(
-                `Replaced ${plural(replaceAllMatches(view, replacement), "match", "matches")}.`,
-              )
-            }
+            onClick={() => replaceAllMatches(view, replacement)}
           >
-            All
+            Replace all
           </button>
         </>
       )}

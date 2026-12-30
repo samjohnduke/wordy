@@ -1,8 +1,10 @@
-import type { Node } from "prosemirror-model";
-import { Plugin, PluginKey, type Transaction } from "prosemirror-state";
+import type { Mark, Node } from "prosemirror-model";
+import { Plugin, PluginKey, TextSelection, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import type { Matcher } from "../doc/mentions";
 import type { NodeId } from "../doc/schema";
+import { schema } from "./schema";
+import { smarten } from "./typography";
 
 interface Mentions {
   matcher: Matcher;
@@ -85,6 +87,8 @@ export const focusPlugin = () =>
 export interface Query {
   text: string;
   matchCase: boolean;
+  /** Ask for this whenever replacing is on offer, so what is marked is what would be replaced. */
+  wholeWords?: boolean;
 }
 export interface Match {
   from: number;
@@ -93,14 +97,31 @@ export interface Match {
 interface Found {
   query: Query | undefined;
   matches: Match[];
+  /** The match that is selected, or -1. */
   current: number;
+  /** How many the last "Replace all" changed, until something else happens. */
+  replaced?: number;
 }
 const search = new PluginKey<Found>("search");
 const NOTHING: Found = { query: undefined, matches: [], current: -1 };
 
-export function queryPattern({ text, matchCase }: Query): RegExp | undefined {
-  const escaped = text.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");
-  return text ? new RegExp(escaped, matchCase ? "gu" : "giu") : undefined;
+const LETTER = "[\\p{Alphabetic}\\p{N}\\u0300-\\u036f]";
+const isLetter = new RegExp(`^${LETTER}$`, "u");
+// An apostrophe joins its letters into one word ("can't"), except before the `s` of "Will's".
+const WORD_START = `(?<!${LETTER}['‘’]?)`;
+const WORD_END = `(?!${LETTER}|['‘’](?![sS](?!${LETTER}))${LETTER})`;
+
+/** Follows the same rules as the desktop app's `wordy-editor/src/search.rs`. */
+export function queryPattern({ text, matchCase, wholeWords }: Query): RegExp | undefined {
+  if (!text) return undefined;
+  const letters = [...text];
+  const pattern = text
+    .replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")
+    .replace(/['‘’]/g, "['‘’]")
+    .replace(/["“”]/g, '["“”]');
+  const start = wholeWords && isLetter.test(letters[0]!) ? WORD_START : "";
+  const end = wholeWords && isLetter.test(letters.at(-1)!) ? WORD_END : "";
+  return new RegExp(start + pattern + end, matchCase ? "gu" : "giu");
 }
 
 function findAll(doc: Node, query: Query): Match[] {
@@ -121,12 +142,14 @@ export const searchPlugin = () =>
       init: () => NOTHING,
       apply(tr, value) {
         const change = tr.getMeta(search) as Partial<Found> | undefined;
-        const next = change ? { ...value, ...change } : value;
-        if (!next.query) return change ? NOTHING : value;
-        if (!change?.query && !tr.docChanged) return next;
-        const matches = findAll(tr.doc, next.query);
-        const near = matches.findIndex((match) => match.to > tr.selection.from);
-        return { ...next, matches, current: near < 0 && matches.length ? 0 : near };
+        const query = change && "query" in change ? change.query : value.query;
+        if (!query) return NOTHING;
+        if (!change && !tr.docChanged && !tr.selectionSet) return value;
+        const matches =
+          tr.docChanged || query !== value.query ? findAll(tr.doc, query) : value.matches;
+        const { from, to } = tr.selection;
+        const current = matches.findIndex((match) => match.from === from && match.to === to);
+        return { query, matches, current, replaced: change?.replaced };
       },
     },
     props: {
@@ -146,31 +169,73 @@ export const searchState = (view: EditorView) => search.getState(view.state) ?? 
 
 export function setQuery(view: EditorView, query: Query | undefined) {
   view.dispatch(view.state.tr.setMeta(search, { query } satisfies Partial<Found>));
+  if (searchState(view).current < 0) selectMatch(view, nextFrom(view, view.state.selection.from));
+}
+
+const nextFrom = (view: EditorView, pos: number) => {
+  const { matches } = searchState(view);
+  return matches.find(({ from }) => from >= pos) ?? matches[0];
+};
+
+function selectMatch(view: EditorView, match: Match | undefined) {
+  if (!match) return;
+  const { tr } = view.state;
+  view.dispatch(tr.setSelection(TextSelection.create(tr.doc, match.from, match.to)));
+  // ProseMirror only scrolls to a selection while the text has the focus.
+  view.dom.querySelector(".found.current")?.scrollIntoView({ block: "center" });
 }
 
 export function stepMatch(view: EditorView, by: 1 | -1) {
-  const { matches, current } = searchState(view);
-  if (!matches.length) return;
-  const next = (current + by + matches.length) % matches.length;
-  view.dispatch(view.state.tr.setMeta(search, { current: next }));
+  const { matches } = searchState(view);
+  const { from } = view.state.selection;
+  if (by > 0) return selectMatch(view, nextFrom(view, from + 1));
+  selectMatch(view, matches.findLast((match) => match.from < from) ?? matches.at(-1));
 }
 
+/** Replaces the selected match, if there is one, and moves on to the next. */
 export function replaceMatch(view: EditorView, text: string) {
   const { matches, current } = searchState(view);
   const match = matches[current];
-  if (match) view.dispatch(replaceIn(view.state.tr, match, text));
+  if (match) {
+    const { tr } = view.state;
+    const end = tr.doc.content.size - match.to;
+    replaceIn(tr, match, text);
+    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, tr.doc.content.size - end)));
+  }
+  selectMatch(view, nextFrom(view, view.state.selection.from));
 }
 
-export function replaceAllMatches(view: EditorView, text: string): number {
+export function replaceAllMatches(view: EditorView, text: string) {
   const { matches } = searchState(view);
+  if (!matches.length) return;
   const { tr } = view.state;
   for (const match of matches.toReversed()) replaceIn(tr, match, text);
-  if (matches.length) view.dispatch(tr);
-  return matches.length;
+  view.dispatch(tr.setMeta(search, { replaced: matches.length } satisfies Partial<Found>));
 }
 
-function replaceIn(tr: Transaction, { from, to }: Match, text: string): Transaction {
-  if (!text) return tr.delete(from, to);
-  const marks = tr.doc.resolve(from).marksAcross(tr.doc.resolve(to)) ?? undefined;
-  return tr.replaceWith(from, to, tr.doc.type.schema.text(text, marks));
+/** The new text takes the marks of the first character it replaces and every comment on the rest. */
+function replaceIn(tr: Transaction, { from, to }: Match, text: string) {
+  const $from = tr.doc.resolve(from);
+  const letters = [...smarten($from.parent.textBetween(0, $from.parentOffset), text)];
+  if (!letters.length) return tr.delete(from, to);
+  const old: (readonly Mark[])[] = [];
+  tr.doc.nodesBetween(from, to, (node) => {
+    if (node.isText) old.push(node.marks);
+  });
+  const isComment = (mark: Mark) => mark.type === schema.marks.comment;
+  const marks = old[0]!.filter((mark) => !isComment(mark));
+  const comments = old
+    .flatMap((one) => one.filter(isComment))
+    .filter((comment, index, all) => !index || !comment.eq(all[index - 1]!))
+    .slice(0, letters.length);
+  if (!comments.length) return tr.replaceWith(from, to, schema.text(letters.join(""), marks));
+  // A character holds one comment, so several share the new text out.
+  const last = comments.length - 1;
+  const parts = comments.map((comment, index) =>
+    schema.text(
+      letters.slice(index, index === last ? undefined : index + 1).join(""),
+      comment.addToSet(marks),
+    ),
+  );
+  return tr.replaceWith(from, to, parts);
 }
