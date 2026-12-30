@@ -6,9 +6,11 @@ import {
   clearFormatting,
   editingPlugins,
   insertSceneBreak,
+  isHighlighted,
   setBlock,
   setLink,
   toggleFormat,
+  toggleHighlight,
 } from "../src/editor/commands";
 import { fromFlat, paragraph, schema } from "../src/editor/schema";
 
@@ -208,4 +210,50 @@ test("clearing formatting leaves comments in place", () => {
   state = run(state, clearFormatting);
   expect(state.doc.rangeHasMark(1, 5, schema.marks.bold!)).toBe(false);
   expect(state.doc.rangeHasMark(1, 5, schema.marks.comment!)).toBe(true);
+});
+
+describe("highlighting", () => {
+  const { highlight, strike, smallcaps } = schema.marks;
+  const colours = (state: EditorState) => {
+    const found: unknown[] = [];
+    state.doc.descendants((node) => {
+      if (node.isText) found.push(node.marks.find((mark) => mark.type === highlight)?.attrs.value);
+    });
+    return found;
+  };
+  const selected = (from: number, to: number) => {
+    const state = given("p:one two three");
+    return state.apply(state.tr.setSelection(TextSelection.create(state.doc, from, to)));
+  };
+
+  test("turns on yellow, and off whatever colour is there", () => {
+    const plain = selected(1, 14);
+    const yellow = run(plain, toggleHighlight);
+    expect(colours(yellow)).toEqual(["yellow"]);
+    expect(isHighlighted(yellow)).toBe(true);
+    expect(colours(run(yellow, toggleHighlight))).toEqual([undefined]);
+
+    const pink = highlight!.create({ value: "pink" });
+    const green = highlight!.create({ value: "green" });
+    const mixed = plain.apply(plain.tr.addMark(1, 4, pink).addMark(5, 8, green));
+    expect(isHighlighted(mixed)).toBe(true);
+    expect(colours(run(mixed, toggleHighlight))).toEqual([undefined]);
+  });
+
+  test("at the caret changes what is typed next", () => {
+    const on = run(given("p:one|"), toggleHighlight);
+    expect(isHighlighted(on)).toBe(true);
+    expect(isHighlighted(run(on, toggleHighlight))).toBe(false);
+  });
+
+  test("clearing formatting also removes styles that have no button", () => {
+    const state = selected(1, 14);
+    const old = state.apply(
+      state.tr
+        .addMark(1, 14, strike!.create())
+        .addMark(1, 14, smallcaps!.create())
+        .addMark(1, 14, highlight!.create({ value: "blue" })),
+    );
+    expect(run(old, clearFormatting).doc.child(0).child(0).marks).toEqual([]);
+  });
 });

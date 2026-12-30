@@ -1,7 +1,7 @@
 import type { Matcher, Mention } from "../doc/mentions";
 import type { ProjectNode } from "../doc/project";
 import { hasBody, type NodeId, SPACE_LABELS } from "../doc/schema";
-import { liveNodes, type Outline, type OutlineNode } from "./outline";
+import { displayTitle, itemOf, liveNodes, type Outline, type OutlineNode } from "./outline";
 import type { ProjectStore } from "./store";
 
 /** Entities found in a text, by name or by link, most mentioned first. */
@@ -29,10 +29,10 @@ export function entitiesIn(node: ProjectNode, matcher: Matcher): [NodeId, Mentio
 /** The chapter around a text, or failing that its act or folder. Outside the book, the space. */
 export function placeOf(outline: Outline, node: OutlineNode): string | undefined {
   if (node.space !== "manuscript") return SPACE_LABELS[node.space];
-  const parent = outline.nodes.get(node.parent!);
+  const parent = outline.nodes.get(itemOf(outline, node).parent!);
   for (let at = parent; at; at = outline.nodes.get(at.parent!))
-    if (at.kind === "chapter") return at.title;
-  return parent?.kind === "root" ? undefined : parent?.title;
+    if (at.kind === "chapter") return displayTitle(outline, at);
+  return parent?.kind === "root" ? undefined : parent && displayTitle(outline, parent);
 }
 
 export interface Appearance {

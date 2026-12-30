@@ -1,10 +1,13 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { LoroMap } from "loro-crdt";
 import { expect, test } from "vitest";
 import { newDoc, Project } from "../src/doc/project";
 import { countWords } from "../src/doc/words";
 import { docFromDelta } from "../src/editor/schema";
 
 const BODY = "Title\nHi 🎉 Mara’s naïve walk.\n\nEnd\n";
+// Older books hold goals and daily counts, which nothing shows any more.
+const DAY = { words_start: 10, words_end: 42, seconds: 90 };
 const fixture = (name: string) => new URL(`fixtures/${name}`, import.meta.url);
 
 // See crates/wordy-doc/tests/web_interop.rs, which reads this file.
@@ -30,9 +33,9 @@ test.runIf(process.env.UPDATE_FIXTURES)("write the file the desktop app reads", 
   });
   project.saveVersion(scene, "First");
   project.edit(scene, (node) => node.ensureBody().insert(0, "New "));
-  project.setGoals({ daily: 300 });
-  project.beginSession("2026-12-01", 10);
-  project.updateSession("2026-12-01", 42, 90);
+  project.doc.getMap("project").ensureMergeableMap("settings").set("daily_goal", 300);
+  const day = project.doc.getMap("sessions").setContainer("2026-12-01", new LoroMap());
+  for (const [key, value] of Object.entries(DAY)) day.set(key, value);
   const manuscript = project.root("manuscript")!;
   for (const title of ["Two", "Three", "Four"]) project.createNode(manuscript, "chapter", title);
   project.trashNode(project.children(manuscript)[2]!);
@@ -48,8 +51,10 @@ test.skipIf(!existsSync(fixture("desktop.loro")))("reads what the desktop app wr
   const [scene] = project.children(chapter!);
   const node = project.node(scene!)!;
   expect(node.title).toBe("Harbour");
-  expect(node.status).toBe("revised");
-  expect(node.wordGoal).toBe(500);
+  expect(project.tree.getNodeByID(scene!)!.data.toJSON()).toMatchObject({
+    status: "revised",
+    word_goal: 500,
+  });
   expect(node.body!.toString()).toBe(`New ${BODY}`);
   expect(countWords(node.text)).toBe(7);
 
@@ -67,8 +72,10 @@ test.skipIf(!existsSync(fixture("desktop.loro")))("reads what the desktop app wr
 
   const [version] = project.versions(scene!);
   expect(project.versionBody(version!).text).toBe(BODY);
-  expect(project.goals.daily).toBe(300);
-  expect(project.sessions()).toEqual([{ date: "2026-12-01", start: 10, end: 42, seconds: 90 }]);
+  expect(project.doc.toJSON()).toMatchObject({
+    project: { settings: { daily_goal: 300 } },
+    sessions: { "2026-12-01": DAY },
+  });
 });
 
 test.skipIf(!existsSync(fixture("desktop.loro")))("restores what the desktop app trashed", () => {

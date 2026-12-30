@@ -26,30 +26,19 @@ export const KIND_LABELS: Record<Kind, string> = {
   trash: "Trash",
 };
 
-export const STATUSES = ["idea", "draft", "revised", "final"] as const;
-export type Status = (typeof STATUSES)[number];
-export const STATUS_LABELS: Record<Status, string> = {
-  idea: "Idea",
-  draft: "Draft",
-  revised: "Revised",
-  final: "Final",
-};
-
 export const BLOCKS = ["p", "h1", "h2", "h3", "quote", "break"] as const;
 export type Block = (typeof BLOCKS)[number];
 
-export const HIGHLIGHTS = ["yellow", "green", "blue", "pink", "grey"] as const;
+export const HIGHLIGHT = "yellow";
 
 export const hasBody = (kind: Kind) => kind === "scene" || kind === "note" || kind === "entity";
 export const isContainer = (kind: Kind) => !hasBody(kind);
-export const defaultTitle = (kind: Kind) => `New ${KIND_LABELS[kind]}`;
 
 function parser<T extends string>(values: readonly T[]) {
   return (value: unknown): T | undefined => values.find((known) => known === value);
 }
 export const parseSpace = parser(SPACES);
 export const parseKind = parser(KINDS);
-export const parseStatus = parser(STATUSES);
 export const parseBlock = parser(BLOCKS);
 
 const EXPANDING = ["bold", "italic", "underline", "strike", "smallcaps", "highlight"];

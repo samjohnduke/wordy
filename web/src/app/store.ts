@@ -1,18 +1,16 @@
 import { store as remember } from "./prefs";
 import type { LoroDoc, LoroEventBatch } from "loro-crdt";
-import { localDate } from "../doc/dates";
 import { Matcher } from "../doc/mentions";
-import { type Comment, type Goals, Project, type Session, type Version } from "../doc/project";
+import { type Comment, Project, type Version } from "../doc/project";
 import type { NodeId } from "../doc/schema";
 import { countWords } from "../doc/words";
 import { Histories } from "../editor/history";
 import { getAsset, putAsset } from "../sync/api";
 import { Room, type RoomState } from "../sync/room";
 import type { ProjectMeta, Storage } from "../sync/storage";
-import { descend, EMPTY_OUTLINE, type Outline, type OutlineNode, readOutline } from "./outline";
+import { EMPTY_OUTLINE, type Outline, type OutlineNode, readOutline } from "./outline";
+import { usesOf } from "./rename";
 
-const SESSION_IDLE_MS = 60_000;
-const SESSION_FLUSH_MS = 10_000;
 const COUNT_AFTER_MS = 300;
 const COUNT_SLICE_MS = 12;
 
@@ -26,8 +24,6 @@ export interface Snapshot {
   /** Undefined until every scene has been counted once. */
   manuscriptWords: number | undefined;
   comments: Comment[];
-  sessions: Session[];
-  goals: Goals;
   spellcheck: boolean;
   /** Changes with everything except body text. */
   revision: number;
@@ -49,7 +45,6 @@ export class ProjectStore {
   private readonly uncounted = new Set<NodeId>();
   private countTimer: ReturnType<typeof setTimeout> | undefined;
   private refreshing = false;
-  private session = { date: "", last: 0, activeMs: 0, dirty: false };
   private readonly stop: (() => void)[] = [];
 
   constructor(
@@ -78,8 +73,6 @@ export class ProjectStore {
       words: new Map(),
       manuscriptWords: undefined,
       comments: [],
-      sessions: [],
-      goals: {},
       spellcheck: true,
       revision: 0,
       room: this.room.state,
@@ -89,33 +82,24 @@ export class ProjectStore {
 
   start() {
     this.stop.push(this.project.doc.subscribe((batch) => this.changed(batch)));
-    const flush = () => this.flushSession();
     const visible = () => {
       if (document.visibilityState === "visible") this.room.reconnectNow();
-      else flush();
     };
     const leaving = (event: BeforeUnloadEvent) => {
-      // Before `flush`, whose own save would otherwise count as work at risk.
       if (this.room.atRisk) event.preventDefault();
-      flush();
     };
     window.addEventListener("online", this.room.reconnectNow);
     window.addEventListener("beforeunload", leaving);
-    window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", visible);
-    const timer = setInterval(flush, SESSION_FLUSH_MS);
     this.stop.push(() => {
       window.removeEventListener("online", this.room.reconnectNow);
       window.removeEventListener("beforeunload", leaving);
-      window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", visible);
-      clearInterval(timer);
     });
     this.room.connect();
   }
 
   close() {
-    this.flushSession();
     clearTimeout(this.countTimer);
     for (const stop of this.stop) stop();
     this.room.close();
@@ -176,8 +160,6 @@ export class ProjectStore {
       matcher: renamed ? new Matcher(project.entityNames()) : snapshot.matcher,
       manuscriptWords: this.total(outline, snapshot.words),
       comments: project.comments(),
-      sessions: project.sessions(),
-      goals: project.goals,
       spellcheck: project.spellcheck,
       revision: snapshot.revision + 1,
     });
@@ -201,63 +183,21 @@ export class ProjectStore {
     this.update({ words, manuscriptWords: this.total(this.snapshot.outline, words) });
   }
 
+  /** Leaving out a chapter leaves out what is in it. */
   private total(outline: Outline, words: ReadonlyMap<NodeId, number>): number | undefined {
     let sum = 0;
-    for (const { id, kind, included } of descend(outline, outline.roots.manuscript)) {
-      if (kind !== "scene" || !included) continue;
-      const count = words.get(id);
-      if (count === undefined) {
-        if (this.project.node(id)?.body) return undefined;
-        continue;
-      }
-      sum += count;
-    }
-    return sum;
-  }
-
-  /** Counts all outstanding text now, for a total that must be right. */
-  private countNow(): number | undefined {
-    clearTimeout(this.countTimer);
-    while (this.uncounted.size) this.count();
-    this.countTimer = undefined;
-    return this.snapshot.manuscriptWords;
-  }
-
-  /** Call before the first edit lands, so the day starts at the count from before it. */
-  private beginDay(date: string) {
-    this.project.beginDay(date);
-    this.session = { date, last: 0, activeMs: 0, dirty: false };
-  }
-
-  /** Follows `snapshot.manuscriptWords`, so read it wherever that is watched. */
-  writtenToday(date = localDate()): number {
-    const { sessions, manuscriptWords } = this.snapshot;
-    const start = sessions.find((session) => session.date === date)?.start;
-    return Math.max((manuscriptWords ?? 0) - (start ?? manuscriptWords ?? 0), 0);
-  }
-
-  wrote() {
-    const now = Date.now();
-    const date = localDate();
-    if (this.session.date !== date) {
-      this.flushSession();
-      this.beginDay(date);
-    }
-    const gap = now - this.session.last;
-    if (this.session.last && gap <= SESSION_IDLE_MS) this.session.activeMs += gap;
-    this.session.last = now;
-    this.session.dirty = true;
-  }
-
-  flushSession() {
-    const { session } = this;
-    if (!session.dirty || !this.room.canWrite) return;
-    const words = this.countNow();
-    if (words === undefined) return;
-    const seconds = Math.floor(session.activeMs / 1000);
-    session.activeMs -= seconds * 1000;
-    session.dirty = false;
-    this.project.updateSession(session.date, words, seconds);
+    const add = (parent: NodeId | undefined): boolean =>
+      ((parent && outline.nodes.get(parent)?.children) || []).every((id) => {
+        const node = outline.nodes.get(id);
+        if (!node?.included) return true;
+        if (node.kind === "scene") {
+          const count = words.get(id);
+          if (count === undefined && this.project.node(id)?.body) return false;
+          sum += count ?? 0;
+        }
+        return add(id);
+      });
+    return add(outline.roots.manuscript) ? sum : undefined;
   }
 
   editorHistory(id: NodeId) {
@@ -280,9 +220,14 @@ export class ProjectStore {
     this.project.saveVersion(version.node, "Before restoring");
     this.project.restoreVersion(version);
   }
-  renameMentions(entity: NodeId, from: string, to: string) {
-    for (const { node } of this.project.linkedMentions(entity, from)) this.rewrite(node);
-    this.project.replaceLinkedMentions(entity, from, to);
+  /** Text that `rename` offered to change. Saves a version of each scene or note first. */
+  replaceName(entity: NodeId, from: string, to: string) {
+    const uses = usesOf(this.project, entity, from, to);
+    for (const { node } of uses) {
+      this.rewrite(node);
+      this.project.saveVersion(node, `Before ${from} became ${to}`);
+    }
+    for (const { node, spans } of uses) this.project.replaceSpans(node, spans);
   }
 
   rename(id: NodeId, title: string) {

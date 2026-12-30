@@ -1,5 +1,5 @@
 import { type KeyboardEvent, useCallback, useMemo, useState } from "react";
-import { liveNodes, type OutlineNode, trail } from "../app/outline";
+import { displayTitle, isPageChapter, liveItems, type OutlineNode, trail } from "../app/outline";
 import type { Dialog } from "../app/workspace";
 import { KIND_LABELS, SPACE_LABELS, templateById } from "../doc/schema";
 import { setLink } from "../editor/commands";
@@ -53,10 +53,12 @@ function Picker({
   const [at, setAt] = useState(0);
   const found = useMemo(() => {
     const want = text.trim().toLowerCase();
-    return [...liveNodes(outline)]
+    return [...liveItems(outline)]
       .filter(filter)
       .map((node) => {
-        const names = [node.title, ...node.aliases].map((name) => name.toLowerCase());
+        const names = [displayTitle(outline, node), ...node.aliases].map((name) =>
+          name.toLowerCase(),
+        );
         const score = names.some((name) => name.startsWith(want))
           ? 0
           : names.some((name) => name.includes(want))
@@ -114,7 +116,7 @@ function Picker({
             onPointerMove={() => setAt(index)}
             onClick={() => pick(index)}
           >
-            {node.title}
+            {displayTitle(outline, node)}
             <small>
               {[SPACE_LABELS[node.space], ...trail(outline, node.id)].join(" › ")} ·{" "}
               {node.kind === "entity" ? templateById(node.template).label : KIND_LABELS[node.kind]}
@@ -189,31 +191,39 @@ function Which({
 }
 
 function Renamed({
-  dialog: { entity, from, to, offer },
+  dialog: { entity, from, to, where },
   onClose,
 }: {
   dialog: Extract<Dialog, { type: "renamed" }>;
   onClose: () => void;
 }) {
   const store = useProjectStore();
+  const keep = () => {
+    if (store.room.canWrite && store.project.node(entity))
+      store.project.edit(entity, (one) => one.addTo("aliases", from));
+    onClose();
+  };
   return (
-    <Modal title={offer.message} onClose={onClose}>
-      <p>{offer.detail}</p>
+    <Modal title={`Change ${from} to ${to} in your book?`} onClose={keep}>
+      <p>
+        {from} is in {where}. If you change it, Wordy saves a version of each one first. If you keep
+        it, Wordy still knows {from} means {to}.
+      </p>
       <footer>
-        {offer.answers.toReversed().map(({ label, replace, recognise }, index, { length }) => (
-          <button
-            key={label}
-            type="button"
-            className={index === length - 1 ? "button primary" : "button"}
-            onClick={() => {
-              if (replace) store.renameMentions(entity, from, to);
-              if (recognise) store.project.edit(entity, (one) => one.addTo("aliases", from.trim()));
-              onClose();
-            }}
-          >
-            {label}
-          </button>
-        ))}
+        <button type="button" className="button" onClick={keep}>
+          Keep {from}
+        </button>
+        <button
+          type="button"
+          className="button primary"
+          onClick={() => {
+            if (store.room.canWrite && store.project.node(entity))
+              store.replaceName(entity, from, to);
+            onClose();
+          }}
+        >
+          Change
+        </button>
       </footer>
     </Modal>
   );
@@ -228,12 +238,16 @@ function Delete({
 }) {
   const workspace = useWorkspace();
   const node = useSnapshot((snapshot) => snapshot.outline.nodes.get(id));
+  const title = useSnapshot(({ outline }) => node && displayTitle(outline, node));
+  const holds = useSnapshot(
+    ({ outline }) => !!node?.children.length && !isPageChapter(outline, node),
+  );
   const canWrite = useCanWrite();
   if (!node || !canWrite) return null;
   return (
-    <Modal title={`Delete “${node.title}”?`} onClose={onClose}>
+    <Modal title={`Delete “${title}”?`} onClose={onClose}>
       <p>
-        {node.children.length > 0 && "Everything inside it goes too. "}
+        {holds && "Everything inside it goes too. "}
         This can’t be undone, on any device.
       </p>
       <footer>

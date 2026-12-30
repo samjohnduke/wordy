@@ -1,17 +1,8 @@
 import { describe, expect, test } from "vitest";
-import {
-  addDays,
-  daysBetween,
-  localDate,
-  requiredPace,
-  streak,
-  wordsPerDay,
-} from "../src/doc/dates";
 import { Matcher } from "../src/doc/mentions";
-import { scanPlaceholders, snippet } from "../src/doc/placeholders";
 import { newDoc, Project } from "../src/doc/project";
 import type { NodeId } from "../src/doc/schema";
-import { countWords, wordAt, wordDiff } from "../src/doc/words";
+import { countWords, snippet, wordAt, wordDiff } from "../src/doc/words";
 
 function book() {
   const project = Project.create("Book");
@@ -55,11 +46,11 @@ describe("the tree", () => {
   test("a duplicate is a separate copy of everything inside", () => {
     const { project, manuscript, chapter, scene } = book();
     write(project, scene, "Rain.\n");
-    project.edit(scene, (node) => node.addTo("tags", "sea"));
+    project.edit(scene, (node) => node.set("title", "Sea"));
     const copy = project.duplicateNode(chapter);
     expect(titles(project, manuscript)).toEqual(["One", "One copy"]);
     const [inner] = project.children(copy);
-    expect(project.node(inner!)!.tags).toEqual(["sea"]);
+    expect(project.node(inner!)!.title).toBe("Sea");
     write(project, inner!, "Sun.\n");
     expect(project.node(scene)!.text).toBe("Rain.");
   });
@@ -181,141 +172,11 @@ describe("records", () => {
     expect(() => trimmed.versionBody(version!)).toThrow("can't be opened");
   });
 
-  test("renaming in the text changes links to that entity only", () => {
-    const { project, scene } = book();
-    const mara = project.createNode(project.root("world")!, "entity", "Mara");
-    write(project, scene, "Mara met Mara.\n");
-    const body = project.node(scene)!.body!;
-    body.mark({ start: 0, end: 4 }, "link", mara);
-    project.commit();
-    expect(project.linkedMentions(mara, "Mara")).toEqual([{ node: scene, count: 1 }]);
-    project.replaceLinkedMentions(mara, "Mara", "Marianne");
-    expect(project.node(scene)!.text).toBe("Marianne met Mara.");
-    expect(project.linkedMentions(mara, "Marianne")).toHaveLength(1);
-  });
-
-  test("a day's session keeps its start and adds up the time", () => {
-    const { project } = book();
-    project.beginSession("2026-12-27", 100);
-    project.updateSession("2026-12-27", 150, 30);
-    project.updateSession("2026-12-27", 180, 20);
-    expect(project.sessions()).toEqual([{ date: "2026-12-27", start: 100, end: 180, seconds: 50 }]);
-  });
-
-  test("comments and goals", () => {
+  test("comments", () => {
     const { project, scene } = book();
     const comment = project.addComment(scene, "Why?");
     project.resolveComment(comment, true);
     expect(project.comments()).toMatchObject([{ text: "Why?", node: scene, resolved: true }]);
-    project.setGoals({ daily: 500, deadline: "soon" });
-    expect(project.goals).toEqual({ daily: 500, manuscript: undefined, deadline: undefined });
-  });
-});
-
-describe("today's words", () => {
-  const today = localDate();
-  const yesterday = addDays(today, -1);
-  const scene = (project: Project, parent: NodeId, words: number) => {
-    const id = project.createNode(parent, "scene", "S");
-    write(project, id, `${"word ".repeat(words)}\n`);
-    return id;
-  };
-  const on = (project: Project, date: string) => {
-    const session = project.sessions().find((one) => one.date === date);
-    return session ? session.end - session.start : 0;
-  };
-  const saved = (project: Project) => {
-    project.updateSession(today, project.manuscriptWords(), 0);
-    return on(project, today);
-  };
-
-  test("trashing scenes is not writing", () => {
-    const { project, manuscript, chapter } = book();
-    scene(project, chapter, 300);
-    const loose = scene(project, manuscript, 200);
-    project.beginSession(yesterday, 0);
-    project.updateSession(yesterday, 500, 0);
-    project.beginDay(today, 500);
-    scene(project, manuscript, 40);
-    expect(saved(project)).toBe(40);
-
-    project.trashNode(chapter);
-    expect(on(project, today)).toBe(40);
-    expect(saved(project)).toBe(40);
-    project.trashNode(loose);
-    expect(saved(project)).toBe(40);
-    project.restoreNode(chapter);
-    expect(saved(project)).toBe(40);
-    project.deleteNode(loose);
-    project.deleteNode(chapter);
-    expect(saved(project)).toBe(40);
-    expect(streak(project.sessions(), today)).toBe(2);
-    expect(on(project, yesterday)).toBe(500);
-  });
-
-  test("duplicating a scene or leaving it out of the book is not writing", () => {
-    const { project, manuscript } = book();
-    const id = scene(project, manuscript, 500);
-    project.beginSession(yesterday, 0);
-    project.updateSession(yesterday, 500, 0);
-    project.beginDay(today, 500);
-    scene(project, manuscript, 40);
-    expect(saved(project)).toBe(40);
-    const copy = project.duplicateNode(id);
-    expect(saved(project)).toBe(40);
-    project.trashNode(copy);
-    expect(saved(project)).toBe(40);
-    project.setIncluded(id, false);
-    expect(saved(project)).toBe(40);
-    project.setIncluded(id, true);
-    expect(saved(project)).toBe(40);
-  });
-
-  test("trashing first thing in the day starts from yesterday", () => {
-    const { project, manuscript } = book();
-    const old = scene(project, manuscript, 500);
-    project.beginSession(yesterday, 0);
-    project.updateSession(yesterday, 500, 0);
-    project.trashNode(old);
-    expect(on(project, today)).toBe(0);
-    scene(project, manuscript, 25);
-    expect(saved(project)).toBe(25);
-  });
-
-  test("deleting text still counts against today", () => {
-    const { project, manuscript } = book();
-    const id = scene(project, manuscript, 100);
-    project.beginDay(today);
-    project.node(id)!.body!.delete(0, 50);
-    project.commit();
-    expect(saved(project)).toBe(-10);
-  });
-});
-
-describe("dates", () => {
-  const session = (date: string, words: number) => ({ date, start: 0, end: words, seconds: 0 });
-
-  test("days across a clock change", () => {
-    expect(localDate(new Date(2026, 0, 5))).toBe("2026-01-05");
-    expect(addDays("2026-03-28", 2)).toBe("2026-03-30");
-    expect(daysBetween("2026-10-24", "2026-10-26")).toBe(2);
-  });
-
-  test("the pace counts today and the deadline", () => {
-    const goals = { manuscript: 1000, deadline: "2026-12-31" };
-    expect(requiredPace(goals, 500, "2026-12-27")).toBe(100);
-    expect(requiredPace(goals, 500, "2027-01-01")).toBeUndefined();
-  });
-
-  test("a streak survives until today is over", () => {
-    const sessions = [session("2026-12-25", 10), session("2026-12-26", 10)];
-    expect(streak(sessions, "2026-12-27")).toBe(2);
-    expect(streak(sessions, "2026-12-28")).toBe(0);
-  });
-
-  test("bars fill the gaps", () => {
-    const sessions = [session("2026-12-25", 10), session("2026-12-27", 5)];
-    expect(wordsPerDay(sessions, "2026-12-27", 3).map((bar) => bar.words)).toEqual([10, 0, 5]);
   });
 });
 
@@ -334,9 +195,7 @@ describe("text", () => {
     expect(only("del").join("")).toBe("the green sea");
   });
 
-  test("placeholders", () => {
-    const text = "TK at dawn. [todo: name] [a real aside] STK";
-    expect(scanPlaceholders(text).map((one) => one.marker)).toEqual(["TK", "[todo: name]"]);
+  test("a snippet stays on its line", () => {
     expect(snippet(`${"a".repeat(50)}TK\nnext`, 50, 52)).toBe(`…${"a".repeat(40)}TK`);
   });
 });

@@ -1,8 +1,8 @@
 import type { NodeId, Space } from "../doc/schema";
 import type { Editor } from "../editor/view";
+import { descend, openedBy, type Outline } from "./outline";
 import { type Place, Places } from "./places";
 import { prefs, readStored, store } from "./prefs";
-import type { RenameOffer } from "./rename";
 import type { ProjectStore } from "./store";
 
 export type Page = "home" | "settings";
@@ -15,7 +15,7 @@ export type Dialog =
   | { type: "link"; range?: { from: number; to: number } }
   | { type: "reference" }
   | { type: "which"; entities: NodeId[] }
-  | { type: "renamed"; entity: NodeId; from: string; to: string; offer: RenameOffer }
+  | { type: "renamed"; entity: NodeId; from: string; to: string; where: string }
   | { type: "delete"; node: NodeId };
 
 export interface WorkspaceState {
@@ -47,13 +47,14 @@ export class Workspace {
   revealed: ViewId | undefined;
   private jump: { node: NodeId; place: Place } | undefined;
   private unnamed: NodeId | undefined;
+  private settled: Outline | undefined;
   private readonly listeners = new Set<() => void>();
   private noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     readonly store: ProjectStore,
     view: ViewId,
-    private readonly navigate: (view: ViewId) => void,
+    private readonly navigate: (view: ViewId, replace?: boolean) => void,
   ) {
     this.places = new Places(`wordy-places-${store.id}`);
     this.state = {
@@ -71,6 +72,7 @@ export class Workspace {
       editorTick: 0,
     };
     this.show(view);
+    store.subscribe(() => this.settle());
   }
   /** Text opens with room to write; the world is mostly read from its sheets. */
   get panelPref(): "textPanel" | "worldPanel" {
@@ -99,11 +101,32 @@ export class Workspace {
     for (const listener of [...this.listeners]) listener();
   }
 
+  private opened(id: NodeId): NodeId {
+    return openedBy(this.store.snapshot.outline, id);
+  }
+
+  /** A chapter can become a page at any time, here or on another device. */
+  private settle() {
+    const { outline } = this.store.snapshot;
+    if (outline === this.settled) return;
+    this.settled = outline;
+    const { view, tabs, reference } = this.state;
+    if (reference && this.opened(reference) !== reference)
+      this.set({ reference: this.opened(reference) });
+    if (!isPage(view) && this.opened(view) !== view) return this.show(view);
+    if (tabs.some((tab) => this.opened(tab) !== tab)) {
+      const settled = [...new Set(tabs.map((tab) => this.opened(tab)))];
+      store(this.tabsKey, settled);
+      this.set({ tabs: settled });
+    }
+  }
+
   /** Follows the address bar. */
-  show(view: ViewId) {
-    if (isPage(view)) return this.set({ view, find: "closed" });
+  show(asked: ViewId) {
+    if (isPage(asked)) return this.set({ view: asked, find: "closed" });
+    const view = this.opened(asked);
     const node = this.store.snapshot.outline.nodes.get(view);
-    const tabs = this.state.tabs.includes(view) ? this.state.tabs : [...this.state.tabs, view];
+    const tabs = [...new Set([...this.state.tabs.map((tab) => this.opened(tab)), view])];
     store(this.tabsKey, tabs);
     if (node?.kind === "scene") store(this.lastTextKey, view);
     this.set({
@@ -114,9 +137,11 @@ export class Workspace {
       ownSheet: node?.kind === "entity",
       ...(node && this.state.section !== "search" ? { section: node.space } : {}),
     });
+    if (view !== asked) this.navigate(view, true);
   }
 
-  open(view: ViewId, place?: Place) {
+  open(asked: ViewId, place?: Place) {
+    const view = isPage(asked) ? asked : this.opened(asked);
     if (place && !isPage(view)) {
       if (view === this.state.view && this.editor) {
         this.editor.select(place.from, place.to);
@@ -174,8 +199,19 @@ export class Workspace {
   }
 
   startWriting() {
-    const scene = this.store.project.firstScene();
-    if (scene) this.open(scene, { from: 0, to: 0 });
+    const { snapshot } = this.store;
+    const root = snapshot.outline.roots.manuscript;
+    if (!root) return;
+    const items = [...descend(snapshot.outline, root)];
+    const empty = items.find((node) => node.kind === "chapter" && !node.children.length);
+    if (empty) this.addScene(empty.id);
+    else this.addChapter(root);
+  }
+  addChapter(parent: NodeId, after?: NodeId) {
+    this.openNew(this.store.project.createChapter(parent, "New chapter", after));
+  }
+  addScene(chapter: NodeId) {
+    this.open(this.store.project.createNode(chapter, "scene", ""));
   }
 
   /** The open text notes its own place on closing, which leaving the page doesn't do. */
@@ -200,7 +236,8 @@ export class Workspace {
     this.set({ panel, focus: false });
   }
 
-  keepInView(reference: NodeId) {
+  keepInView(asked: NodeId) {
+    const reference = this.opened(asked);
     this.showPanel("sheet");
     this.set({ reference, ownSheet: false });
   }
