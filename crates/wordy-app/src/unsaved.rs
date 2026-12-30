@@ -1,4 +1,4 @@
-//! Changes that could not be saved when Wordy had to quit anyway. macOS
+//! Changes that could not be saved when a project had to be left anyway. macOS
 //! gives no way to call off a quit from the Dock or a shutdown, so a copy
 //! goes to the config folder and is merged back when the project next opens.
 

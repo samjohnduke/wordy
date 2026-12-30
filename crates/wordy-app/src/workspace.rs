@@ -2134,7 +2134,9 @@ impl Workspace {
         let rx = window.prompt(
             PromptLevel::Warning,
             "Wordy can't save your latest changes.",
-            Some(&format!("{reason} If you {verb} now, those changes are lost.")),
+            Some(&format!(
+                "{reason} If you {verb} now, Wordy will try to keep a copy of them and put them back when you next open this project."
+            )),
             &["Try again", anyway, "Keep window open"],
             cx,
         );
@@ -2142,6 +2144,9 @@ impl Workspace {
             let answer = rx.await;
             this.update_in(cx, |ws, window, cx| {
                 ws.asking_to_leave = false;
+                if answer == Ok(1) {
+                    unsaved::keep(&ws.project.project);
+                }
                 match (answer, leave) {
                     (Ok(0), leave) => ws.leave(leave, window, cx),
                     (Ok(1), Leave::Quit { mut skip }) => {
