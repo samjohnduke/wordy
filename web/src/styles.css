@@ -670,6 +670,15 @@ fieldset {
   border-color: var(--accent);
   background: var(--accent);
 }
+.entity-type {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  color: var(--muted);
+}
+.entity-type .icon {
+  width: 14px;
+}
 .trash {
   margin-top: 16px;
   color: var(--muted);

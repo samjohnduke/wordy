@@ -24,7 +24,7 @@ import {
   useWorkspace,
   useWorkspaceState,
 } from "./hooks";
-import { Icon, Menu, type MenuItem, number } from "./kit";
+import { ENTITY_ICONS, Icon, Menu, type MenuItem, number } from "./kit";
 
 export function totalWords(outline: Outline, words: ReadonlyMap<NodeId, number>, id: NodeId) {
   let sum = words.get(id) ?? 0;
@@ -354,6 +354,10 @@ function Row({
         >
           <Icon name="chevron" />
         </button>
+      ) : node.kind === "entity" ? (
+        <span className="entity-type">
+          <Icon name={ENTITY_ICONS[templateById(node.template).id]!} />
+        </span>
       ) : (
         <span className="dot" data-status={node.space === "manuscript" ? node.status : undefined} />
       )}
