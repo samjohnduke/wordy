@@ -357,6 +357,10 @@ export class Project {
     this.commit();
   }
 
+  setWordGoal(id: NodeId, goal: number | undefined) {
+    this.edit(id, (node) => (goal ? node.set("word_goal", goal) : node.unset("word_goal")));
+  }
+
   createNode(parent: NodeId, kind: Kind, title: string, after?: NodeId): NodeId {
     const id = this.insertNode(parent, kind, title);
     if (after) this.place(id, after, "after");
@@ -377,6 +381,13 @@ export class Project {
       if (!body.length) body.insert(0, "\n");
     }
     return id;
+  }
+
+  /** The first chapter and scene of an empty manuscript; undefined when there is something in it. */
+  firstScene(): NodeId | undefined {
+    const root = this.root("manuscript");
+    if (!root || this.children(root).length) return undefined;
+    return this.createNode(this.createNode(root, "chapter", "Chapter 1"), "scene", "Scene 1");
   }
 
   isWithin(id: NodeId, ancestor: NodeId): boolean {

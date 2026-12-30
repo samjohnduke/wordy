@@ -1,5 +1,6 @@
 import type { NodeId, Space } from "../doc/schema";
 import type { Editor } from "../editor/view";
+import { type Place, Places } from "./places";
 import { prefs, readStored, store } from "./prefs";
 import type { ProjectStore } from "./store";
 
@@ -14,11 +15,6 @@ export type Dialog =
   | { type: "reference" }
   | { type: "renamed"; entity: NodeId; from: string; to: string; count: number }
   | { type: "delete"; node: NodeId };
-
-export interface Place {
-  from: number;
-  to: number;
-}
 
 export interface WorkspaceState {
   view: ViewId;
@@ -42,8 +38,9 @@ export const isPage = (view: string): view is Page => view === "home" || view ==
 export class Workspace {
   state: WorkspaceState;
   editor: Editor | undefined;
-  /** Where the caret and scroll were in each text, for coming back to it. */
-  readonly places = new Map<NodeId, Place & { scroll: number }>();
+  readonly places: Places;
+  /** The item the sidebar last unfolded to. */
+  revealed: ViewId | undefined;
   private jump: { node: NodeId; place: Place } | undefined;
   private unnamed: NodeId | undefined;
   private readonly listeners = new Set<() => void>();
@@ -54,6 +51,7 @@ export class Workspace {
     view: ViewId,
     private readonly navigate: (view: ViewId) => void,
   ) {
+    this.places = new Places(`wordy-places-${store.id}`);
     this.state = {
       view,
       tabs: readStored<NodeId[]>(this.tabsKey, []),
@@ -144,12 +142,38 @@ export class Workspace {
   }
 
   closeTab(id: NodeId) {
+    this.closeTabs((tab) => tab === id);
+  }
+  private closeTabs(closes: (tab: NodeId) => boolean) {
+    const { nodes } = this.store.snapshot.outline;
     const { tabs, view } = this.state;
-    const index = tabs.indexOf(id);
-    const rest = tabs.filter((tab) => tab !== id);
+    const rest = tabs.filter((tab) => !closes(tab));
     store(this.tabsKey, rest);
     this.set({ tabs: rest });
-    if (view === id) this.navigate(rest[Math.min(index, rest.length - 1)] ?? "home");
+    if (isPage(view) || !closes(view)) return;
+    const stays = (tab: NodeId) => !closes(tab) && nodes.has(tab);
+    const at = tabs.indexOf(view);
+    this.navigate(tabs.slice(at).find(stays) ?? tabs.slice(0, at).findLast(stays) ?? "home");
+  }
+
+  trash(id: NodeId) {
+    const { project } = this.store;
+    this.closeTabs((tab) => project.isWithin(tab, id));
+    project.trashNode(id);
+  }
+
+  startWriting() {
+    const scene = this.store.project.firstScene();
+    if (scene) this.open(scene, { from: 0, to: 0 });
+  }
+
+  /** The open text notes its own place on closing, which leaving the page doesn't do. */
+  rememberPlace() {
+    const { editor } = this;
+    const { view } = this.state;
+    const scroller = editor?.view.dom.closest(".page-scroll");
+    if (!editor || !scroller || isPage(view)) return;
+    this.places.set(view, { ...editor.selection(), scroll: scroller.scrollTop });
   }
 
   attachEditor(editor: Editor | undefined) {
