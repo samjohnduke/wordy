@@ -45,6 +45,8 @@ export class Workspace {
   readonly places: Places;
   /** The item the sidebar last unfolded to. */
   revealed: ViewId | undefined;
+  /** Where the last move leads. The address bar, and so `state.view`, follows a moment later. */
+  heading: ViewId;
   private jump: { node: NodeId; place: Place } | undefined;
   private unnamed: NodeId | undefined;
   private settled: Outline | undefined;
@@ -54,8 +56,9 @@ export class Workspace {
   constructor(
     readonly store: ProjectStore,
     view: ViewId,
-    private readonly navigate: (view: ViewId, replace?: boolean) => void,
+    private readonly visit: (view: ViewId, replace?: boolean) => void,
   ) {
+    this.heading = view;
     this.places = new Places(`wordy-places-${store.id}`);
     this.state = {
       view,
@@ -121,8 +124,14 @@ export class Workspace {
     }
   }
 
+  private navigate(view: ViewId, replace?: boolean) {
+    this.heading = view;
+    this.visit(view, replace);
+  }
+
   /** Follows the address bar. */
   show(asked: ViewId) {
+    this.heading = asked;
     if (isPage(asked)) return this.set({ view: asked, find: "closed" });
     const view = this.opened(asked);
     const node = this.store.snapshot.outline.nodes.get(view);

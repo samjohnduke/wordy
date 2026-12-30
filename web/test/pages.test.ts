@@ -345,6 +345,18 @@ describe("an open tab", () => {
     expect(again.lastText).toBe(scene);
   });
 
+  test("put in the trash is on its way to the next one before the address bar says so", () => {
+    const { store, page } = book();
+    const [first, second] = [page("Dawn").scene, page("Dusk").scene];
+    const late = new Workspace(store, first, () => {});
+    late.show(second);
+    late.trash(second);
+    expect(late.state.view).toBe(second);
+    expect(late.heading).toBe(first);
+    late.show(first);
+    expect(late.heading).toBe(first);
+  });
+
   test("changes nothing in the book", () => {
     const { project, workspace, page, add, root } = book();
     const pages = [page("Dawn").chapter, add(root, "chapter", "Empty")];

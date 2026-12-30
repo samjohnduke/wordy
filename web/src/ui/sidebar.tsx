@@ -329,9 +329,9 @@ function Row({
       onClick={() => {
         clearTimeout(opening.current);
         if (!canRename) return workspace.open(id);
-        const { view } = workspace.state;
+        const { heading } = workspace;
         opening.current = setTimeout(() => {
-          if (workspace.state.view === view) workspace.open(id);
+          if (workspace.heading === heading) workspace.open(id);
         }, DOUBLE_CLICK_MS);
       }}
       onDoubleClick={() => {
