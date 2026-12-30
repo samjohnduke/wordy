@@ -1,14 +1,6 @@
 import type { Command } from "prosemirror-state";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import {
-  BLOCKS,
-  type Block,
-  HIGHLIGHTS,
-  hasBody,
-  type NodeId,
-  STATUS_LABELS,
-  STATUSES,
-} from "../doc/schema";
+import { BLOCKS, type Block, hasBody, type NodeId } from "../doc/schema";
 import { countWords } from "../doc/words";
 import {
   replaceAllMatches,
@@ -25,11 +17,12 @@ import {
   FORMATS,
   type Format,
   insertSceneBreak,
+  isHighlighted,
   markableRange,
   selectedParagraphs,
   setBlock,
-  setHighlight,
   toggleFormat,
+  toggleHighlight,
 } from "../editor/commands";
 import { schema } from "../editor/schema";
 import { createEditor, type Editor } from "../editor/view";
@@ -46,8 +39,7 @@ import {
   useWorkspace,
   useWorkspaceState,
 } from "./hooks";
-import { GoalInput } from "./goal-input";
-import { Icon, IconButton, Menu, number, plural, Ring, SavedInput } from "./kit";
+import { Icon, IconButton, Menu, plural, SavedInput } from "./kit";
 import { NameCard } from "./name-card";
 import { createItem, totalWords } from "./sidebar";
 
@@ -93,15 +85,12 @@ export function NodePane({ id }: { id: NodeId }) {
 function Heading({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
   const workspace = useWorkspace();
   const store = useProjectStore();
-  const words = useSnapshot((snapshot) => totalWords(snapshot.outline, snapshot.words, node.id));
   const parent = useSnapshot((snapshot) => snapshot.outline.nodes.get(node.parent!));
-  const { project } = store;
-  const goal = node.goal ?? 0;
   const renamed = (from: string, to: string) => askAfterRename(workspace, node.id, from, to);
   const header = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!workspace.takeUnnamed(node.id)) return;
-    const title = header.current?.querySelector<HTMLInputElement>(".title");
+    const title = header.current?.querySelector<HTMLTextAreaElement>(".title");
     title?.focus();
     title?.select();
   }, [workspace, node.id]);
@@ -117,72 +106,24 @@ function Heading({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
         aria-label="Title"
         value={node.title}
         required
+        wraps
         readOnly={!canWrite}
         onSave={(title) => store.rename(node.id, title)}
         onDone={renamed}
-        onKeyUp={(event) => {
-          if (event.key === "Enter") workspace.editor?.view.focus();
-        }}
+        onEnter={() => workspace.editor?.view.focus()}
       />
-      <div className="meta">
-        {node.space === "manuscript" && (
-          <Menu
-            label="Status"
-            className="pick"
-            items={STATUSES.map((status) => ({
-              label: STATUS_LABELS[status],
-              checked: status === node.status,
-              disabled: !canWrite,
-              run: () => project.edit(node.id, (one) => one.set("status", status)),
-            }))}
-          >
-            <i className="dot" data-status={node.status} />
-            {STATUS_LABELS[node.status]}
-          </Menu>
-        )}
-        {(node.kind === "scene" || node.kind === "chapter") && (canWrite || goal > 0) && (
-          <label className="goal">
-            {goal > 0 && (
-              <>
-                <Ring value={words} goal={goal} />
-                {number.format(words)} of
-              </>
-            )}
-            <GoalInput
-              key={node.id}
-              goal={node.goal}
-              placeholder="Set a word goal"
-              data-set={goal > 0 || undefined}
-              aria-label="Word goal"
-              readOnly={!canWrite}
-              onSave={(next) => project.setWordGoal(node.id, next)}
-            />
-            {goal > 0 && "words"}
-          </label>
-        )}
-        <Chips
-          values={node.tags}
-          prefix="#"
-          label="tag"
-          canWrite={canWrite}
-          onAdd={(tag) => project.edit(node.id, (one) => one.addTo("tags", tag))}
-          onRemove={(tag) => project.edit(node.id, (one) => one.removeFrom("tags", tag))}
-        />
-      </div>
     </header>
   );
 }
 
 export function Chips({
   values,
-  prefix = "",
   label,
   canWrite,
   onAdd,
   onRemove,
 }: {
   values: string[];
-  prefix?: string;
   label: string;
   canWrite: boolean;
   onAdd: (value: string) => void;
@@ -190,7 +131,7 @@ export function Chips({
 }) {
   const [draft, setDraft] = useState("");
   const add = () => {
-    const value = draft.trim().replace(/^#+/, "").trim();
+    const value = draft.trim();
     setDraft("");
     if (value && !values.includes(value)) onAdd(value);
   };
@@ -198,7 +139,6 @@ export function Chips({
     <span className="chips">
       {values.map((value) => (
         <span key={value} className="chip">
-          {prefix}
           {value}
           {canWrite && (
             <button
@@ -276,7 +216,6 @@ function Body({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
           workspace.set({ comment: { id: mark.attrs.value, editing: true } });
         },
       },
-      onWriting: () => store.wrote(),
       onUpdate: (_, { typed, moved }) => {
         workspace.editorChanged();
         if (prefs.get().typewriter && (typed || moved)) centreCaret(created, scroller);
@@ -377,12 +316,6 @@ function Contents({ node }: { node: OutlineNode }) {
           <li key={id}>
             <button type="button" onClick={() => workspace.open(id)}>
               <span>{child.title}</span>
-              {child.space === "manuscript" && (
-                <small>
-                  <i className="dot" data-status={child.status} />
-                  {STATUS_LABELS[child.status]}
-                </small>
-              )}
               <small>{plural(totalWords(outline, words, id), "word")}</small>
               <Opening id={id} />
             </button>
@@ -414,8 +347,6 @@ const FORMAT_KEYS: Record<Format, { label: string; keys: string; sample: string 
   bold: { label: "Bold", keys: "Mod+B", sample: "B" },
   italic: { label: "Italic", keys: "Mod+I", sample: "I" },
   underline: { label: "Underline", keys: "Mod+U", sample: "U" },
-  strike: { label: "Strikethrough", keys: "Mod+Shift+X", sample: "S" },
-  smallcaps: { label: "Small caps", keys: "Mod+Shift+K", sample: "Aa" },
 };
 
 function Toolbar({ node }: { node: NodeId }) {
@@ -432,7 +363,6 @@ function Toolbar({ node }: { node: NodeId }) {
     ? new Set(selectedParagraphs(view.state).map(({ node }) => node.attrs.block as Block))
     : new Set<Block>();
   const block = blocks.size === 1 ? [...blocks][0]! : "";
-  const highlight = marks.find((mark) => mark.type === schema.marks.highlight)?.attrs.value;
   return (
     <div
       className="toolbar"
@@ -469,25 +399,12 @@ function Toolbar({ node }: { node: NodeId }) {
           </button>
         );
       })}
-      <Menu
-        label="Highlight"
-        items={[
-          ...HIGHLIGHTS.map((color) => ({
-            label: color[0]!.toUpperCase() + color.slice(1),
-            swatch: color,
-            checked: highlight === color,
-            run: () => run(setHighlight(color)),
-          })),
-          {
-            label: "No highlight",
-            swatch: "",
-            checked: !highlight,
-            run: () => run(setHighlight(null)),
-          },
-        ]}
-      >
-        <Icon name="highlight" />
-      </Menu>
+      <IconButton
+        icon="highlight"
+        label={withKeys("Highlight", "Mod+Shift+H")}
+        pressed={!!view && isHighlighted(view.state)}
+        onClick={() => run(toggleHighlight)}
+      />
       <span className="divider" />
       <IconButton
         icon="link"

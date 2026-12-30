@@ -79,7 +79,7 @@ const add = async (page, item, title) => {
   await page.click(`.menu button >> ${item}`);
   await poll("title focus", () =>
     page.eval(
-      `document.activeElement?.matches("input.title") && document.activeElement.selectionEnd > 0`,
+      `document.activeElement?.matches(".heading .title") && document.activeElement.selectionEnd > 0`,
     ),
   );
   await page.type(title);
@@ -367,15 +367,32 @@ async function world(run) {
   await a.see(".prose .link >> Mara");
   equal((await prose(a)).includes("[["), false, "brackets left behind");
   await a.click(".tab button >> Mara");
-  await poll("Mara's page", () =>
-    a.eval(`document.querySelector("input.title")?.value === "Mara"`),
-  );
-  await a.fill("input.title", "Marta");
-  await a.press("Enter");
-  await a.see(".modal >> for 1 unlinked use, and changes no text.");
+  const titled = (title) =>
+    poll(`the page of ${title}`, () =>
+      a.eval(`document.querySelector(".heading .title")?.value === ${JSON.stringify(title)}`),
+    );
+  const rename = async (title) => {
+    await a.fill(".heading .title", title);
+    await a.press("Enter");
+  };
+  await titled("Mara");
+  await rename("Marta");
+  await a.see(".modal h2 >> Change Mara to Marta in your book?");
+  await a.see(".modal p >> 2 places in 1 scene");
   await shot(a, "renamed");
-  await a.click(".modal button >> Replace and recognise");
+  await a.press("Escape");
+  await a.gone(".modal");
   await a.see(".panel .chip >> Mara");
+  await rename("Mara");
+  await sleep(300);
+  equal(
+    await a.eval(`!!document.querySelector(".modal")`),
+    false,
+    "asked for a name not in the text",
+  );
+  await rename("Marta");
+  await a.click(".modal button >> Change");
+  await a.gone(".modal");
   await a.see(".panel .links small >> 2");
   await a.click(".tab button >> Harbour");
   await a.see(".prose .link >> Marta");
@@ -383,23 +400,21 @@ async function world(run) {
   step("a name two people share asks which one");
   await a.click('.rail [aria-label="World"]');
   await add(a, "Character", "Tobias");
-  await a.fill(".panel .field input[aria-label='Add name']", "Mara");
+  await a.fill(".panel .field input[aria-label='Add name']", "Marta");
   await a.press("Enter");
   await add(a, "Place", "Port Sel");
   await shot(a, "world-icons");
   await a.click(".tab button >> Harbour");
-  await a.hover(".prose .ambiguous >> Mara");
+  await a.hover(".prose .ambiguous >> Marta");
   await a.see(".name-card .choice >> Marta");
   await shot(a, "card-choices");
   await a.click(".name-card .choice >> Tobias");
-  await a.see(".name-card >> Also called Mara");
-  await a.click(".prose .ambiguous >> Mara", { modifiers: 4 });
+  await a.see(".name-card >> Also called Marta");
+  await a.click(".prose .ambiguous >> Marta", { modifiers: 4 });
   await a.see('.palette [role="option"] >> Marta');
   await shot(a, "which");
   await a.click('.palette [role="option"] >> Tobias');
-  await poll("Tobias's page", () =>
-    a.eval(`document.querySelector("input.title")?.value === "Tobias"`),
-  );
+  await titled("Tobias");
   await a.click(".tab button >> Harbour");
 
   step("the card at other sizes and in the dark");
@@ -518,8 +533,6 @@ async function organising(run) {
   await a.fill('[aria-label="Search the project"]', "water");
   await a.click(".result >> water");
   await a.click('.rail [aria-label="Manuscript"]');
-  await menu(a, "Harbour", "Final");
-  await a.see('.dot[data-status="final"]');
   await menu(a, "Harbour", "Duplicate");
   await a.see(".row .name >> Harbour copy");
   await menu(a, "Harbour copy", "Move up");
@@ -593,12 +606,12 @@ async function organising(run) {
   await a.click('.rail [aria-label^="World"]');
   await a.click(".sidebar-head button");
   await a.click(".menu button >> Character");
-  await poll("title focus", () => a.eval(`document.activeElement?.matches("input.title")`));
+  await poll("title focus", () => a.eval(`document.activeElement?.matches(".heading .title")`));
   await a.type("Mara");
   await a.press("Enter");
   await showPanel(a);
   await a.eval(`(() => {
-    const field = document.querySelector(".panel textarea, .page textarea");
+    const field = document.querySelector(".panel textarea");
     field.focus();
   })()`);
   await a.type("Wears a gull-feather hat.");
@@ -612,26 +625,11 @@ async function organising(run) {
   await a.click(".row .name >> Harbour");
   await a.see(".prose");
 
-  step("home shows progress and placeholders");
+  step("home is the title, the length and a way back in");
   await a.press("Meta+0");
   await a.see(".home");
-  await a.click(".goals summary");
-  await a.fill(".goals label input", "80,00");
-  await a.press("Enter");
-  await a.see(".goals .wrong >> Not saved. Type a whole number");
-  await shot(a, "goal-wrong");
-  await a.fill(".goals label input", "100");
-  await a.press("Enter");
-  await a.gone(".wrong");
-  await a.click("td button >> Set goal");
-  await a.fill("td input", "1k");
-  await a.press("Enter");
-  await a.see("td button >> % of 1,000");
-  await a.see(".stats small >> of 100 words");
-  await a.see(".home .links button >> Harbour");
+  await a.see(".home .length >> 12 words");
   await a.see(".home .lead button >> Continue writing");
-  const today = Number(await a.text(".stats dd"));
-  equal(today, 12, "words written today, without the duplicate that was thrown away");
   await shot(a, "home");
   await a.look("light", 1440);
   await a.click(".row .name >> One");
@@ -639,20 +637,18 @@ async function organising(run) {
   await shot(a, "chapter-light");
   await a.click(".row .name >> Harbour");
   await a.see(".prose");
-  await a.see(".today >> of 100 today");
   await shot(a, "scene-light");
-  await menu(a, "Harbour", "Idea");
-  for (const [status, name] of [
-    ["Draft", "Low water"],
-    ["Revised", "A long title that says what happens on the harbour wall that night"],
-    ["Final", "Another long title about the salt road and everyone who walked it"],
-  ]) {
+  for (const name of [
+    "Low water",
+    "A long title that says what happens on the harbour wall that night",
+    "Another long title about the salt road and everyone who walked it",
+  ])
     await add(a, "Scene", name);
-    // A long title scrolls back to its start on leaving, which closes menus.
-    await sleep(200);
-    await menu(a, name, status);
-  }
-  await a.see('.dot[aria-label="Revised"]');
+  const title = await a.eval(`(() => {
+    const { clientHeight, scrollHeight, scrollWidth, clientWidth } = document.querySelector(".heading .title");
+    return clientHeight > 80 && scrollHeight <= clientHeight + 4 && scrollWidth <= clientWidth;
+  })()`);
+  equal(title, true, "a long title wraps, and all of it shows");
   for (const theme of ["light", "dark"])
     for (const width of [1300, 1100, 1000, 900]) {
       await a.look(theme, width);

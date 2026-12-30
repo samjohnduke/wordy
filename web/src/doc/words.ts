@@ -148,3 +148,12 @@ export function wordDiff(before: string, after: string): DiffSpan[] {
   flush();
   return spans;
 }
+
+export function snippet(text: string, from: number, to: number): string {
+  const lineStart = text.lastIndexOf("\n", from - 1) + 1;
+  const newline = text.indexOf("\n", to);
+  const lineEnd = newline < 0 ? text.length : newline;
+  const start = Math.max(lineStart, from - 40);
+  const end = Math.min(lineEnd, to + 60);
+  return `${start > lineStart ? "…" : ""}${text.slice(start, end)}${end < lineEnd ? "…" : ""}`;
+}

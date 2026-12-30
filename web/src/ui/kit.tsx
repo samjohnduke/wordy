@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { type Status, STATUS_LABELS } from "../doc/schema";
+import { flushSync } from "react-dom";
 
 const ICONS = {
   home: "M3 11.5 12 4l9 7.5M5.5 9.5V20h13V9.5M10 20v-6h4v6",
@@ -60,19 +60,6 @@ export const Icon = ({ name }: { name: IconName }) => (
   </svg>
 );
 
-/** Told apart by shape, since colours differ between themes and readers. */
-export const StatusMark = ({ status }: { status: Status | undefined }) => (
-  <i
-    className="dot"
-    data-status={status}
-    {...(status && {
-      role: "img",
-      title: STATUS_LABELS[status],
-      "aria-label": STATUS_LABELS[status],
-    })}
-  />
-);
-
 export function IconButton({
   icon,
   label,
@@ -99,7 +86,6 @@ export interface MenuItem {
   checked?: boolean;
   danger?: boolean;
   disabled?: boolean;
-  swatch?: string;
 }
 
 const MARGIN = 8;
@@ -199,7 +185,6 @@ export function Menu({
                   item.run();
                 }}
               >
-                {item.swatch !== undefined && <i className="swatch" data-color={item.swatch} />}
                 {item.label}
               </button>
             ),
@@ -253,7 +238,9 @@ export function SavedInput({
   value,
   onSave,
   onDone,
+  onEnter,
   multiline = false,
+  wraps = false,
   required = false,
   ...rest
 }: {
@@ -261,7 +248,10 @@ export function SavedInput({
   onSave: (value: string) => void;
   /** After leaving the field: the text it had on entering and the text it has now. */
   onDone?: (before: string, after: string) => void;
+  onEnter?: () => void;
   multiline?: boolean;
+  /** One line of text, shown on as many lines as it needs. */
+  wraps?: boolean;
 } & Omit<ComponentProps<"input">, "value" | "onChange">) {
   const [draft, setDraft] = useState<string | undefined>();
   const entered = useRef(value);
@@ -271,11 +261,24 @@ export function SavedInput({
     timer.current = undefined;
     if ((text.trim() || !required) && text !== value) onSave(text);
   };
+  const undo = () => {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    if (value !== entered.current) onSave(entered.current);
+    setDraft(undefined);
+  };
   const latest = useRef(() => {});
   latest.current = () => {
     if (timer.current !== undefined && draft !== undefined) save(draft);
   };
   useEffect(() => () => latest.current(), []);
+
+  const area = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    if (!wraps || !area.current || CSS.supports("field-sizing", "content")) return;
+    area.current.style.height = "auto";
+    area.current.style.height = `${area.current.scrollHeight}px`;
+  });
 
   const shared = {
     ...rest,
@@ -284,9 +287,10 @@ export function SavedInput({
       entered.current = value;
     },
     onChange: ({ target }: { target: Field }) => {
-      setDraft(target.value);
+      const text = wraps ? target.value.replace(/\s*\n\s*/g, " ") : target.value;
+      setDraft(text);
       clearTimeout(timer.current);
-      timer.current = setTimeout(() => save(target.value), SAVE_AFTER_MS);
+      timer.current = setTimeout(() => save(text), SAVE_AFTER_MS);
     },
     onBlur: () => {
       if (draft === undefined) return;
@@ -296,32 +300,30 @@ export function SavedInput({
       if (text !== entered.current) onDone?.(entered.current, text);
     },
     onKeyDown: (event: KeyboardEvent<Field>) => {
-      if (event.key !== "Enter" || multiline) return;
+      if (event.key === "Escape" && !multiline) {
+        const field = event.currentTarget;
+        if (draft !== undefined) {
+          event.stopPropagation();
+          flushSync(undo);
+        }
+        field.blur();
+        return;
+      }
+      if (event.key !== "Enter" || multiline || event.nativeEvent.isComposing) return;
       // `onDone` may open a dialog, and this keypress would go on to press its button.
       event.preventDefault();
       event.currentTarget.blur();
+      onEnter?.();
     },
   };
-  return multiline ? (
-    <textarea {...(shared as unknown as ComponentProps<"textarea">)} />
+  return multiline || wraps ? (
+    <textarea
+      {...(shared as unknown as ComponentProps<"textarea">)}
+      ref={area}
+      rows={wraps ? 1 : undefined}
+    />
   ) : (
     <input {...(shared as unknown as ComponentProps<"input">)} />
-  );
-}
-
-const RING = { size: 36, stroke: 4 };
-
-/** How far `value` has got towards `goal`. The numbers themselves belong in text beside it. */
-export function Ring({ value, goal }: { value: number; goal: number }) {
-  const { size, stroke } = RING;
-  const centre = size / 2;
-  const shape = { cx: centre, cy: centre, r: centre - stroke / 2, pathLength: 100 };
-  const done = Math.min((value / goal) * 100, 100);
-  return (
-    <svg viewBox={`0 0 ${size} ${size}`} className="ring" strokeWidth={stroke} aria-hidden="true">
-      <circle {...shape} />
-      {done > 0 && <circle {...shape} className="done" strokeDasharray={`${done} 100`} />}
-    </svg>
   );
 }
 

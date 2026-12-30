@@ -15,7 +15,7 @@ import {
   TextSelection,
   type Transaction,
 } from "prosemirror-state";
-import { type Block, HIGHLIGHTS } from "../doc/schema";
+import { type Block, HIGHLIGHT } from "../doc/schema";
 import { wordAt } from "../doc/words";
 import { isFromLoro } from "./binding";
 import { paragraph, schema } from "./schema";
@@ -26,7 +26,7 @@ type MarkName =
 const { bold, italic, underline, strike, smallcaps, highlight, link, comment } =
   schema.marks as Record<MarkName, MarkType>;
 
-export const FORMATS = { bold, italic, underline, strike, smallcaps };
+export const FORMATS = { bold, italic, underline };
 export type Format = keyof typeof FORMATS;
 
 const isHeading = (block: Block) => block === "h1" || block === "h2" || block === "h3";
@@ -128,26 +128,6 @@ export const insertSceneBreak: Command = (state, dispatch) => {
   return true;
 };
 
-export const setHighlight =
-  (color: string | null): Command =>
-  (state, dispatch) => {
-    const { from, to, empty } = state.selection;
-    if (empty) {
-      dispatch?.(
-        color
-          ? state.tr.addStoredMark(highlight.create({ value: color }))
-          : state.tr.removeStoredMark(highlight),
-      );
-      return true;
-    }
-    dispatch?.(
-      color
-        ? state.tr.addMark(from, to, highlight.create({ value: color }))
-        : state.tr.removeMark(from, to, highlight),
-    );
-    return true;
-  };
-
 export function activeMarks({ selection, storedMarks, doc }: EditorState) {
   if (selection.empty) return storedMarks ?? selection.$from.marks();
   let marks: readonly Mark[] | undefined;
@@ -157,16 +137,31 @@ export function activeMarks({ selection, storedMarks, doc }: EditorState) {
   return marks ?? [];
 }
 
-const cycleHighlight: Command = (state, dispatch) => {
-  const current = activeMarks(state).find((mark) => mark.type === highlight)?.attrs.value;
-  const next = HIGHLIGHTS[current ? HIGHLIGHTS.indexOf(current) + 1 : 0];
-  return setHighlight(next ?? null)(state, dispatch);
+/** Books may hold other colours, which count as highlighted too. */
+export function isHighlighted(state: EditorState): boolean {
+  const { from, to, empty } = state.selection;
+  return empty
+    ? activeMarks(state).some((mark) => mark.type === highlight)
+    : state.doc.rangeHasMark(from, to, highlight);
+}
+
+export const toggleHighlight: Command = (state, dispatch) => {
+  const { from, to, empty } = state.selection;
+  const { tr } = state;
+  const yellow = highlight.create({ value: HIGHLIGHT });
+  if (isHighlighted(state)) {
+    if (empty) tr.removeStoredMark(highlight);
+    else tr.removeMark(from, to, highlight);
+  } else if (empty) tr.addStoredMark(yellow);
+  else tr.addMark(from, to, yellow);
+  dispatch?.(tr);
+  return true;
 };
 
 export const clearFormatting: Command = (state, dispatch) => {
   const { from, to, empty } = state.selection;
   const { tr } = state;
-  for (const type of [...Object.values(FORMATS), highlight, link])
+  for (const type of [...Object.values(FORMATS), strike, smallcaps, highlight, link])
     if (empty) tr.removeStoredMark(type);
     else tr.removeMark(from, to, type);
   dispatch?.(tr);
@@ -321,9 +316,7 @@ export function editingPlugins(actions: EditorActions): Plugin[] {
       "Mod-b": toggleFormat("bold"),
       "Mod-i": toggleFormat("italic"),
       "Mod-u": toggleFormat("underline"),
-      "Mod-Shift-x": toggleFormat("strike"),
-      "Mod-Shift-k": toggleFormat("smallcaps"),
-      "Mod-Shift-h": cycleHighlight,
+      "Mod-Shift-h": toggleHighlight,
       "Mod-\\": clearFormatting,
       "Mod-Alt-0": setBlock("p"),
       "Mod-Alt-1": setBlock("h1"),

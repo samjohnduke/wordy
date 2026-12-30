@@ -12,7 +12,7 @@ import { Dialogs } from "./dialogs";
 import { NodePane, SelectionWords, Tabs } from "./editor-pane";
 import { Home } from "./home";
 import { usePrefs, useSnapshot, useWorkspace, useWorkspaceState, WorkspaceContext } from "./hooks";
-import { Icon, IconButton, type IconName, number, plural, Ring } from "./kit";
+import { Icon, IconButton, type IconName, plural } from "./kit";
 import { SidePanel } from "./panel";
 import { Settings } from "./settings";
 import { Sidebar } from "./sidebar";
@@ -201,9 +201,6 @@ function StatusBar() {
       .map(({ device, name }) => [device, name || device]),
   );
   const words = useSnapshot((snapshot) => snapshot.words.get(view as NodeId));
-  const total = useSnapshot((snapshot) => snapshot.manuscriptWords);
-  const daily = useSnapshot((snapshot) => snapshot.goals.daily);
-  const today = workspace.store.writtenToday();
   const sync =
     status === "live" && unsent && role !== "reader"
       ? "Syncing…"
@@ -214,18 +211,6 @@ function StatusBar() {
     <footer className="status">
       {words !== undefined && <span>{plural(words, "word")}</span>}
       <SelectionWords />
-      {total !== undefined && view !== "home" && role !== "reader" && (
-        <span className="today">
-          {daily ? (
-            <>
-              <Ring value={today} goal={daily} />
-              {number.format(today)} of {number.format(daily)} today
-            </>
-          ) : (
-            `${plural(today, "word")} today`
-          )}
-        </span>
-      )}
       <span className="gap" />
       {role === "reader" && <span>View only</span>}
       <span

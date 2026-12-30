@@ -1,6 +1,6 @@
 import { type Mark, type MarkSpec, type Node, Schema } from "prosemirror-model";
 import type { BodyDelta } from "../doc/project";
-import { type Block, BLOCKS, HIGHLIGHTS, parseBlock } from "../doc/schema";
+import { type Block, BLOCKS, HIGHLIGHT, parseBlock } from "../doc/schema";
 
 const BLOCK_TAGS: Record<Block, string> = {
   p: "p",
@@ -56,7 +56,7 @@ export const schema = new Schema({
       parseDOM: [
         {
           tag: "mark",
-          getAttrs: (el) => ({ value: el.dataset.color ?? HIGHLIGHTS[0] }),
+          getAttrs: (el) => ({ value: el.dataset.color ?? HIGHLIGHT }),
         },
       ],
       toDOM: (mark) => ["mark", { "data-color": mark.attrs.value }, 0],

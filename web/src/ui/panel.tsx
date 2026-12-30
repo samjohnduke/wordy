@@ -4,10 +4,9 @@ import { appearances, entitiesIn, placeOf } from "../app/mentions";
 import { liveNodes } from "../app/outline";
 import type { Panel } from "../app/workspace";
 import { isPage } from "../app/workspace";
-import { snippet } from "../doc/placeholders";
 import type { Attachment, Comment, Version } from "../doc/project";
 import { hasBody, type NodeId, templateById, TEMPLATES } from "../doc/schema";
-import { wordDiff } from "../doc/words";
+import { snippet, wordDiff } from "../doc/words";
 import { removeCommentMarks } from "../editor/commands";
 import { Chips } from "./editor-pane";
 import {

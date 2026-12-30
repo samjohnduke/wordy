@@ -11,7 +11,6 @@ import {
   type Value,
 } from "loro-crdt";
 import { ulid } from "ulid";
-import { localDate } from "./dates";
 import type { EntityNames } from "./mentions";
 import {
   configureTextStyles,
@@ -20,14 +19,11 @@ import {
   type NodeId,
   parseKind,
   parseSpace,
-  parseStatus,
   SCHEMA_VERSION,
   SPACE_LABELS,
   SPACES,
   type Space,
-  type Status,
 } from "./schema";
-import { countWords } from "./words";
 
 export type BodyDelta = Delta<string>[];
 
@@ -47,17 +43,6 @@ export interface Comment {
   created: number;
   resolved: boolean;
   node?: string;
-}
-export interface Goals {
-  daily?: number;
-  manuscript?: number;
-  deadline?: string;
-}
-export interface Session {
-  date: string;
-  start: number;
-  end: number;
-  seconds: number;
 }
 export interface Version {
   id: string;
@@ -109,20 +94,11 @@ export class ProjectNode {
   get title(): string {
     return asString(this.data.get("title")) ?? "";
   }
-  get status(): Status {
-    return parseStatus(this.data.get("status")) ?? "draft";
-  }
-  get wordGoal(): number | undefined {
-    return asNumber(this.data.get("word_goal"));
-  }
   get included(): boolean {
     return this.data.get("include_in_compile") !== false;
   }
   get template(): string | undefined {
     return asString(this.data.get("template"));
-  }
-  get tags(): string[] {
-    return this.strings("tags");
   }
   get aliases(): string[] {
     return this.strings("aliases");
@@ -181,10 +157,10 @@ export class ProjectNode {
     if (value) fields.set(key, value);
     else if (fields.get(key) !== undefined) fields.delete(key);
   }
-  addTo(list: "tags" | "aliases", value: string) {
+  addTo(list: "aliases", value: string) {
     if (!this.strings(list).includes(value)) this.list(list).push(value);
   }
-  removeFrom(list: "tags" | "aliases", value: string) {
+  removeFrom(list: "aliases", value: string) {
     this.removeAt(list, this.strings(list).indexOf(value));
   }
   addRecord(list: "relations" | "attachments", record: Relation | Attachment) {
@@ -200,8 +176,8 @@ export class ProjectNode {
       const value = source.data.get(key);
       if (value !== undefined) this.data.set(key, value as Value);
     }
-    for (const tag of source.tags) this.addTo("tags", tag);
-    for (const alias of source.aliases) this.addTo("aliases", alias);
+    for (const list of ["tags", "aliases"])
+      for (const value of source.strings(list)) this.list(list).push(value);
     for (const [key, value] of Object.entries(source.fields)) this.setField(key, value);
     for (const relation of source.relations) this.addRecord("relations", relation);
     for (const attachment of source.attachments) this.addRecord("attachments", attachment);
@@ -357,10 +333,6 @@ export class Project {
     this.commit();
   }
 
-  setWordGoal(id: NodeId, goal: number | undefined) {
-    this.edit(id, (node) => (goal ? node.set("word_goal", goal) : node.unset("word_goal")));
-  }
-
   createNode(parent: NodeId, kind: Kind, title: string, after?: NodeId): NodeId {
     const id = this.insertNode(parent, kind, title);
     if (after) this.place(id, after, "after");
@@ -412,15 +384,14 @@ export class Project {
 
   duplicateNode(id: NodeId): NodeId {
     const source = this.mustGet(id);
-    return this.keepingTodaysWords(() => {
-      const copy = this.copyInto(source, source.parent!, `${source.title} copy`);
-      this.place(copy, id, "after");
-      return copy;
-    });
+    const copy = this.copyInto(source, source.parent!, `${source.title} copy`);
+    this.place(copy, id, "after");
+    this.commit();
+    return copy;
   }
 
   setIncluded(id: NodeId, included: boolean) {
-    this.keepingTodaysWords(() => this.mustGet(id).set("include_in_compile", included));
+    this.edit(id, (node) => node.set("include_in_compile", included));
   }
 
   private copyInto(source: ProjectNode, parent: NodeId, title: string): NodeId {
@@ -447,26 +418,27 @@ export class Project {
       const at = siblings.indexOf(id);
       node.set("trashed_from", [parent, siblings[at - 1] ?? "", siblings[at + 1] ?? ""]);
     }
-    this.keepingTodaysWords(() => this.tree.move(id, this.trash(node.space)));
+    this.tree.move(id, this.trash(node.space));
+    this.commit();
   }
   restoreNode(id: NodeId) {
     const node = this.mustGet(id);
     const from = node.trashedFrom;
-    this.keepingTodaysWords(() => {
-      if (from && this.isLive(from.parent)) {
-        const sibling = (one: string) =>
-          this.children(from.parent).find((child) => child === one && child !== id);
-        const after = sibling(from.after);
-        const before = sibling(from.before);
-        if (after) this.place(id, after, "before");
-        else if (before) this.place(id, before, "after");
-        else this.tree.move(id, from.parent);
-      } else this.tree.move(id, this.root(node.space));
-      node.unset("trashed_from");
-    });
+    if (from && this.isLive(from.parent)) {
+      const sibling = (one: string) =>
+        this.children(from.parent).find((child) => child === one && child !== id);
+      const after = sibling(from.after);
+      const before = sibling(from.before);
+      if (after) this.place(id, after, "before");
+      else if (before) this.place(id, before, "after");
+      else this.tree.move(id, from.parent);
+    } else this.tree.move(id, this.root(node.space));
+    node.unset("trashed_from");
+    this.commit();
   }
   deleteNode(id: NodeId) {
-    this.keepingTodaysWords(() => this.tree.delete(id));
+    this.tree.delete(id);
+    this.commit();
   }
 
   entityNames(): EntityNames[] {
@@ -475,44 +447,21 @@ export class Project {
       .map((node) => ({ id: node.id, names: [node.title, ...node.aliases] }));
   }
 
-  /** Bodies that link to `entity` with exactly `text`, and how often. */
-  linkedMentions(entity: NodeId, text: string): { node: NodeId; count: number }[] {
-    return [...this.liveNodes()].flatMap((node) => {
-      const count = node.body ? linkSpans(node.body, entity, text).length : 0;
-      return count ? [{ node: node.id, count }] : [];
-    });
-  }
-
-  replaceLinkedMentions(entity: NodeId, from: string, to: string) {
-    for (const { node } of this.linkedMentions(entity, from)) {
-      const body = this.mustGet(node).ensureBody();
-      for (const span of linkSpans(body, entity, from).reverse()) {
-        body.delete(span.from, span.to - span.from);
-        body.insert(span.from, to);
-        body.mark({ start: span.from, end: span.from + to.length }, "link", entity);
-      }
-      this.doc.commit({ origin: bodyOrigin(body) });
+  /** `spans` are in order and apart. Each keeps the styles, link and comments of its first letter. */
+  replaceSpans(id: NodeId, spans: { from: number; to: number; text: string }[]) {
+    const body = this.mustGet(id).ensureBody();
+    const change: BodyDelta = [];
+    let at = 0;
+    for (const { from, to, text } of spans) {
+      const [first] = body.sliceDelta(from, from + 1);
+      if (from > at) change.push({ retain: from - at });
+      change.push({ insert: text, attributes: first?.attributes }, { delete: to - from });
+      at = to;
     }
+    body.applyDelta(change);
+    this.doc.commit({ origin: bodyOrigin(body) });
   }
 
-  get goals(): Goals {
-    const positive = (key: string) => {
-      const value = asNumber(this.settings?.get(key));
-      return value && value > 0 ? value : undefined;
-    };
-    const deadline = asString(this.settings?.get("deadline"))?.trim();
-    return {
-      daily: positive("daily_goal"),
-      manuscript: positive("manuscript_goal"),
-      deadline: deadline && isDate(deadline) ? deadline : undefined,
-    };
-  }
-  setGoals({ daily, manuscript, deadline }: Goals) {
-    this.setSetting("daily_goal", daily);
-    this.setSetting("manuscript_goal", manuscript);
-    this.setSetting("deadline", deadline);
-    this.commit();
-  }
   get spellcheck(): boolean {
     return this.settings?.get("spellcheck") !== false;
   }
@@ -576,57 +525,6 @@ export class Project {
     this.removeRecord("comments", id);
   }
 
-  sessions(): Session[] {
-    return this.records("sessions")
-      .filter(([date]) => isDate(date))
-      .map(([date, record]) => readSession(date, record))
-      .sort(byKey((session) => session.date));
-  }
-  private session(date: string): Session | undefined {
-    const record = this.record("sessions", date);
-    return record && readSession(date, record);
-  }
-  beginSession(date: string, words: number): Session {
-    const stored = this.session(date);
-    if (stored) return stored;
-    this.addRecord("sessions", { words_start: words, words_end: words, seconds: 0 }, date);
-    return { date, start: words, end: words, seconds: 0 };
-  }
-  /** A new day starts where the last recorded one ended. */
-  beginDay(date: string, words = this.manuscriptWords()): Session {
-    return this.session(date) ?? this.beginSession(date, this.sessions().at(-1)?.end ?? words);
-  }
-  updateSession(date: string, words: number, addSeconds: number) {
-    const { seconds } = this.beginSession(date, words);
-    const record = this.record("sessions", date)!;
-    record.set("words_end", words);
-    if (addSeconds > 0) record.set("seconds", seconds + addSeconds);
-    this.commit();
-  }
-
-  manuscriptWords(): number {
-    let sum = 0;
-    for (const node of this.walk(this.root("manuscript")))
-      if (node.kind === "scene" && node.included) sum += countWords(node.text);
-    return sum;
-  }
-
-  /** Moving whole scenes in or out of the manuscript is not writing. */
-  private keepingTodaysWords<T>(change: () => T): T {
-    const before = this.manuscriptWords();
-    const result = change();
-    const moved = this.manuscriptWords() - before;
-    if (moved) {
-      const date = localDate();
-      const { start, end } = this.beginDay(date, before);
-      const record = this.record("sessions", date)!;
-      record.set("words_start", start + moved);
-      record.set("words_end", end + moved);
-    }
-    this.commit();
-    return result;
-  }
-
   versions(node: NodeId): Version[] {
     return this.records("versions")
       .flatMap(([id, record]) => {
@@ -673,35 +571,3 @@ export class Project {
     this.doc.commit({ origin: bodyOrigin(body) });
   }
 }
-
-export function linkSpans(body: LoroText, entity: NodeId, text: string) {
-  const want = text.trim().toLowerCase();
-  const spans: { from: number; to: number; text: string }[] = [];
-  let at = 0;
-  for (const part of body.toDelta()) {
-    if (part.insert === undefined) continue;
-    const to = at + part.insert.length;
-    if (part.attributes?.link === entity) {
-      const last = spans.at(-1);
-      if (last?.to === at) {
-        last.to = to;
-        last.text += part.insert;
-      } else spans.push({ from: at, to, text: part.insert });
-    }
-    at = to;
-  }
-  return want ? spans.filter((span) => span.text.trim().toLowerCase() === want) : [];
-}
-
-function readSession(date: string, record: LoroMap): Session {
-  const start = asNumber(record.get("words_start")) ?? 0;
-  return {
-    date,
-    start,
-    end: asNumber(record.get("words_end")) ?? start,
-    seconds: asNumber(record.get("seconds")) ?? 0,
-  };
-}
-
-const isDate = (text: string) =>
-  /^\d{4}-\d{2}-\d{2}$/.test(text) && !Number.isNaN(Date.parse(text));

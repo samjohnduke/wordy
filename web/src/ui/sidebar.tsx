@@ -1,5 +1,4 @@
 import { type DragEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
-import { snippet } from "../doc/placeholders";
 import {
   isContainer,
   type Kind,
@@ -7,13 +6,12 @@ import {
   type NodeId,
   type Space,
   SPACE_LABELS,
-  STATUS_LABELS,
-  STATUSES,
   templateById,
   TEMPLATES,
 } from "../doc/schema";
+import { snippet } from "../doc/words";
 import { queryPattern } from "../editor/annotations";
-import { descend, matchesFilter, unfoldTo, type Outline, type OutlineNode } from "../app/outline";
+import { descend, unfoldTo, type Outline, type OutlineNode } from "../app/outline";
 import { readStored, store as remember } from "../app/prefs";
 import { searchProject } from "../app/search";
 import { askAfterRename } from "../app/rename";
@@ -25,7 +23,7 @@ import {
   useWorkspace,
   useWorkspaceState,
 } from "./hooks";
-import { ENTITY_ICONS, Icon, Menu, type MenuItem, number, StatusMark } from "./kit";
+import { ENTITY_ICONS, Icon, Menu, type MenuItem, number } from "./kit";
 
 export function totalWords(outline: Outline, words: ReadonlyMap<NodeId, number>, id: NodeId) {
   let sum = words.get(id) ?? 0;
@@ -83,7 +81,6 @@ function SpaceTree({ space }: { space: Space }) {
   const store = useProjectStore();
   const outline = useSnapshot((snapshot) => snapshot.outline);
   const canWrite = useCanWrite();
-  const [filter, setFilter] = useState("");
   const key = `wordy-closed-${store.id}`;
   const [closed, setClosed] = useState<ReadonlySet<NodeId>>(
     () => new Set(readStored<NodeId[]>(key, [])),
@@ -125,22 +122,11 @@ function SpaceTree({ space }: { space: Space }) {
     return () => cancelAnimationFrame(frame);
   }, [view, here]);
 
-  const visible = useMemo(() => {
-    if (!filter.trim()) return undefined;
-    const shown = new Set<NodeId>();
-    for (const node of descend(outline, root)) {
-      if (!matchesFilter(node, filter)) continue;
-      for (let at: OutlineNode | undefined = node; at; at = outline.nodes.get(at.parent!))
-        shown.add(at.id);
-    }
-    return shown;
-  }, [outline, root, filter]);
-
   const rows = (parent: NodeId | undefined, depth: number): React.ReactNode =>
     (parent && outline.nodes.get(parent)?.children)?.map((id) => {
       const node = outline.nodes.get(id);
-      if (!node || (visible && !visible.has(id))) return null;
-      const open = visible !== undefined || !closed.has(id);
+      if (!node) return null;
+      const open = !closed.has(id);
       return (
         <li key={id} role="none">
           <Row
@@ -174,14 +160,6 @@ function SpaceTree({ space }: { space: Space }) {
           </Menu>
         )}
       </div>
-      <input
-        type="search"
-        className="filter"
-        value={filter}
-        placeholder="Filter by name or #tag"
-        aria-label="Filter by name or #tag"
-        onChange={(event) => setFilter(event.target.value)}
-      />
       <div
         ref={tree}
         className="tree"
@@ -196,20 +174,18 @@ function SpaceTree({ space }: { space: Space }) {
         <ul role="tree" aria-label={SPACE_LABELS[space]} onKeyDown={moveFocus}>
           {rows(root, 0)}
         </ul>
-        {visible
-          ? visible.size === 0 && <p className="quiet">Nothing matches.</p>
-          : !outline.nodes.get(root!)?.children.length && (
-              <div className="tree-empty">
-                <p className="quiet">{EMPTY[space]}</p>
-                {canWrite &&
-                  kinds.slice(0, 2).map(({ label, run }) => (
-                    <button key={label} type="button" className="button" onClick={run}>
-                      New {label.toLowerCase()}
-                    </button>
-                  ))}
-              </div>
-            )}
-        {trashed.length > 0 && !visible && (
+        {!outline.nodes.get(root!)?.children.length && (
+          <div className="tree-empty">
+            <p className="quiet">{EMPTY[space]}</p>
+            {canWrite &&
+              kinds.slice(0, 2).map(({ label, run }) => (
+                <button key={label} type="button" className="button" onClick={run}>
+                  New {label.toLowerCase()}
+                </button>
+              ))}
+          </div>
+        )}
+        {trashed.length > 0 && (
           <details className="trash">
             <summary>Trash ({trashed.length})</summary>
             <ul>{rows(trash, 0)}</ul>
@@ -296,12 +272,6 @@ function Row({
       },
       ...(node.space === "manuscript"
         ? ([
-            "divider",
-            ...STATUSES.map((status) => ({
-              label: STATUS_LABELS[status],
-              checked: node.status === status,
-              run: () => project.edit(id, (one) => one.set("status", status)),
-            })),
             "divider",
             {
               label: node.included ? "Leave out of the book" : "Include in the book",
@@ -396,7 +366,7 @@ function Row({
           <Icon name={ENTITY_ICONS[templateById(node.template).id]!} />
         </span>
       ) : (
-        <StatusMark status={node.space === "manuscript" ? node.status : undefined} />
+        <span className="untwisted" />
       )}
       {renaming ? (
         <input

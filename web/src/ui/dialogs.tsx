@@ -189,31 +189,39 @@ function Which({
 }
 
 function Renamed({
-  dialog: { entity, from, to, offer },
+  dialog: { entity, from, to, where },
   onClose,
 }: {
   dialog: Extract<Dialog, { type: "renamed" }>;
   onClose: () => void;
 }) {
   const store = useProjectStore();
+  const keep = () => {
+    if (store.room.canWrite && store.project.node(entity))
+      store.project.edit(entity, (one) => one.addTo("aliases", from));
+    onClose();
+  };
   return (
-    <Modal title={offer.message} onClose={onClose}>
-      <p>{offer.detail}</p>
+    <Modal title={`Change ${from} to ${to} in your book?`} onClose={keep}>
+      <p>
+        {from} is in {where}. If you change it, Wordy saves a version of each one first. If you keep
+        it, Wordy still knows {from} means {to}.
+      </p>
       <footer>
-        {offer.answers.toReversed().map(({ label, replace, recognise }, index, { length }) => (
-          <button
-            key={label}
-            type="button"
-            className={index === length - 1 ? "button primary" : "button"}
-            onClick={() => {
-              if (replace) store.renameMentions(entity, from, to);
-              if (recognise) store.project.edit(entity, (one) => one.addTo("aliases", from.trim()));
-              onClose();
-            }}
-          >
-            {label}
-          </button>
-        ))}
+        <button type="button" className="button" onClick={keep}>
+          Keep {from}
+        </button>
+        <button
+          type="button"
+          className="button primary"
+          onClick={() => {
+            if (store.room.canWrite && store.project.node(entity))
+              store.replaceName(entity, from, to);
+            onClose();
+          }}
+        >
+          Change
+        </button>
       </footer>
     </Modal>
   );

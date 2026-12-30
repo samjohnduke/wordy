@@ -1,5 +1,5 @@
 import type { Project } from "../doc/project";
-import type { Kind, NodeId, Space, Status } from "../doc/schema";
+import type { Kind, NodeId, Space } from "../doc/schema";
 import { SPACES } from "../doc/schema";
 
 export interface OutlineNode {
@@ -7,11 +7,8 @@ export interface OutlineNode {
   kind: Kind;
   space: Space;
   title: string;
-  status: Status;
-  goal: number | undefined;
   included: boolean;
   template: string | undefined;
-  tags: string[];
   aliases: string[];
   parent: NodeId | undefined;
   children: NodeId[];
@@ -31,18 +28,14 @@ export function readOutline(project: Project): Outline {
   const add = (id: NodeId, trashed: boolean) => {
     const node = project.node(id);
     if (!node) return;
-    const { kind, space, title, status, wordGoal, included, template, tags, aliases } = node;
-    const { parent, children } = node;
+    const { kind, space, title, included, template, aliases, parent, children } = node;
     nodes.set(id, {
       id,
       kind,
       space,
       title,
-      status,
-      goal: wordGoal,
       included,
       template,
-      tags,
       aliases,
       parent,
       children,
@@ -98,14 +91,4 @@ export function trail(outline: Outline, id: NodeId): string[] {
   for (let node = at && outline.nodes.get(at); node?.parent; node = outline.nodes.get(node.parent))
     titles.unshift(node.title);
   return titles;
-}
-
-/** `#tag` filters by tag; anything else by title or alias. */
-export function matchesFilter(node: OutlineNode, filter: string): boolean {
-  const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
-  return words.every((word) =>
-    word.startsWith("#")
-      ? node.tags.some((tag) => tag.toLowerCase().startsWith(word.slice(1)))
-      : [node.title, ...node.aliases].some((name) => name.toLowerCase().includes(word)),
-  );
 }

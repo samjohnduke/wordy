@@ -5,7 +5,6 @@ import { Places } from "../src/app/places";
 import { searchProject } from "../src/app/search";
 import { ProjectStore } from "../src/app/store";
 import { type ViewId, Workspace } from "../src/app/workspace";
-import { GOAL_HELP, parseGoal } from "../src/doc/goals";
 import { Project } from "../src/doc/project";
 import type { Kind, NodeId, Space } from "../src/doc/schema";
 import { queryPattern } from "../src/editor/annotations";
@@ -35,29 +34,6 @@ function desk() {
   };
   return { project: store.project, workspace, refresh, add };
 }
-
-describe("goals", () => {
-  test("as people type them", () => {
-    for (const typed of ["80000", "80,000", "80 000", "80\u{a0}000", "80k", "80 K", " 80,000 "])
-      expect(parseGoal(typed), typed).toBe(80_000);
-    expect(parseGoal("1,250,000")).toBe(1_250_000);
-    for (const none of ["", "  ", "0"]) expect(parseGoal(none)).toBeUndefined();
-    for (const wrong of [
-      "80,",
-      "80,00",
-      "8000,000",
-      "1,250 000",
-      ",000",
-      "80.000",
-      "2.5k",
-      "-500",
-      "lots",
-      "k",
-      "99999999999999999999",
-    ])
-      expect(() => parseGoal(wrong), wrong).toThrow(GOAL_HELP);
-  });
-});
 
 describe("an empty book", () => {
   test("starts with one chapter and scene, open at its text", () => {

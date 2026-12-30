@@ -2,7 +2,6 @@ import type { NodeId, Space } from "../doc/schema";
 import type { Editor } from "../editor/view";
 import { type Place, Places } from "./places";
 import { prefs, readStored, store } from "./prefs";
-import type { RenameOffer } from "./rename";
 import type { ProjectStore } from "./store";
 
 export type Page = "home" | "settings";
@@ -15,7 +14,7 @@ export type Dialog =
   | { type: "link"; range?: { from: number; to: number } }
   | { type: "reference" }
   | { type: "which"; entities: NodeId[] }
-  | { type: "renamed"; entity: NodeId; from: string; to: string; offer: RenameOffer }
+  | { type: "renamed"; entity: NodeId; from: string; to: string; where: string }
   | { type: "delete"; node: NodeId };
 
 export interface WorkspaceState {

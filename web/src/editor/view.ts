@@ -19,8 +19,6 @@ export interface EditorOptions {
   label: string;
   spellcheck: boolean;
   actions?: Omit<EditorActions, "undo" | "redo">;
-  /** Runs before an edit reaches the stored text. */
-  onWriting?: () => void;
   onUpdate?: (view: EditorView, change: { typed: boolean; moved: boolean }) => void;
   onComposing?: (composing: boolean) => void;
   onOpenEntity: (ids: NodeId[]) => void;
@@ -60,7 +58,6 @@ export function createEditor(mount: HTMLElement, options: EditorOptions) {
       if (!editable && transactions.some((one) => one.docChanged && !isFromLoro(one))) return;
       const typed = transactions.some((one) => one.docChanged && !isFromLoro(one));
       view.updateState(state);
-      if (typed) options.onWriting?.();
       binding.push(transactions, before);
       options.onUpdate?.(view, {
         typed,

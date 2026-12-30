@@ -205,18 +205,6 @@ fieldset {
   color: var(--cloth);
 }
 
-.ring {
-  width: 36px;
-  height: 36px;
-  flex: none;
-  rotate: -90deg;
-  fill: none;
-  stroke: var(--paper-3);
-}
-.ring .done {
-  stroke: var(--accent);
-}
-
 .icon {
   width: 18px;
   height: 18px;
@@ -652,25 +640,9 @@ fieldset {
 .twist[data-open] .icon {
   transform: rotate(90deg);
 }
-.dot {
-  width: 10px;
-  height: 10px;
-  margin: 0 3px;
+.untwisted {
+  width: 16px;
   flex: none;
-  border: 1.5px solid var(--muted);
-  border-radius: 50%;
-}
-.dot[data-status="draft"] {
-  border: 2px dotted var(--muted);
-}
-.dot[data-status="revised"] {
-  background: var(--muted);
-}
-.dot[data-status="final"] {
-  border: 0;
-  border-radius: 0;
-  background: var(--muted);
-  clip-path: polygon(12% 42%, 0 56%, 38% 92%, 100% 20%, 87% 8%, 37% 66%);
 }
 .entity-type {
   display: grid;
@@ -766,7 +738,7 @@ fieldset {
 .toolbar {
   border-block: 1px solid var(--hairline);
 }
-.shell[data-focus] :is(.toolbar, .meta) {
+.shell[data-focus] .toolbar {
   display: none;
 }
 .block-pick {
@@ -793,12 +765,6 @@ fieldset {
 }
 .sample.underline {
   text-decoration: underline;
-}
-.sample.strike {
-  text-decoration: line-through;
-}
-.sample.smallcaps {
-  font-variant: small-caps;
 }
 
 .page-scroll {
@@ -831,69 +797,30 @@ fieldset {
 .within:hover {
   color: var(--accent);
 }
-input.title:not([type="checkbox"]) {
+textarea.title {
+  display: block;
   width: 100%;
+  min-height: 0;
   padding: 0;
   border: 0;
   border-radius: 0;
   background: none;
   font: 700 42px/1.2 var(--serif);
   letter-spacing: -0.015em;
+  overflow: hidden;
+  resize: none;
 }
 .heading[data-space="manuscript"] > :is(.within, .title) {
   margin-inline: auto;
   text-align: center;
 }
-.meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 14px;
-  margin: 14px 0 0 -10px;
-  color: var(--muted);
-}
-.heading[data-space="manuscript"] .meta {
-  justify-content: center;
-  margin-left: 0;
-}
-.goal input:not([type="checkbox"]),
 .chips input:not([type="checkbox"]) {
   padding: 3px 8px;
   border-color: transparent;
   background: none;
 }
-.goal input:not([type="checkbox"]):hover,
 .chips input:not([type="checkbox"]):hover {
   border-color: var(--rule);
-}
-.goal {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-variant-numeric: tabular-nums;
-}
-.goal input {
-  width: 134px;
-}
-.goal input[data-set] {
-  width: 62px;
-  text-align: center;
-}
-.wrong {
-  color: var(--accent);
-  font-size: 13px;
-}
-.goals .wrong {
-  max-width: 220px;
-}
-td input:not([type="checkbox"]) {
-  width: 110px;
-  padding: 3px 8px;
-}
-.goal .ring {
-  width: 20px;
-  height: 20px;
-  margin-right: 4px;
 }
 .chips {
   display: flex;
@@ -1212,15 +1139,6 @@ mark {
 .status .icon {
   height: 13px;
 }
-.today {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.today .ring {
-  width: 16px;
-  height: 16px;
-}
 [data-sync="signed-out"],
 [data-sync="no-access"],
 [data-sync="outdated"] {
@@ -1344,15 +1262,6 @@ mark {
 .name-card .link {
   justify-self: start;
 }
-.swatch {
-  width: 14px;
-  height: 14px;
-  border: 1px solid var(--rule);
-  border-radius: 3px;
-}
-.swatch[data-color="yellow"] {
-  background: var(--yellow);
-}
 
 dialog {
   padding: 0;
@@ -1420,7 +1329,6 @@ dialog::backdrop {
   background: var(--pink);
 }
 
-.overview,
 .settings {
   display: grid;
   gap: 40px;
@@ -1428,11 +1336,9 @@ dialog::backdrop {
   margin: 0 auto;
   padding: 48px 32px 96px;
 }
-.overview > *,
 .settings > * {
   min-width: 0;
 }
-.overview section,
 .settings section {
   display: grid;
   gap: 10px;
@@ -1448,9 +1354,13 @@ dialog::backdrop {
   --spine: clamp(8px, 1.6vw, 22px);
   padding: 56px max(48px, calc(50% - 408px)) 52px;
 }
-.binding .title:not([type="checkbox"]) {
+.binding .title {
   font-size: clamp(38px, 5.4vw, 64px);
   line-height: 1.1;
+}
+.length {
+  margin-top: 8px;
+  font-variant-numeric: tabular-nums;
 }
 .lead {
   display: grid;
@@ -1473,121 +1383,6 @@ dialog::backdrop {
   flex-wrap: wrap;
   gap: 10px;
   margin-top: 18px;
-}
-.stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 28px 40px;
-}
-.stats > div {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  align-content: start;
-  align-items: center;
-}
-.stats :is(dt, dd, small) {
-  grid-column: 2;
-}
-.stats dt {
-  font-weight: 500;
-}
-.stats dd {
-  font: 700 38px/1.15 var(--serif);
-}
-.stats .ring {
-  grid-area: 1 / 1 / span 3;
-  width: 76px;
-  height: 76px;
-  margin-right: 16px;
-}
-.week {
-  grid-column: 2;
-  display: flex;
-  gap: 4px;
-  margin-top: 8px;
-}
-.week i {
-  width: 12px;
-  height: 12px;
-  border-radius: 3px;
-  background: var(--paper-3);
-}
-.week [data-wrote] {
-  background: var(--accent);
-}
-.goals summary {
-  width: fit-content;
-  color: var(--accent);
-  cursor: pointer;
-}
-.goals label {
-  display: inline-grid;
-  gap: 4px;
-  margin: 10px 14px 0 0;
-}
-.charts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 32px;
-}
-.chart figcaption {
-  display: flex;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-.chart output {
-  color: var(--muted);
-}
-.chart strong {
-  color: var(--ink);
-}
-.bars {
-  display: flex;
-  border-bottom: 1px solid var(--rule);
-}
-.bars span {
-  display: flex;
-  flex: 1;
-  align-items: end;
-  justify-content: center;
-}
-.bars i {
-  width: 100%;
-  max-width: 24px;
-  border-radius: 4px 4px 0 0;
-  background: var(--accent);
-}
-.bars [data-active] {
-  background: var(--paper-2);
-}
-.axis {
-  display: flex;
-  justify-content: space-between;
-  margin: 4px 0 6px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.chart summary {
-  color: var(--muted);
-  font-size: 12px;
-}
-table {
-  width: 100%;
-  border-collapse: collapse;
-}
-th {
-  color: var(--muted);
-  font-weight: 400;
-}
-th,
-td {
-  padding: 10px 8px 10px 0;
-  border-bottom: 1px solid var(--hairline);
-  text-align: left;
-  font-variant-numeric: tabular-nums;
-}
-tr[data-out] {
-  color: var(--muted);
 }
 .settings > header {
   display: flex;
@@ -1760,9 +1555,6 @@ kbd {
 @media (prefers-reduced-motion: no-preference) {
   .shell .prose > * {
     transition: color 0.25s;
-  }
-  .ring .done {
-    transition: stroke-dasharray 0.4s;
   }
   .twist .icon {
     transition: transform 0.12s;

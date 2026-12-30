@@ -1,54 +1,149 @@
-import { expect, test } from "vitest";
-import { renameOffer, usesMissedWithout } from "../src/app/rename";
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import { askAfterRename, usesOf, whereUsed } from "../src/app/rename";
+import { ProjectStore } from "../src/app/store";
+import { Workspace } from "../src/app/workspace";
 import { Project } from "../src/doc/project";
 import type { NodeId } from "../src/doc/schema";
 
-test("a rename asks once, and only about what is in the text", () => {
-  const offer = (linked: number, scenes: number, unlinked: number) =>
-    renameOffer("Tom", "Thomas", linked, scenes, unlinked);
-  expect(offer(0, 0, 0)).toBeUndefined();
+beforeEach(() => void vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} }));
 
-  const links = offer(3, 1, 0)!;
-  expect(links.message).toBe("Also replace 3 linked mentions in the text?");
-  expect(links.detail).toBe("“Tom” becomes “Thomas” under its links, in 1 scene.");
-  expect(links.answers.some((answer) => answer.recognise)).toBe(false);
-
-  const names = offer(0, 0, 1)!;
-  expect(names.message).toBe("Also recognise “Tom” as “Thomas”?");
-  expect(names.answers.some((answer) => answer.replace)).toBe(false);
-
-  const both = offer(1, 1, 2)!;
-  expect(both.detail).toBe(
-    "Replacing changes 1 linked mention in 1 scene to “Thomas”. " +
-      "Recognising adds “Tom” as another name, for 2 unlinked uses, and changes no text.",
-  );
-  for (const { answers } of [links, names, both])
-    expect(answers.at(-1)).toMatchObject({ replace: false, recognise: false });
-});
-
-test("counts the unlinked uses only the old name would find", () => {
-  const project = Project.create("Book");
+function book() {
+  const { doc } = Project.create("Book");
+  const store = new ProjectStore("p", doc, undefined, undefined);
+  const { project } = store;
   const world = project.root("world")!;
-  const thomas = project.createNode(world, "entity", "Thomas");
-  project.createNode(world, "entity", "Tom Thumb");
-  const scene = project.createNode(project.root("manuscript")!, "scene", "One");
+  const entry = (title: string) => project.createNode(world, "entity", title);
+  const scene = (text: string, title = "One") => {
+    const id = project.createNode(project.root("manuscript")!, "scene", title);
+    write(id, text);
+    return id;
+  };
   const write = (id: NodeId, text: string) => {
     project.node(id)!.ensureBody().insert(0, text);
     project.commit();
   };
-  write(scene, "Tom met Tom Thumb. Tom left. Tomorrow, Thomas.");
-  project.node(scene)!.ensureBody().mark({ start: 0, end: 3 }, "link", thomas);
-  project.commit();
-  write(thomas, "Tom is tall.");
+  const link = (id: NodeId, entity: NodeId, start: number, end: number) => {
+    project.node(id)!.body!.mark({ start, end }, "link", entity);
+    project.commit();
+  };
+  /** As the app does it: the new title is stored, then the text follows. */
+  const rename = (id: NodeId, to: string) => {
+    const from = project.node(id)!.title;
+    store.rename(id, to);
+    store.replaceName(id, from, to);
+  };
+  const text = (id: NodeId) => project.node(id)!.text;
+  return { store, project, entry, scene, write, link, rename, text };
+}
 
-  expect(usesMissedWithout(project, thomas, "Tom")).toBe(1);
-  expect(usesMissedWithout(project, thomas, "thomas")).toBe(0);
-  expect(usesMissedWithout(project, thomas, "Bram")).toBe(0);
+test("changes whole words that match in case, possessives included", () => {
+  const { entry, scene, rename, text } = book();
+  const mara = entry("Mara");
+  const one = scene("Mara met Marama. Mara’s coat, Mara's hat, mara. “Mara!”");
+  rename(mara, "Marta");
+  expect(text(one)).toBe("Marta met Marama. Marta’s coat, Marta's hat, mara. “Marta!”");
+});
 
-  const other = project.createNode(world, "entity", "Tom");
-  expect(usesMissedWithout(project, thomas, "Tom")).toBe(0);
+test("follows how the old name was written", () => {
+  const { entry, scene, rename, text } = book();
+  const keeper = entry("The Harbourmaster");
+  const one = scene("The Harbourmaster rose. “THE HARBOURMASTER!” But the Harbourmaster sat.");
+  rename(keeper, "The Warden");
+  expect(text(one)).toBe("The Warden rose. “THE WARDEN!” But the Warden sat.");
+});
+
+test("leaves uses that could mean, or are linked to, another entry", () => {
+  const { project, entry, scene, link, rename, text } = book();
+  const tom = entry("Tom");
+  const other = entry("Tom");
+  entry("Tom Thumb");
+  const one = scene("Tom, Tom, Tom and Tom Thumb.");
+  link(one, tom, 0, 3);
+  link(one, other, 5, 8);
+  rename(tom, "Thomas");
+  expect(text(one)).toBe("Thomas, Tom, Tom and Tom Thumb.");
+  expect(project.node(one)!.body!.toDelta()[0]).toEqual({
+    insert: "Thomas",
+    attributes: { link: tom },
+  });
+
   project.trashNode(other);
-  expect(usesMissedWithout(project, thomas, "Tom")).toBe(1);
-  project.edit(thomas, (node) => node.addTo("aliases", "Tom"));
-  expect(usesMissedWithout(project, thomas, "Tom")).toBe(0);
+  const two = scene("Tom again.");
+  expect(usesOf(project, tom, "Tom", "Thomas").map(({ node }) => node)).toContain(two);
+});
+
+test("a longer new name isn't put inside itself", () => {
+  const { entry, scene, rename, text } = book();
+  const mara = entry("Mara");
+  const one = scene("Mara Voss, called Mara.");
+  rename(mara, "Mara Voss");
+  expect(text(one)).toBe("Mara Voss, called Mara Voss.");
+});
+
+test("keeps styles, links and comments around the name", () => {
+  const { project, entry, scene, link, rename } = book();
+  const mara = entry("Mara");
+  const one = scene("So Mara left.");
+  const { body } = project.node(one)!;
+  body!.mark({ start: 3, end: 7 }, "bold", true);
+  body!.mark({ start: 0, end: 13 }, "comment", "c1");
+  link(one, mara, 3, 7);
+  rename(mara, "Marta");
+  expect(body!.toDelta().slice(0, 3)).toEqual([
+    { insert: "So ", attributes: { comment: "c1" } },
+    { insert: "Marta", attributes: { bold: true, comment: "c1", link: mara } },
+    { insert: " left.", attributes: { comment: "c1" } },
+  ]);
+});
+
+test("saves a version of each changed scene, and of no other", () => {
+  const { project, entry, scene, rename, text } = book();
+  const mara = entry("Mara");
+  const [one, two] = [scene("Mara."), scene("Nobody.")];
+  rename(mara, "Marta");
+  const [version] = project.versions(one);
+  expect(version!.label).toBe("Before Mara became Marta");
+  expect(project.versionBody(version!).text).toBe("Mara.\n");
+  expect(project.versions(two)).toEqual([]);
+  project.restoreVersion(version!);
+  expect(text(one)).toBe("Mara.");
+});
+
+describe("the question", () => {
+  const ask = (from: string, to: string, text: string) => {
+    const made = book();
+    const workspace: Workspace = new Workspace(made.store, "home", () => {});
+    const id = made.entry(to);
+    made.scene(text);
+    askAfterRename(workspace, id, from, to);
+    return workspace.state.dialog;
+  };
+
+  test("says where the old name is", () => {
+    expect(ask("Mara", "Marta", "Mara and Mara.")).toMatchObject({
+      type: "renamed",
+      from: "Mara",
+      to: "Marta",
+      where: "2 places in 1 scene",
+    });
+  });
+
+  test("is left out when the old name isn't in the text", () => {
+    expect(ask("Mara", "Marta", "Marama.")).toBeUndefined();
+    expect(ask("Mara", "Mara ", "Mara.")).toBeUndefined();
+    expect(ask("", "Marta", "Mara.")).toBeUndefined();
+  });
+
+  test("counts notes and World entries apart from scenes", () => {
+    const { project, entry, scene, write } = book();
+    const mara = entry("Marta");
+    scene("Mara.");
+    scene("Mara, Mara.");
+    write(entry("Tom"), "Mara’s brother.");
+    write(project.createNode(project.root("notes")!, "note", "Plan"), "Mara dies.");
+    write(mara, "Mara is tall.");
+    expect(whereUsed(usesOf(project, mara, "Mara", "Marta"))).toBe(
+      "5 places in 2 scenes, 1 note and 1 World entry",
+    );
+  });
 });
