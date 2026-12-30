@@ -476,6 +476,7 @@ function Versions({ id }: { id: NodeId }) {
   const node = useNode(id);
   const [label, setLabel] = useState("");
   const [comparing, setComparing] = useState<Version>();
+  const [deleting, setDeleting] = useState<Version>();
   if (!node || !hasBody(node.kind)) return <p className="quiet">Only texts have versions.</p>;
   const versions = store.project.versions(id);
   return (
@@ -534,7 +535,7 @@ function Versions({ id }: { id: NodeId }) {
                   >
                     Restore
                   </button>
-                  <button type="button" onClick={() => store.project.removeVersion(version.id)}>
+                  <button type="button" onClick={() => setDeleting(version)}>
                     Delete
                   </button>
                 </>
@@ -546,6 +547,34 @@ function Versions({ id }: { id: NodeId }) {
       {comparing && (
         <Modal title={`Since “${comparing.label}”`} onClose={() => setComparing(undefined)}>
           <Difference version={comparing} />
+        </Modal>
+      )}
+      {deleting && (
+        <Modal
+          title={`Delete the version “${deleting.label}”?`}
+          onClose={() => setDeleting(undefined)}
+        >
+          <p>Your current text stays as it is. You can’t undo this.</p>
+          <footer>
+            <button
+              type="button"
+              className="button"
+              autoFocus
+              onClick={() => setDeleting(undefined)}
+            >
+              Keep it
+            </button>
+            <button
+              type="button"
+              className="button danger"
+              onClick={() => {
+                store.project.removeVersion(deleting.id);
+                setDeleting(undefined);
+              }}
+            >
+              Delete version
+            </button>
+          </footer>
         </Modal>
       )}
     </>
@@ -561,7 +590,7 @@ function Difference({ version }: { version: Version }) {
   const changed = spans.some((span) => span.kind);
   return (
     <div className="diff">
-      {!changed && <p className="quiet">Nothing has changed.</p>}
+      {!changed && <p className="quiet">Nothing has changed since this version.</p>}
       {spans.map((span, index) => {
         const Tag = span.kind ?? "span";
         return <Tag key={index}>{span.text}</Tag>;
