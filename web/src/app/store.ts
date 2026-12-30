@@ -49,7 +49,7 @@ export class ProjectStore {
   private readonly uncounted = new Set<NodeId>();
   private countTimer: ReturnType<typeof setTimeout> | undefined;
   private refreshing = false;
-  private session = { date: "", start: 0, last: 0, activeMs: 0, dirty: false };
+  private session = { date: "", last: 0, activeMs: 0, dirty: false };
   private readonly stop: (() => void)[] = [];
 
   constructor(
@@ -225,18 +225,14 @@ export class ProjectStore {
 
   /** Call before the first edit lands, so the day starts at the count from before it. */
   private beginDay(date: string) {
-    const stored = this.project.sessions().find((session) => session.date === date);
-    const start = stored?.start ?? this.countNow() ?? 0;
-    this.session = { date, start, last: 0, activeMs: 0, dirty: false };
+    this.project.beginDay(date);
+    this.session = { date, last: 0, activeMs: 0, dirty: false };
   }
 
   /** Follows `snapshot.manuscriptWords`, so read it wherever that is watched. */
   writtenToday(date = localDate()): number {
     const { sessions, manuscriptWords } = this.snapshot;
-    const start =
-      this.session.date === date
-        ? this.session.start
-        : sessions.find((session) => session.date === date)?.start;
+    const start = sessions.find((session) => session.date === date)?.start;
     return Math.max((manuscriptWords ?? 0) - (start ?? manuscriptWords ?? 0), 0);
   }
 
@@ -261,7 +257,7 @@ export class ProjectStore {
     const seconds = Math.floor(session.activeMs / 1000);
     session.activeMs -= seconds * 1000;
     session.dirty = false;
-    this.project.updateSession(session.date, session.start, words, seconds);
+    this.project.updateSession(session.date, words, seconds);
   }
 
   editorHistory(id: NodeId) {

@@ -23,6 +23,15 @@ export function Shell({ workspace }: { workspace: Workspace }) {
     window.addEventListener("keydown", keys);
     return () => window.removeEventListener("keydown", keys);
   }, [workspace]);
+  useEffect(() => {
+    const leaving = () => workspace.rememberPlace();
+    window.addEventListener("pagehide", leaving);
+    document.addEventListener("visibilitychange", leaving);
+    return () => {
+      window.removeEventListener("pagehide", leaving);
+      document.removeEventListener("visibilitychange", leaving);
+    };
+  }, [workspace]);
   const { store } = workspace;
   const { ready, name, room } = useSyncExternalStore(store.subscribe, () => store.snapshot);
   useEffect(() => {
@@ -205,17 +214,26 @@ function StatusBar() {
     <footer className="status">
       {words !== undefined && <span>{plural(words, "word")}</span>}
       <SelectionWords />
-      {!!daily && total !== undefined && view !== "home" && (
+      {total !== undefined && view !== "home" && role !== "reader" && (
         <span className="today">
-          <Ring value={today} goal={daily} />
-          {number.format(today)} of {number.format(daily)} today
+          {daily ? (
+            <>
+              <Ring value={today} goal={daily} />
+              {number.format(today)} of {number.format(daily)} today
+            </>
+          ) : (
+            `${plural(today, "word")} today`
+          )}
         </span>
       )}
-      {!focus && total !== undefined && <span>{plural(total, "word")} in the manuscript</span>}
       <span className="gap" />
       {role === "reader" && <span>View only</span>}
-      {others.size > 0 && <span>Also here: {[...others.values()].join(", ")}</span>}
-      <span data-sync={status}>{sync}</span>
+      <span
+        data-sync={status}
+        title={others.size ? `Also here: ${[...others.values()].join(", ")}` : undefined}
+      >
+        {sync}
+      </span>
       {focus && (
         <button type="button" onClick={() => workspace.set({ focus: false })}>
           <Icon name="close" /> Leave focus mode

@@ -213,7 +213,6 @@ function Delete({
   onClose: () => void;
 }) {
   const workspace = useWorkspace();
-  const { project } = useProjectStore();
   const node = useSnapshot((snapshot) => snapshot.outline.nodes.get(id));
   const canWrite = useCanWrite();
   if (!node || !canWrite) return null;
@@ -232,8 +231,7 @@ function Delete({
           className="button danger"
           onClick={() => {
             onClose();
-            workspace.closeTab(id);
-            project.deleteNode(id);
+            workspace.deleteForever(id);
           }}
         >
           Delete permanently

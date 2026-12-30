@@ -31,7 +31,11 @@ test.runIf(process.env.UPDATE_FIXTURES)("write the file the desktop app reads", 
   project.saveVersion(scene, "First");
   project.edit(scene, (node) => node.ensureBody().insert(0, "New "));
   project.setGoals({ daily: 300 });
-  project.updateSession("2026-12-01", 10, 42, 90);
+  project.beginSession("2026-12-01", 10);
+  project.updateSession("2026-12-01", 42, 90);
+  const manuscript = project.root("manuscript")!;
+  for (const title of ["Two", "Three", "Four"]) project.createNode(manuscript, "chapter", title);
+  project.trashNode(project.children(manuscript)[2]!);
   writeFileSync(fixture("web.loro"), project.doc.export({ mode: "snapshot" }));
 });
 
@@ -65,4 +69,14 @@ test.skipIf(!existsSync(fixture("desktop.loro")))("reads what the desktop app wr
   expect(project.versionBody(version!).text).toBe(BODY);
   expect(project.goals.daily).toBe(300);
   expect(project.sessions()).toEqual([{ date: "2026-12-01", start: 10, end: 42, seconds: 90 }]);
+});
+
+test.skipIf(!existsSync(fixture("desktop.loro")))("restores what the desktop app trashed", () => {
+  const project = new Project(newDoc());
+  project.doc.import(readFileSync(fixture("desktop.loro")));
+  const manuscript = project.root("manuscript")!;
+  const titles = () => project.children(manuscript).map((id) => project.node(id)!.title);
+  expect(titles()).toEqual(["One", "Two", "Four"]);
+  project.restoreNode(project.children(project.trash("manuscript")!)[0]!);
+  expect(titles()).toEqual(["One", "Two", "Three", "Four"]);
 });

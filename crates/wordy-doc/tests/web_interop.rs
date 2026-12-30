@@ -55,6 +55,11 @@ fn write_the_file_the_web_app_reads() {
     .unwrap();
     p.begin_session(day(), 10).unwrap();
     p.update_session(day(), 42, 90).unwrap();
+    let chapters = ["Two", "Three", "Four"].map(|title| {
+        p.create_node(p.root(Space::Manuscript), NodeKind::Chapter, title)
+            .unwrap()
+    });
+    p.trash_node(chapters[1]).unwrap();
     std::fs::write(fixture("desktop.loro"), p.export_snapshot().unwrap()).unwrap();
 }
 
@@ -90,4 +95,21 @@ fn reads_what_the_web_app_wrote() {
     assert_eq!(p.goals().daily, Some(300));
     let session = p.session(day()).unwrap();
     assert_eq!((session.words_start, session.words_end, session.seconds), (10, 42, 90));
+}
+
+#[test]
+fn restores_what_the_web_app_trashed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(fixture("web.loro"), snapshot_path(dir.path())).unwrap();
+    let p = Project::open(dir.path()).unwrap();
+    let titles = || {
+        let chapters = p.children(p.root(Space::Manuscript));
+        chapters
+            .iter()
+            .map(|id| p.node(*id).unwrap().title())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(), ["One", "Two", "Four"]);
+    p.restore_node(p.children(p.trash(Space::Manuscript))[0]).unwrap();
+    assert_eq!(titles(), ["One", "Two", "Three", "Four"]);
 }

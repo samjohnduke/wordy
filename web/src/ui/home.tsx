@@ -1,20 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { descend, liveNodes } from "../app/outline";
-import {
-  addDays,
-  type Bar,
-  daysBetween,
-  localDate,
-  requiredPace,
-  streak,
-  wordsPerDay,
-  wordsPerWeek,
-} from "../doc/dates";
+import { descend, liveNodes, type OutlineNode } from "../app/outline";
+import { type Bar, daysBetween, localDate, requiredPace, streak, wordsPerDay } from "../doc/dates";
 import { scanPlaceholders } from "../doc/placeholders";
 import type { Goals } from "../doc/project";
 import { hasBody, type NodeId, STATUS_LABELS } from "../doc/schema";
 import { useCanWrite, useProjectStore, useSnapshot, useWorkspace } from "./hooks";
 import { clothFor, number, plural, Ring, SavedInput } from "./kit";
+import { GoalInput } from "./goal-input";
 import { createItem, totalWords } from "./sidebar";
 
 const dayFormat = new Intl.DateTimeFormat(undefined, {
@@ -104,41 +96,10 @@ export function Home() {
         {daysWritten > 1 && (
           <div className="charts">
             <Bars title="Words per day" bars={wordsPerDay(live, today)} describe={day} />
-            <Bars
-              title="Words per week"
-              bars={wordsPerWeek(live, today)}
-              describe={(date) => `${day(date)} to ${day(addDays(date, 6))}`}
-            />
           </div>
         )}
         {started && <Placeholders />}
         <Chapters />
-        {live.length > 0 && (
-          <section>
-            <h2>Recent sessions</h2>
-            <table>
-              <thead>
-                <tr>
-                  <th>Day</th>
-                  <th>Words</th>
-                  <th>Time writing</th>
-                </tr>
-              </thead>
-              <tbody>
-                {live
-                  .slice(-10)
-                  .reverse()
-                  .map((one) => (
-                    <tr key={one.date}>
-                      <td>{day(one.date)}</td>
-                      <td>{number.format(one.end - one.start)}</td>
-                      <td>{plural(Math.round(one.seconds / 60), "minute")}</td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
-          </section>
-        )}
       </div>
     </div>
   );
@@ -168,13 +129,9 @@ function FirstScene() {
   return (
     <section className="lead">
       <h2>Write your first scene</h2>
-      <p>Start anywhere. Chapters, characters and order can all come later.</p>
+      <p>Your book starts here, with Chapter 1 and a blank scene.</p>
       <div className="actions">
-        <button
-          type="button"
-          className="button primary"
-          onClick={() => createItem(workspace, "manuscript", "scene")}
-        >
+        <button type="button" className="button primary" onClick={() => workspace.startWriting()}>
           Start writing
         </button>
         <button
@@ -232,10 +189,6 @@ function Continue() {
 
 function GoalFields({ goals }: { goals: Goals }) {
   const { project } = useProjectStore();
-  const count = (text: string) => {
-    const value = Number.parseInt(text.replace(/\D/g, ""), 10);
-    return value > 0 ? value : undefined;
-  };
   return (
     <details className="goals">
       <summary>
@@ -243,18 +196,18 @@ function GoalFields({ goals }: { goals: Goals }) {
       </summary>
       <label>
         Words a day
-        <SavedInput
-          inputMode="numeric"
-          value={String(goals.daily ?? "")}
-          onSave={(text) => project.setGoals({ ...goals, daily: count(text) })}
+        <GoalInput
+          goal={goals.daily}
+          placeholder="e.g. 500"
+          onSave={(daily) => project.setGoals({ ...project.goals, daily })}
         />
       </label>
       <label>
         Manuscript length
-        <SavedInput
-          inputMode="numeric"
-          value={String(goals.manuscript ?? "")}
-          onSave={(text) => project.setGoals({ ...goals, manuscript: count(text) })}
+        <GoalInput
+          goal={goals.manuscript}
+          placeholder="e.g. 80,000"
+          onSave={(manuscript) => project.setGoals({ ...project.goals, manuscript })}
         />
       </label>
       <label>
@@ -384,6 +337,39 @@ function Placeholders() {
   );
 }
 
+const MOST_PERCENT = 999;
+
+function ChapterGoal({ node: { id, goal }, words }: { node: OutlineNode; words: number }) {
+  const { project } = useProjectStore();
+  const canWrite = useCanWrite();
+  const [editing, setEditing] = useState(false);
+  const progress =
+    goal &&
+    `${Math.min(Math.floor((words * 100) / goal), MOST_PERCENT)}% of ${number.format(goal)}`;
+  if (!canWrite) return progress || null;
+  if (editing)
+    return (
+      <GoalInput
+        autoFocus
+        goal={goal}
+        placeholder="e.g. 5,000"
+        aria-label="Word goal for this chapter"
+        onSave={(next) => project.setWordGoal(id, next)}
+        onDone={() => setEditing(false)}
+      />
+    );
+  return (
+    <button
+      type="button"
+      className="link"
+      title="Word goal for this chapter"
+      onClick={() => setEditing(true)}
+    >
+      {progress || "Set goal"}
+    </button>
+  );
+}
+
 function Chapters() {
   const workspace = useWorkspace();
   const outline = useSnapshot((snapshot) => snapshot.outline);
@@ -405,6 +391,7 @@ function Chapters() {
             <th>Status</th>
             <th>Scenes</th>
             <th>Words</th>
+            <th>Goal</th>
           </tr>
         </thead>
         <tbody>
@@ -422,6 +409,11 @@ function Chapters() {
                   : [...descend(outline, node.id)].filter((one) => one.kind === "scene").length}
               </td>
               <td>{number.format(totalWords(outline, words, node.id))}</td>
+              <td>
+                {node.kind === "chapter" && (
+                  <ChapterGoal node={node} words={totalWords(outline, words, node.id)} />
+                )}
+              </td>
             </tr>
           ))}
         </tbody>

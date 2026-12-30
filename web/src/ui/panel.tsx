@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { keys } from "../app/keys";
 import { appearances, entitiesIn } from "../app/mentions";
 import { liveNodes } from "../app/outline";
 import type { Panel } from "../app/workspace";
@@ -379,7 +380,9 @@ function Comments({ id }: { id: NodeId }) {
   return (
     <>
       {shown.length === 0 && (
-        <p className="quiet">Select some words and press ⇧⌘M to comment on them.</p>
+        <p className="quiet">
+          Select some words and press {keys("Mod+Shift+M")} to comment on them.
+        </p>
       )}
       <ul className="comments">
         {shown.map((comment) => (

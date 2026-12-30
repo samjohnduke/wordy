@@ -79,6 +79,18 @@ export function* liveNodes(outline: Outline): Generator<OutlineNode> {
   for (const space of SPACES) yield* descend(outline, outline.roots[space]);
 }
 
+/** What stays folded once `id` can be seen. */
+export function unfoldTo(
+  outline: Outline,
+  closed: ReadonlySet<NodeId>,
+  id: NodeId,
+): ReadonlySet<NodeId> {
+  const next = new Set(closed);
+  for (let at = outline.nodes.get(id)?.parent; at; at = outline.nodes.get(at)?.parent)
+    next.delete(at);
+  return next.size === closed.size ? closed : next;
+}
+
 /** The titles above a node, without its space. */
 export function trail(outline: Outline, id: NodeId): string[] {
   const titles: string[] = [];

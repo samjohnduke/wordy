@@ -43,16 +43,3 @@ export function wordsPerDay(sessions: Session[], today: string, days = 30): Bar[
     return { date, words: words.get(date) ?? 0 };
   });
 }
-
-export function wordsPerWeek(sessions: Session[], today: string, weeks = 26): Bar[] {
-  const monday = addDays(today, -((new Date(toUtc(today)).getUTCDay() + 6) % 7));
-  const bars = Array.from({ length: weeks }, (_, index) => ({
-    date: addDays(monday, (index - weeks + 1) * 7),
-    words: 0,
-  }));
-  for (const day of sessions) {
-    const index = Math.floor(daysBetween(bars[0]!.date, day.date) / 7);
-    if (bars[index]) bars[index].words += Math.max(day.end - day.start, 0);
-  }
-  return bars;
-}

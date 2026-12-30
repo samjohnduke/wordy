@@ -87,6 +87,9 @@ const add = async (page, item, title) => {
   await page.see(`.row .name >> ${title}`);
 };
 
+const rowNames = (page) =>
+  page.eval(`[...document.querySelectorAll(".row .name")].map((name) => name.textContent).join()`);
+
 const showPanel = async (page) => {
   if (!(await page.eval(`!!document.querySelector(".panel")`)))
     await page.click('[aria-label="Show or hide the side panel"]');
@@ -369,25 +372,110 @@ async function organising(run) {
   await menu(a, "Harbour", "Duplicate");
   await a.see(".row .name >> Harbour copy");
   await menu(a, "Harbour copy", "Move up");
-  await poll("new order", () =>
-    a.eval(
-      `[...document.querySelectorAll(".row .name")].map((name) => name.textContent).join() === "One,Harbour copy,Harbour"`,
-    ),
-  );
+  await poll("new order", async () => (await rowNames(a)) === "One,Harbour copy,Harbour");
+  await a.see(".tab[data-current] >> Harbour copy");
   await menu(a, "Harbour copy", "Move to trash");
   await a.see(".trash summary >> Trash (1)");
+  await a.gone(".tab >> Harbour copy");
+  await a.see(".tab[data-current] >> Harbour");
+  await a.click(".trash summary");
+  await a.click(".trash .name >> Harbour copy");
   await a.see(".banner >> in the trash");
+  await a.click(".banner button >> Restore");
+  await a.gone(".trash");
+  equal(await rowNames(a), "One,Harbour copy,Harbour", "order after restoring");
+  await menu(a, "Harbour copy", "Move to trash");
   await a.click(".trash summary");
   await menu(a, "Harbour copy", "Delete permanently");
   await a.click(".modal button >> Delete permanently");
   await a.gone(".trash");
 
+  step("a double click renames without opening, and one click opens");
+  await a.press("Meta+0");
+  await a.see(".home");
+  await a.click(".row .name >> Harbour", { count: 2 });
+  await a.see(".row input");
+  await sleep(400);
+  equal(await a.eval(`!!document.querySelector(".home")`), true, "still on Home");
+  await a.press("Escape");
+  await a.click(".row .name >> Harbour");
+  await a.see(".prose");
+
+  step("the sidebar unfolds to what opens, and a folded chapter then stays folded");
+  const twist = `[...document.querySelectorAll(".row")].find((row) => row.textContent.includes("One")).querySelector(".twist")`;
+  await a.eval(`${twist}.click()`);
+  await a.gone(".row .name >> Harbour");
+  await a.click('.rail [aria-label^="World"]');
+  await a.click('.rail [aria-label^="Manuscript"]');
+  await a.see(".row .name >> One");
+  equal(await rowNames(a), "One", "rows while folded");
+  await a.press("Meta+0");
+  await a.see(".home");
+  await a.click(".home .lead button >> Continue writing");
+  await a.see(".row[data-current] .name >> Harbour");
+
+  step("the caret comes back after a reload");
+  await a.click(".prose p");
+  await a.press("Meta+ArrowDown");
+  await a.press("ArrowLeft");
+  await a.press("ArrowLeft");
+  const caret = () =>
+    a.eval(`(() => {
+      const { anchorNode, anchorOffset } = getSelection();
+      return document.querySelector(".prose").contains(anchorNode) && anchorNode.data?.slice(anchorOffset);
+    })()`);
+  const before = await caret();
+  equal(before, "g.", "text after the caret");
+  await a.goto(await a.eval("location.href"));
+  await a.see(".prose");
+  equal(
+    await a.eval(
+      `Object.entries(localStorage).some(([key, value]) => key.startsWith("wordy-places-") && JSON.parse(value).length > 0)`,
+    ),
+    true,
+    "stored places",
+  );
+  await a.eval(`document.querySelector(".prose").focus()`);
+  await poll("the caret", async () => (await caret()) === "g.");
+
+  step("search finds what is on a character sheet");
+  await a.click('.rail [aria-label^="World"]');
+  await a.click(".sidebar-head button");
+  await a.click(".menu button >> Character");
+  await poll("title focus", () => a.eval(`document.activeElement?.matches("input.title")`));
+  await a.type("Mara");
+  await a.press("Enter");
+  await showPanel(a);
+  await a.eval(`(() => {
+    const field = document.querySelector(".panel textarea, .page textarea");
+    field.focus();
+  })()`);
+  await a.type("Wears a gull-feather hat.");
+  await a.press("Tab");
+  await synced(a);
+  await a.press("Meta+Shift+f");
+  await a.fill('[aria-label="Search the project"]', "feather");
+  await a.see(".result >> gull-feather hat");
+  await shot(a, "search-sheet");
+  await a.click('.rail [aria-label^="Manuscript"]');
+  await a.click(".row .name >> Harbour");
+  await a.see(".prose");
+
   step("home shows progress and placeholders");
   await a.press("Meta+0");
   await a.see(".home");
   await a.click(".goals summary");
+  await a.fill(".goals label input", "80,00");
+  await a.press("Enter");
+  await a.see(".goals .wrong >> Not saved. Type a whole number");
+  await shot(a, "goal-wrong");
   await a.fill(".goals label input", "100");
   await a.press("Enter");
+  await a.gone(".wrong");
+  await a.click("td button >> Set goal");
+  await a.fill("td input", "1k");
+  await a.press("Enter");
+  await a.see("td button >> % of 1,000");
   await a.see(".stats small >> of 100 words");
   await a.see(".home .links button >> Harbour");
   await a.see(".home .lead button >> Continue writing");
@@ -402,6 +490,38 @@ async function organising(run) {
   await a.see(".prose");
   await a.see(".today >> of 100 today");
   await shot(a, "scene-light");
+  await menu(a, "Harbour", "Idea");
+  for (const [status, name] of [
+    ["Draft", "Low water"],
+    ["Revised", "A long title that says what happens on the harbour wall that night"],
+    ["Final", "Another long title about the salt road and everyone who walked it"],
+  ]) {
+    await add(a, "Scene", name);
+    // A long title scrolls back to its start on leaving, which closes menus.
+    await sleep(200);
+    await menu(a, name, status);
+  }
+  await a.see('.dot[aria-label="Revised"]');
+  for (const theme of ["light", "dark"])
+    for (const width of [1300, 1100, 1000, 900]) {
+      await a.look(theme, width);
+      await showPanel(a);
+      await sleep(150);
+      const text = await a.eval(`document.querySelector(".prose").getBoundingClientRect().width`);
+      if (!(text > 310)) throw new Error(`text ${text}px wide at ${width}`);
+      const inView = await a.eval(`(() => {
+        const list = document.querySelector(".tab-list").getBoundingClientRect();
+        const tab = document.querySelector(".tab[data-current]").getBoundingClientRect();
+        return tab.left >= list.left - 1 && tab.right <= list.right + 1;
+      })()`);
+      equal(inView, true, `open tab in view at ${width}`);
+      await shot(a, `both-panels-${theme}-${width}`);
+    }
+  await a.click('[aria-label="All open tabs"]');
+  await a.click(".menu button >> Harbour");
+  await a.see(".tab[data-current] >> Harbour");
+  await a.look("light", 1440);
+  await a.click(".row .name >> Harbour");
   await a.press("Meta+0");
   await a.see(".home");
   await shot(a, "home-light");
@@ -459,6 +579,29 @@ async function organising(run) {
   await showPanel(b);
   await b.click(".panel-tabs button >> Sheet");
   await b.see(".attachments img");
+
+  step("starting a new book makes Chapter 1 and Scene 1, ready to type in");
+  await a.goto(APP);
+  await a.fill(".projects form input", "Second Book");
+  await a.press("Enter");
+  await a.click(".home .lead button >> Start writing");
+  await poll("the caret in the text", () => a.eval(`!!document.activeElement?.closest(".prose")`));
+  await a.type("Rain.");
+  await reads(a, "Rain.");
+  equal(await rowNames(a), "Chapter 1,Scene 1", "rows of a new book");
+  await shot(a, "first-scene");
+
+  step("the scroll position comes back after a reload");
+  await a.type("\n".repeat(60));
+  await synced(a);
+  await a.eval(`document.querySelector(".page-scroll").scrollTop = 700`);
+  await a.goto(await a.eval("location.href"));
+  await poll("the scroll position", () =>
+    a.eval(`Math.abs(document.querySelector(".page-scroll")?.scrollTop - 700) < 3`),
+  );
+  await synced(a);
+  await a.goto(url);
+  await a.see(".prose");
 
   step("a reader can open the project but not change it");
   const projectId = new URL(url).pathname.split("/")[3];

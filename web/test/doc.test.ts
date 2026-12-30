@@ -6,7 +6,6 @@ import {
   requiredPace,
   streak,
   wordsPerDay,
-  wordsPerWeek,
 } from "../src/doc/dates";
 import { Matcher } from "../src/doc/mentions";
 import { scanPlaceholders, snippet } from "../src/doc/placeholders";
@@ -76,17 +75,58 @@ describe("the tree", () => {
     expect(project.node(scene)).toBeUndefined();
   });
 
-  test("a place the desktop app noted for restoring does not outlive its use", () => {
-    const { project, manuscript, chapter } = book();
-    const place = () => project.doc.getTree("nodes").getNodeByID(chapter)!.data.get("trashed_from");
-    const noted = () =>
-      project.edit(chapter, (node) => node.set("trashed_from", [manuscript, "", ""]));
-    noted();
+  test("restore goes back to the old place", () => {
+    const { project, manuscript } = book();
+    const one = project.createNode(manuscript, "chapter", "Two");
+    const [a, b, c, d] = ["a", "b", "c", "d"].map((title) =>
+      project.createNode(one, "scene", title),
+    ) as [NodeId, NodeId, NodeId, NodeId];
+    for (const order of [
+      [b, c],
+      [c, b],
+    ]) {
+      project.trashNode(b);
+      project.trashNode(c);
+      for (const id of order) project.restoreNode(id);
+      expect(titles(project, one)).toEqual(["a", "b", "c", "d"]);
+    }
+    project.trashNode(d);
+    project.restoreNode(d);
+    expect(titles(project, one)).toEqual(["a", "b", "c", "d"]);
+
+    project.trashNode(b);
+    project.deleteNode(a);
+    project.deleteNode(c);
+    project.restoreNode(b);
+    expect(titles(project, one)).toEqual(["d", "b"]);
+  });
+
+  test("restoring without a live parent goes to the end", () => {
+    const { project, manuscript, chapter, scene } = book();
+    const two = project.createNode(manuscript, "chapter", "Two");
+    project.trashNode(scene);
     project.trashNode(chapter);
-    expect(place()).toBeUndefined();
-    noted();
-    project.restoreNode(chapter);
-    expect(place()).toBeUndefined();
+    project.restoreNode(scene);
+    expect(project.children(manuscript)).toEqual([two, scene]);
+
+    const third = project.createNode(two, "scene", "Third");
+    project.moveNode(third, project.trash("manuscript")!, "inside");
+    project.restoreNode(third);
+    expect(project.children(manuscript)).toEqual([two, scene, third]);
+  });
+
+  test("the place is noted as the desktop app notes it, and does not outlive its use", () => {
+    const { project, manuscript, chapter, scene } = book();
+    const place = (id: NodeId) =>
+      project.doc.getTree("nodes").getNodeByID(id)!.data.get("trashed_from");
+    const last = project.createNode(chapter, "scene", "Last");
+    project.trashNode(scene);
+    expect(place(scene)).toEqual([chapter, "", last]);
+    project.restoreNode(scene);
+    expect(place(scene)).toBeUndefined();
+    project.trashNode(chapter);
+    project.trashNode(chapter);
+    expect(place(chapter)).toEqual([manuscript, "", ""]);
   });
 
   test("two people adding the project's roots end up with one set", () => {
@@ -156,8 +196,9 @@ describe("records", () => {
 
   test("a day's session keeps its start and adds up the time", () => {
     const { project } = book();
-    project.updateSession("2026-12-27", 100, 150, 30);
-    project.updateSession("2026-12-27", 100, 180, 20);
+    project.beginSession("2026-12-27", 100);
+    project.updateSession("2026-12-27", 150, 30);
+    project.updateSession("2026-12-27", 180, 20);
     expect(project.sessions()).toEqual([{ date: "2026-12-27", start: 100, end: 180, seconds: 50 }]);
   });
 
@@ -168,6 +209,68 @@ describe("records", () => {
     expect(project.comments()).toMatchObject([{ text: "Why?", node: scene, resolved: true }]);
     project.setGoals({ daily: 500, deadline: "soon" });
     expect(project.goals).toEqual({ daily: 500, manuscript: undefined, deadline: undefined });
+  });
+});
+
+describe("today's words", () => {
+  const today = localDate();
+  const yesterday = addDays(today, -1);
+  const scene = (project: Project, parent: NodeId, words: number) => {
+    const id = project.createNode(parent, "scene", "S");
+    write(project, id, `${"word ".repeat(words)}\n`);
+    return id;
+  };
+  const on = (project: Project, date: string) => {
+    const session = project.sessions().find((one) => one.date === date);
+    return session ? session.end - session.start : 0;
+  };
+  const saved = (project: Project) => {
+    project.updateSession(today, project.manuscriptWords(), 0);
+    return on(project, today);
+  };
+
+  test("trashing scenes is not writing", () => {
+    const { project, manuscript, chapter } = book();
+    scene(project, chapter, 300);
+    const loose = scene(project, manuscript, 200);
+    project.beginSession(yesterday, 0);
+    project.updateSession(yesterday, 500, 0);
+    project.beginDay(today, 500);
+    scene(project, manuscript, 40);
+    expect(saved(project)).toBe(40);
+
+    project.trashNode(chapter);
+    expect(on(project, today)).toBe(40);
+    expect(saved(project)).toBe(40);
+    project.trashNode(loose);
+    expect(saved(project)).toBe(40);
+    project.restoreNode(chapter);
+    expect(saved(project)).toBe(40);
+    project.deleteNode(loose);
+    project.deleteNode(chapter);
+    expect(saved(project)).toBe(40);
+    expect(streak(project.sessions(), today)).toBe(2);
+    expect(on(project, yesterday)).toBe(500);
+  });
+
+  test("trashing first thing in the day starts from yesterday", () => {
+    const { project, manuscript } = book();
+    const old = scene(project, manuscript, 500);
+    project.beginSession(yesterday, 0);
+    project.updateSession(yesterday, 500, 0);
+    project.trashNode(old);
+    expect(on(project, today)).toBe(0);
+    scene(project, manuscript, 25);
+    expect(saved(project)).toBe(25);
+  });
+
+  test("deleting text still counts against today", () => {
+    const { project, manuscript } = book();
+    const id = scene(project, manuscript, 100);
+    project.beginDay(today);
+    project.node(id)!.body!.delete(0, 50);
+    project.commit();
+    expect(saved(project)).toBe(-10);
   });
 });
 
@@ -195,7 +298,6 @@ describe("dates", () => {
   test("bars fill the gaps", () => {
     const sessions = [session("2026-12-25", 10), session("2026-12-27", 5)];
     expect(wordsPerDay(sessions, "2026-12-27", 3).map((bar) => bar.words)).toEqual([10, 0, 5]);
-    expect(wordsPerWeek(sessions, "2026-12-27", 2).map((bar) => bar.words)).toEqual([0, 15]);
   });
 });
 
