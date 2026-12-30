@@ -68,6 +68,15 @@ pub struct HistoryStats {
     pub file_bytes: u64,
 }
 
+/// Loro stores seconds; be tolerant of a millisecond value.
+fn seconds(ts: i64) -> i64 {
+    if ts > 100_000_000_000 {
+        ts / 1000
+    } else {
+        ts
+    }
+}
+
 pub(crate) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -250,11 +259,7 @@ impl Project {
                 continue;
             }
             if let Some(meta) = self.doc.get_change(ID::new(*peer, start)) {
-                // Loro stores seconds; be tolerant of a millisecond value.
-                let mut ts = meta.timestamp;
-                if ts > 100_000_000_000 {
-                    ts /= 1000;
-                }
+                let ts = seconds(meta.timestamp);
                 if ts > 0 {
                     oldest = Some(oldest.map_or(ts, |o| o.min(ts)));
                 }
@@ -271,8 +276,10 @@ impl Project {
     }
 
     /// Startup housekeeping: if the op log reaches back more than
-    /// [`PRUNE_AFTER_DAYS`], back the full file up and compact the history,
-    /// so a years-old project does not keep growing.
+    /// [`PRUNE_AFTER_DAYS`], back the full file up and drop what is older than
+    /// that and than every saved version, so a years-old project does not keep
+    /// growing. Never call it on a project that syncs: a copy that was away
+    /// for longer could no longer exchange changes with this one.
     /// Returns what happened, or `None` if nothing needed doing.
     pub fn prune_if_old(&self) -> Result<Option<PruneReport>> {
         let Some(age_days) = self.history_age_days() else {
@@ -282,19 +289,26 @@ impl Project {
         if age_days <= PRUNE_AFTER_DAYS || self.doc.len_changes() < 2 {
             return Ok(None);
         }
+        let Some(old) = self.older_than(PRUNE_AFTER_DAYS) else {
+            return Ok(None);
+        };
         // The oldest version can be what keeps the history long.
+        let cut = self.trim_point(old);
+        if cut.is_empty() {
+            return Ok(None);
+        }
         let trimmed = self
             .doc
-            .export(ExportMode::shallow_snapshot(&self.trim_point()?))
+            .export(ExportMode::shallow_snapshot(&cut))
             .map_err(|e| anyhow!("export: {e}"))?;
         let kept_from = LoroDoc::decode_import_blob_meta(&trimmed, false)?.partial_start_vv;
         if kept_from == self.doc.shallow_since_vv().to_vv() {
             return Ok(None);
         }
         let before = self.history_stats();
-        let after = self.compact_history()?;
+        let after = self.compact_from(cut)?;
         tracing::info!(
-            "pruned history older than {age_days} days: project.loro {} -> {} bytes (in-memory history is dropped on relaunch)",
+            "pruned history older than {PRUNE_AFTER_DAYS} days: project.loro {} -> {} bytes (in-memory history is dropped on relaunch)",
             before.file_bytes,
             after.file_bytes
         );
@@ -327,19 +341,52 @@ impl Project {
     /// long as it already has everything this copy has now. Compact right
     /// after a sync.
     pub fn compact_history(&self) -> Result<HistoryStats> {
+        self.commit_meta();
+        self.compact_from(self.trim_point(self.doc.oplog_vv()))
+    }
+
+    fn compact_from(&self, cut: Frontiers) -> Result<HistoryStats> {
         if let Some(dir) = &self.dir {
             storage::backup(dir)?;
         }
-        self.commit_meta();
-        *self.shallow_root.borrow_mut() = Some(self.trim_point()?);
+        *self.shallow_root.borrow_mut() = Some(cut);
         self.save()?;
         Ok(self.history_stats())
     }
 
-    /// The newest point that every readable version comes after: a version is
-    /// only a place in the history, so it goes when that does.
-    fn trim_point(&self) -> Result<Frontiers> {
-        let mut keep = self.doc.oplog_vv();
+    /// The part of the history written more than `days` ago, or `None` if the
+    /// recorded times cannot be trusted to say.
+    fn older_than(&self, days: i64) -> Option<VersionVector> {
+        // A change carries the time it began and can go on for a while.
+        let cutoff = chrono::Utc::now().timestamp() - (days + 1) * 86_400;
+        let mut old = self.doc.shallow_since_vv().to_vv();
+        let mut deps = Vec::new();
+        for (peer, end) in self.doc.oplog_vv().iter() {
+            let mut at = old.get(peer).copied().unwrap_or(0);
+            let mut recent = false;
+            while at < *end {
+                let change = self.doc.get_change(ID::new(*peer, at))?;
+                let ts = seconds(change.timestamp);
+                if ts <= 0 {
+                    return None;
+                }
+                at = change.id.counter + change.len as i32;
+                if ts > cutoff {
+                    recent = true;
+                } else if recent {
+                    return None;
+                } else {
+                    old.insert(*peer, at);
+                    deps.extend(change.deps.iter());
+                }
+            }
+        }
+        deps.iter().all(|id| old.includes_id(*id)).then_some(old)
+    }
+
+    /// The newest point up to `keep` that every readable version comes after:
+    /// a version is only a place in the history, so it goes when that does.
+    fn trim_point(&self, mut keep: VersionVector) -> Frontiers {
         for version in self.versions() {
             let Some(vv) = version.frontiers().ok().and_then(|f| self.doc.frontiers_to_vv(&f)) else {
                 continue;
@@ -349,7 +396,7 @@ impl Project {
                 .filter_map(|(peer, end)| Some((*peer, *end.min(vv.get(peer)?))))
                 .collect();
         }
-        Ok(self.doc.vv_to_frontiers(&keep))
+        self.doc.vv_to_frontiers(&keep)
     }
 
     /// Import another copy of this project (e.g. from the other machine). Loro merges.
@@ -1310,6 +1357,97 @@ mod tests {
         // A fresh project is left alone.
         let fresh = Project::create(&tmp.path().join("Fresh"), "Fresh").unwrap();
         assert_eq!(fresh.prune_if_old().unwrap(), None);
+    }
+
+    const DAY: i64 = 86_400;
+
+    /// A project in `doc` with one scene, begun `days_ago`.
+    fn aged_project(dir: &Path, doc: LoroDoc, days_ago: i64) -> (Project, TreeID) {
+        std::fs::create_dir_all(dir.join("snapshots")).unwrap();
+        schema::configure_text_styles(&doc);
+        doc.set_next_commit_timestamp(chrono::Utc::now().timestamp() - days_ago * DAY);
+        let p = Project {
+            doc,
+            dir: Some(dir.to_path_buf()),
+            recovered_from: None,
+            shallow_root: RefCell::new(None),
+            last_mirror: Cell::new(None),
+            saved_vv: RefCell::default(),
+        };
+        p.init_schema("Old").unwrap();
+        p.ensure_id().unwrap();
+        let sc = p
+            .create_node(p.root(Space::Manuscript), NodeKind::Scene, "One")
+            .unwrap();
+        write(&p, sc, "Long ago. ", days_ago);
+        p.save().unwrap();
+        (p, sc)
+    }
+
+    fn write(p: &Project, sc: TreeID, text: &str, days_ago: i64) {
+        let body = p.node(sc).unwrap().body().unwrap();
+        body.insert(body.len_unicode(), text).unwrap();
+        p.doc
+            .set_next_commit_timestamp(chrono::Utc::now().timestamp() - days_ago * DAY);
+        p.doc.commit();
+    }
+
+    #[test]
+    fn startup_pruning_leaves_the_last_year_for_a_copy_that_was_away() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, away) = (tmp.path().join("Old"), tmp.path().join("Away"));
+        let (p, sc) = aged_project(&dir, LoroDoc::new(), 500);
+        write(&p, sc, "Last winter. ", 400);
+        write(&p, sc, "Last month. ", 30);
+        p.save().unwrap();
+        std::fs::create_dir_all(&away).unwrap();
+        std::fs::copy(storage::snapshot_path(&dir), storage::snapshot_path(&away)).unwrap();
+        let copy = Project::open(&away).unwrap();
+        copy.node(sc)
+            .unwrap()
+            .body()
+            .unwrap()
+            .insert(0, "On the train. ")
+            .unwrap();
+        copy.save().unwrap();
+        write(&p, sc, "Yesterday. ", 1);
+        p.save().unwrap();
+
+        assert!(p.prune_if_old().unwrap().is_some());
+        let p = Project::open(&dir).unwrap();
+        assert!(p.doc.is_shallow());
+        assert!(
+            p.oldest_change_timestamp().unwrap() > chrono::Utc::now().timestamp() - 401 * DAY,
+            "what came before the last year is gone"
+        );
+        assert_eq!(p.prune_if_old().unwrap(), None);
+
+        let theirs = copy.doc.export(ExportMode::updates(&p.doc.oplog_vv())).unwrap();
+        assert_eq!(p.import_many(&[theirs]).unwrap(), [0; 0], "their edit still fits");
+        let ours = p.doc.export(ExportMode::updates(&copy.doc.oplog_vv())).unwrap();
+        assert_eq!(copy.import_many(&[ours]).unwrap(), [0; 0], "and so does ours");
+        for p in [&p, &copy] {
+            assert_eq!(
+                p.node(sc).unwrap().plain_text(),
+                "On the train. \nLong ago. Last winter. Last month. Yesterday. "
+            );
+        }
+    }
+
+    #[test]
+    fn startup_pruning_needs_to_know_when_everything_was_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let undated = LoroDoc::new();
+        undated.get_text("scratch").insert(0, "no clock").unwrap();
+        undated.commit();
+        let doc = LoroDoc::new();
+        doc.import(&undated.export(ExportMode::all_updates()).unwrap()).unwrap();
+        let (p, sc) = aged_project(&tmp.path().join("Old"), doc, 400);
+        write(&p, sc, "Yesterday. ", 1);
+        p.save().unwrap();
+
+        assert_eq!(p.prune_if_old().unwrap(), None);
+        assert!(!Project::open(&tmp.path().join("Old")).unwrap().doc.is_shallow());
     }
 
     #[test]

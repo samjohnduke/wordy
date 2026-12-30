@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
 use gpui_kit::App;
+use wordy_doc::project::PruneReport;
 use wordy_doc::{storage, Project};
+use wordy_sync::cloud::CloudState;
 
 use crate::lock::{self, ProjectLock};
 use crate::prefs::Prefs;
@@ -37,6 +39,16 @@ pub fn create(dir: &Path, name: &str) -> Result<Opened> {
     let project = Project::create(dir, name)?;
     let lock = lock::take(dir)?;
     Ok(Opened { project, lock })
+}
+
+/// Drop edit history nobody needs any more. Not for a project that has ever
+/// synced: another copy may still have to merge with the old history.
+pub fn trim_history(project: &Project) -> Result<Option<PruneReport>> {
+    let Some(dir) = &project.dir else { return Ok(None) };
+    if CloudState::path(dir).try_exists().unwrap_or(true) {
+        return Ok(None);
+    }
+    project.prune_if_old()
 }
 
 /// What to tell the writer as a project opens: `notice`, and whether nothing
@@ -117,6 +129,24 @@ pub fn open_or_create_in(dir: &Path) -> Result<Opened> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wordy_sync::loro::{ExportMode, LoroDoc};
+
+    #[test]
+    fn a_project_that_syncs_keeps_its_whole_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let doc = LoroDoc::new();
+        doc.set_next_commit_timestamp(1_600_000_000);
+        doc.get_text("scratch").insert(0, "long ago").unwrap();
+        doc.commit();
+        doc.get_map("project").insert("name", "Old").unwrap();
+        storage::write_snapshot(tmp.path(), &doc.export(ExportMode::Snapshot).unwrap()).unwrap();
+        let project = Project::open(tmp.path()).unwrap();
+
+        CloudState::default().save(tmp.path()).unwrap();
+        assert_eq!(trim_history(&project).unwrap(), None);
+        std::fs::remove_file(CloudState::path(tmp.path())).unwrap();
+        assert!(trim_history(&project).unwrap().is_some());
+    }
 
     #[test]
     fn an_unlocked_project_opens_with_a_warning() {

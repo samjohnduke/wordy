@@ -369,9 +369,7 @@ fn in_a_project(cx: &mut App, then: fn(&mut Workspace, &mut Window, &mut Context
 
 /// Open the project the app starts with.
 pub fn open_first_window(opened: Opened, notice: Option<String>, cx: &mut App) -> Result<()> {
-    // Startup housekeeping: a project with more than a year of edit history
-    // gets backed up and compacted so it never needs manual attention.
-    let compacted = match opened.project.prune_if_old() {
+    let compacted = match projects::trim_history(&opened.project) {
         Ok(Some(r)) => Some(format!(
             "Tidied away edit history older than {} days, so the project went from {} to {}. A full copy is kept with its backups",
             r.age_days,
