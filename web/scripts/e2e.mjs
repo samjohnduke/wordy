@@ -87,6 +87,18 @@ const add = async (page, item, title) => {
   await page.see(`.row .name >> ${title}`);
 };
 
+const attachPicture = (page, name) =>
+  page.eval(`(async () => {
+    const canvas = new OffscreenCanvas(40, 30);
+    canvas.getContext("2d").fillRect(0, 0, 40, 30);
+    const file = new File([await canvas.convertToBlob()], "${name}", { type: "image/png" });
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    const input = document.querySelector(".button.file input");
+    input.files = transfer.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+
 const showPanel = async (page) => {
   if (!(await page.eval(`!!document.querySelector(".panel")`)))
     await page.click('[aria-label="Show or hide the side panel"]');
@@ -240,11 +252,83 @@ async function world(run) {
   await a.fill(".panel .field input[aria-label='Add name']", "Captain");
   await a.press("Enter");
   await a.see(".panel .chip >> Captain");
-  await a.see(".panel .links button >> Harbour");
-  await a.click(".panel .links button >> Harbour");
+  await a.fill(".panel-body > label:nth-of-type(2) input", "Smuggler");
+  await a.fill(".panel-body > label:nth-of-type(4) input", "34");
+  await a.fill(".panel-body > label:nth-of-type(5) textarea", "Tall, with a burnt hand.");
+  await attachPicture(a, "mara.png");
+  await a.see(".attachments img");
+  await a.see(".row .entity-type");
+  await a.click(".panel .links button >> One, Harbour");
   await a.see(".prose .mention >> Mara");
 
+  step("resting on a name opens its card without moving the text or taking the keyboard");
+  const name = ".prose .mention >> Mara";
+  const away = () => a.hover(".heading .title");
+  const textTop = () => a.eval(`document.querySelector(".prose").getBoundingClientRect().top`);
+  const top = await textTop();
+  await a.click(".prose p");
+  await a.press("Meta+ArrowDown");
+  await a.hover(name);
+  await sleep(200);
+  equal(await a.eval(`!!document.querySelector(".name-card")`), false, "a card at once");
+  await a.see(".name-card >> Smuggler · age 34");
+  await a.see(".name-card img");
+  equal(await textTop(), top, "top of the text with a card open");
+  equal(await a.eval(`document.activeElement.matches(".prose")`), true, "focus in the text");
+  await shot(a, "card");
+  await a.hover(".name-card .about");
+  await sleep(500);
+  await a.see(".name-card");
+  await away();
+  await a.gone(".name-card");
+
+  step("the card in focus mode, where Escape closes only the card");
+  await a.press("Meta+Shift+d");
+  await a.see(".shell[data-focus]");
+  await a.hover(name);
+  await a.see(".name-card >> Smuggler");
+  equal(await a.eval(`!!document.querySelector(".name-card .link")`), false, "Keep open");
+  await shot(a, "card-focus");
+  await a.press("Escape");
+  await a.gone(".name-card");
+  equal(await a.eval(`!!document.querySelector(".shell[data-focus]")`), true, "focus mode");
+  await a.press("Escape");
+  await a.gone(".shell[data-focus]");
+
+  step("typing closes the card, and the keyboard opens it beside the caret");
+  await away();
+  await a.hover(name);
+  await a.see(".name-card");
+  await a.type(" Mara");
+  await a.gone(".name-card");
+  await a.press("Meta+j");
+  await a.see(".name-card >> Smuggler");
+  await a.press("Meta+j");
+  await a.gone(".name-card");
+  await a.press("Meta+j");
+  for (let i = 0; i < 5; i++) await a.press("Backspace");
+  await a.gone(".name-card");
+
+  step("keep a card open beside the scene, edit it there, and go back to the scene");
+  await away();
+  await a.hover(name);
+  await a.click(".name-card button >> Keep open");
+  await a.see(".panel h2 >> Mara");
+  await a.fill(".panel-body > label:nth-of-type(2) input", "Pilot");
+  await a.press("Enter");
+  await shot(a, "kept");
+  await away();
+  await a.hover(name);
+  await a.see(".name-card >> Pilot · age 34");
+  await away();
+  await a.click('.panel [aria-label="Close"]');
+  await a.see(".panel h3 >> In this text");
+  await a.see(".panel .button.file");
+  await a.click(".panel .links button >> Mara");
+  await a.see(".panel h2 >> Mara");
+
   step("link with [[, then rename the character and the text follows");
+  await a.click(".prose p");
   await a.press("Meta+ArrowDown");
   await a.type(" [[");
   await a.see(".palette");
@@ -258,10 +342,65 @@ async function world(run) {
   );
   await a.fill("input.title", "Marta");
   await a.press("Enter");
-  await a.click(".modal button >> Change to");
-  await a.see(".panel .links button >> bell rang. Marta");
+  await a.see(".modal >> for 1 unlinked use, and changes no text.");
+  await shot(a, "renamed");
+  await a.click(".modal button >> Replace and recognise");
+  await a.see(".panel .chip >> Mara");
+  await a.see(".panel .links small >> 2");
   await a.click(".tab button >> Harbour");
   await a.see(".prose .link >> Marta");
+
+  step("a name two people share asks which one");
+  await a.click('.rail [aria-label="World"]');
+  await add(a, "Character", "Tobias");
+  await a.fill(".panel .field input[aria-label='Add name']", "Mara");
+  await a.press("Enter");
+  await add(a, "Place", "Port Sel");
+  await shot(a, "world-icons");
+  await a.click(".tab button >> Harbour");
+  await a.hover(".prose .ambiguous >> Mara");
+  await a.see(".name-card .choice >> Marta");
+  await shot(a, "card-choices");
+  await a.click(".name-card .choice >> Tobias");
+  await a.see(".name-card >> Also called Mara");
+  await a.click(".prose .ambiguous >> Mara", { modifiers: 4 });
+  await a.see('.palette [role="option"] >> Marta');
+  await shot(a, "which");
+  await a.click('.palette [role="option"] >> Tobias');
+  await poll("Tobias's page", () =>
+    a.eval(`document.querySelector("input.title")?.value === "Tobias"`),
+  );
+  await a.click(".tab button >> Harbour");
+
+  step("the card at other sizes and in the dark");
+  for (const [theme, width] of [
+    ["dark", 1440],
+    ["light", 820],
+    ["light", 390],
+  ]) {
+    await a.look(theme, width);
+    if (width < 860 && (await a.eval(`!!document.querySelector(".panel")`)))
+      await a.click('[aria-label="Show or hide the side panel"]');
+    await sleep(300);
+    if ((await a.eval(`!!document.querySelector(".sidebar")`)) && width < 860)
+      await a.eval(`document.querySelector(".scrim").click()`);
+    await away();
+    await a.hover(".prose .link >> Marta");
+    await a.see(".name-card >> Pilot");
+    await sleep(300);
+    const inside = await a.eval(`(() => {
+      const box = document.querySelector(".name-card").getBoundingClientRect();
+      return box.left >= 8 && box.top >= 8 && box.right <= innerWidth - 8 && box.bottom <= innerHeight - 8;
+    })()`);
+    equal(inside, true, `card inside a ${width} px window`);
+    await shot(a, `card-${theme}-${width}`);
+  }
+  await away();
+  await a.look("light", 1440);
+  await a.eval(`localStorage.removeItem("wordy-prefs")`);
+  await a.goto(url);
+  await a.see(".prose");
+  await showPanel(a);
 
   step("comment on a word");
   await a.click(".prose .link");
@@ -296,6 +435,19 @@ async function world(run) {
   await a.click(".versions button >> Restore");
   await poll("restored text", async () => !(await prose(a)).includes("Regrettable"));
   await poll("restored text elsewhere", async () => !(await prose(b)).includes("Regrettable"));
+
+  step("deleting a version asks first");
+  const versions = () => a.eval(`document.querySelectorAll(".versions li").length`);
+  const before = await versions();
+  await a.click(".versions button >> Delete");
+  await a.see(".modal >> Your current text stays as it is.");
+  await shot(a, "delete-version");
+  await a.click(".modal button >> Keep it");
+  await a.gone(".modal");
+  equal(await versions(), before, "versions kept");
+  await a.click(".versions button >> Delete");
+  await a.click(".modal button >> Delete version");
+  await poll("one version fewer", async () => (await versions()) === before - 1);
 }
 
 async function organising(run) {
@@ -399,16 +551,7 @@ async function organising(run) {
   await synced(a);
   await showPanel(a);
   await a.click(".panel-tabs button >> Sheet");
-  await a.eval(`(async () => {
-    const canvas = new OffscreenCanvas(40, 30);
-    canvas.getContext("2d").fillRect(0, 0, 40, 30);
-    const file = new File([await canvas.convertToBlob()], "map.png", { type: "image/png" });
-    const transfer = new DataTransfer();
-    transfer.items.add(file);
-    const input = document.querySelector(".button.file input");
-    input.files = transfer.files;
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-  })()`);
+  await attachPicture(a, "map.png");
   await a.see(".attachments img");
   await showPanel(b);
   await b.click(".panel-tabs button >> Sheet");
@@ -438,6 +581,23 @@ async function organising(run) {
   await reads(reader, "the water went out");
   await reader.see(".status >> View only");
   equal(await reader.eval(`!!document.querySelector(".toolbar")`), false, "reader's toolbar");
+
+  step("a reader gets the card, and a sheet they can only read");
+  await a.click('.rail [aria-label="World"]');
+  await add(a, "Character", "Mara");
+  await reader.hover(".prose .mention >> Mara");
+  await reader.see(".name-card >> No details yet");
+  await reader.click(".name-card button >> Keep open");
+  await reader.see(".panel h2 >> Mara");
+  await reader.see(".panel select:disabled");
+  equal(
+    await reader.eval(`!!document.querySelector(".panel :is(input, textarea):not([readonly])")`),
+    false,
+    "a field the reader could type in",
+  );
+  await shot(reader, "reader-kept");
+  await a.click(".tab button >> Harbour");
+  await a.see(".prose .mention >> Mara");
   equal(
     await reader.eval(`document.querySelector(".prose").contentEditable`),
     "false",
