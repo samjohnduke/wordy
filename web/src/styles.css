@@ -1103,6 +1103,10 @@ mark {
 .panel-body > * {
   min-width: 0;
 }
+.panel-body .button {
+  max-width: 100%;
+  white-space: normal;
+}
 .panel section {
   display: grid;
   gap: 6px;

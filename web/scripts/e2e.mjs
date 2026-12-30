@@ -631,7 +631,7 @@ async function organising(run) {
   await a.see(".home .links button >> Harbour");
   await a.see(".home .lead button >> Continue writing");
   const today = Number(await a.text(".stats dd"));
-  if (!(today > 10)) throw new Error(`words written today: ${today}`);
+  equal(today, 12, "words written today, without the duplicate that was thrown away");
   await shot(a, "home");
   await a.look("light", 1440);
   await a.click(".row .name >> One");
@@ -774,7 +774,7 @@ async function organising(run) {
   await a.click('.rail [aria-label="World"]');
   await add(a, "Character", "Mara");
   await reader.hover(".prose .mention >> Mara");
-  await reader.see(".name-card >> No details yet");
+  await reader.see(".name-card >> gull-feather hat");
   await reader.click(".name-card button >> Keep open");
   await reader.see(".panel h2 >> Mara");
   await reader.see(".panel select:disabled");

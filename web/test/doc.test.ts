@@ -253,6 +253,24 @@ describe("today's words", () => {
     expect(on(project, yesterday)).toBe(500);
   });
 
+  test("duplicating a scene or leaving it out of the book is not writing", () => {
+    const { project, manuscript } = book();
+    const id = scene(project, manuscript, 500);
+    project.beginSession(yesterday, 0);
+    project.updateSession(yesterday, 500, 0);
+    project.beginDay(today, 500);
+    scene(project, manuscript, 40);
+    expect(saved(project)).toBe(40);
+    const copy = project.duplicateNode(id);
+    expect(saved(project)).toBe(40);
+    project.trashNode(copy);
+    expect(saved(project)).toBe(40);
+    project.setIncluded(id, false);
+    expect(saved(project)).toBe(40);
+    project.setIncluded(id, true);
+    expect(saved(project)).toBe(40);
+  });
+
   test("trashing first thing in the day starts from yesterday", () => {
     const { project, manuscript } = book();
     const old = scene(project, manuscript, 500);

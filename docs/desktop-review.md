@@ -208,3 +208,26 @@ pointer, or in the blank margin beside a line. It must never take the keyboard.
 Real gaps, but they lean towards more: rich text from Word, spelling beyond US English, moving
 several scenes at once, and changing unlinked names in the text after a rename. VoiceOver support
 needs testing before anything is promised.
+
+## The web app
+
+Brought level on 30 December 2026. The web app shares only the file format with the desktop, so each
+fix was built there again, following the desktop's rules and reusing its test cases.
+
+- **Built:** 1.4, 1.8 (versions), 1.10, 2.2, 2.7, 2.8, 3.2, 3.4, 3.5, 3.6, 3.8, 3.10, 4.1, 4.2, 4.3,
+  4.9, 5.2 to 5.7, 6.1, 6.6, 6.8 to 6.12.
+- **Already right:** 1.1, 1.9, 1.11, 1.12, 1.13, 1.15, 1.17, 1.22, 3.1, 3.3, 3.7, 3.9, 4.4, 5.1, 5.8,
+  6.7. Most were confirmed by reading the code only.
+- **Does not apply:** export (6.2 to 6.5), the Mac menus, project locks and crash recovery.
+- **Different on purpose:** Quote is Cmd-Alt-4 or Ctrl-Alt-4 everywhere, because some browsers may
+  keep Ctrl-Shift-Q for themselves. Page Down scrolls without moving the cursor, as browsers on a Mac
+  do. There is no next or previous scene command.
+
+Still open:
+
+- [ ] **1.29** applies to both apps.
+- [ ] **Desktop only:** duplicating a scene, or leaving it out of the book and putting it back, changes
+  today's word count. The web app no longer does this. `duplicate_node` and `set_include_in_compile`
+  need `keeping_todays_words`. *Code*
+- [ ] **Web only:** a title too long for the page is cut off in the heading.
+- [ ] The web app was tested in Chrome on a Mac only, not in Safari or Firefox, or on Windows or Linux.

@@ -305,7 +305,7 @@ function Row({
             "divider",
             {
               label: node.included ? "Leave out of the book" : "Include in the book",
-              run: () => project.edit(id, (one) => one.set("include_in_compile", !node.included)),
+              run: () => project.setIncluded(id, !node.included),
             },
           ] as const)
         : []),

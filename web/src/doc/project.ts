@@ -412,10 +412,15 @@ export class Project {
 
   duplicateNode(id: NodeId): NodeId {
     const source = this.mustGet(id);
-    const copy = this.copyInto(source, source.parent!, `${source.title} copy`);
-    this.place(copy, id, "after");
-    this.commit();
-    return copy;
+    return this.keepingTodaysWords(() => {
+      const copy = this.copyInto(source, source.parent!, `${source.title} copy`);
+      this.place(copy, id, "after");
+      return copy;
+    });
+  }
+
+  setIncluded(id: NodeId, included: boolean) {
+    this.keepingTodaysWords(() => this.mustGet(id).set("include_in_compile", included));
   }
 
   private copyInto(source: ProjectNode, parent: NodeId, title: string): NodeId {
@@ -607,9 +612,9 @@ export class Project {
   }
 
   /** Moving whole scenes in or out of the manuscript is not writing. */
-  private keepingTodaysWords(change: () => void) {
+  private keepingTodaysWords<T>(change: () => T): T {
     const before = this.manuscriptWords();
-    change();
+    const result = change();
     const moved = this.manuscriptWords() - before;
     if (moved) {
       const date = localDate();
@@ -619,6 +624,7 @@ export class Project {
       record.set("words_end", end + moved);
     }
     this.commit();
+    return result;
   }
 
   versions(node: NodeId): Version[] {
