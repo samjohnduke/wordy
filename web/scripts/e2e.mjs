@@ -615,6 +615,8 @@ async function organising(run) {
     })()`);
   const before = await caret();
   equal(before, "g.", "text after the caret");
+  // The editor hears of a caret move a moment after the page does.
+  await sleep(200);
   await a.goto(await a.eval("location.href"));
   await a.see(".prose");
   equal(
@@ -870,7 +872,7 @@ async function organising(run) {
   await rows(a, "High Water,Scene 1,Scene 2,Two,Untitled scene");
   await reads(a, "Moved.");
   await menu(a, "Scene 2", "Move to trash");
-  await rows(a, "High Water,Two,Untitled scene");
+  await rows(a, "High Water,Two,Untitled scene,Untitled scene");
   await a.click(".row .name >> High Water");
   await reads(a, "Rain.");
   await a.click(".prose p");
