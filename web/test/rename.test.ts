@@ -129,7 +129,7 @@ describe("the question", () => {
       type: "renamed",
       from: "Mara",
       to: "Marta",
-      where: "2 places in 1 scene",
+      where: "2 places",
     });
   });
 
@@ -139,7 +139,7 @@ describe("the question", () => {
     expect(ask("", "Marta", "Mara.")).toBeUndefined();
   });
 
-  test("counts notes and World entries apart from scenes", () => {
+  test("says when notes and World are counted too", () => {
     const { project, entry, scene, write } = book();
     const mara = entry("Marta");
     scene("Mara.");
@@ -148,7 +148,7 @@ describe("the question", () => {
     write(project.createNode(project.root("notes")!, "note", "Plan"), "Mara dies.");
     write(mara, "Mara is tall.");
     expect(whereUsed(usesOf(project, mara, "Mara", "Marta"))).toBe(
-      "5 places in 2 scenes, 1 note and 1 World entry",
+      "5 places, counting your notes and World",
     );
   });
 });

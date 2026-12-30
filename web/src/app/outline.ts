@@ -122,7 +122,7 @@ export function fullTitle(outline: Outline, node: OutlineNode): string {
   const item = itemOf(outline, node);
   const title = displayTitle(outline, item);
   if (item.title.trim() || !canBeUntitled(outline, item)) return title;
-  return `${displayTitle(outline, outline.nodes.get(item.parent!)!)}, ${title}`;
+  return `${title} of ${displayTitle(outline, outline.nodes.get(item.parent!)!)}`;
 }
 
 /** What stays folded once `id` can be seen. */

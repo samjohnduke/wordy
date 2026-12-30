@@ -206,8 +206,8 @@ function Renamed({
   return (
     <Modal title={`Change ${from} to ${to} in your book?`} onClose={keep}>
       <p>
-        {from} is in {where}. If you change it, Wordy saves a version of each one first. If you keep
-        it, Wordy still knows {from} means {to}.
+        {from} is in {where}. If you change it, Wordy saves a version first. If you keep it, Wordy
+        still knows {from} means {to}.
       </p>
       <footer>
         <button type="button" className="button" onClick={keep}>

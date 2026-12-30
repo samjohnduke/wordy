@@ -167,8 +167,8 @@ fn check_book_of_pages(p: &Project) {
     assert_eq!(p.items(), [dawn, dusk, first, second, loose]);
     for (id, stored, shown, text) in [
         (page, "", "Dawn", "The tide went out."),
-        (first, "", "Dusk, Scene 1", "First."),
-        (second, "", "Dusk, Scene 2", "Second."),
+        (first, "", "Scene 1 of Dusk", "First."),
+        (second, "", "Scene 2 of Dusk", "Second."),
         (loose, "", "Untitled scene", "Loose."),
     ] {
         let node = p.node(id).unwrap();

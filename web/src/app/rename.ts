@@ -10,8 +10,8 @@ export interface NameUses {
 }
 
 const number = new Intl.NumberFormat("en");
-const count = (many: number, one: string, more = `${one}s`) =>
-  `${number.format(many)} ${many === 1 ? one : more}`;
+const count = (many: number, one: string) =>
+  `${number.format(many)} ${many === 1 ? one : `${one}s`}`;
 
 const startsUpper = (text: string) => text.charAt(0) !== text.charAt(0).toLowerCase();
 
@@ -58,16 +58,13 @@ export function usesOf(project: Project, entity: NodeId, from: string, to: strin
 }
 
 export function whereUsed(uses: NameUses[]): string {
-  const places = uses.reduce((sum, { spans }) => sum + spans.length, 0);
-  const of = (kind: Kind) => uses.filter((use) => use.kind === kind).length;
-  const where = [
-    of("scene") && count(of("scene"), "scene"),
-    of("note") && count(of("note"), "note"),
-    of("entity") && count(of("entity"), "World entry", "World entries"),
-  ].filter(Boolean);
-  const last = where.pop();
-  const list = where.length ? `${where.join(", ")} and ${last}` : last;
-  return `${count(places, "place")} in ${list}`;
+  const places = count(
+    uses.reduce((sum, { spans }) => sum + spans.length, 0),
+    "place",
+  );
+  return uses.some(({ kind }) => kind !== "scene")
+    ? `${places}, counting your notes and World`
+    : places;
 }
 
 /** Call once the new name is stored. */

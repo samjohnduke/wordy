@@ -27,7 +27,7 @@ use crate::app::{
     SpaceNotes, SpaceWorld, ToggleFocusMode, ToggleReference, ToggleSpellcheck, ToggleTheme, ToggleTypewriter, Zoom,
     QUICK_OPEN_CONTEXT,
 };
-use crate::describe::{self, count, grouped};
+use crate::describe::{self, count};
 use crate::keys::{shortcut, with_shortcut};
 use crate::layout::{Layout, ScenePosition};
 use crate::lock;
@@ -844,18 +844,15 @@ impl Workspace {
         if uses.is_empty() {
             return;
         }
-        let of = |kind| {
-            let is_kind = |id: &TreeID| p.node(*id).is_ok_and(|n| n.kind() == kind);
-            uses.iter().filter(|(id, _)| is_kind(id)).count()
-        };
         let total = uses.iter().map(|(_, n)| n).sum();
-        let found = places(total, of(NodeKind::Scene), of(NodeKind::Note), of(NodeKind::Entity));
+        let is_scene = |id: TreeID| p.node(id).is_ok_and(|n| n.kind() == NodeKind::Scene);
+        let found = places(total, uses.iter().any(|(id, _)| !is_scene(*id)));
         let (from, to) = (&rename.from, &rename.to);
         let rx = window.prompt(
             PromptLevel::Info,
             &format!("Change {from} to {to} in your book?"),
             Some(&format!(
-                "{from} is in {found}. If you change it, Wordy saves a version of each one first. \
+                "{from} is in {found}. If you change it, Wordy saves a version first. \
                  If you keep it, Wordy still knows {from} means {to}."
             )),
             &[PromptButton::ok("Change"), PromptButton::cancel(format!("Keep {from}"))],
@@ -2764,22 +2761,13 @@ impl Render for Workspace {
 }
 
 /// Where an old name is used, for the question after a rename.
-fn places(uses: usize, scenes: usize, notes: usize, entries: usize) -> String {
-    let entries = match entries {
-        1 => (1, "1 World entry".to_string()),
-        n => (n, format!("{} World entries", grouped(n as i64))),
-    };
-    let mut pages: Vec<String> = [(scenes, count(scenes, "scene")), (notes, count(notes, "note")), entries]
-        .into_iter()
-        .filter_map(|(n, words)| (n > 0).then_some(words))
-        .collect();
-    let last = pages.pop().unwrap_or_default();
-    let pages = if pages.is_empty() {
-        last
+fn places(uses: usize, outside_book: bool) -> String {
+    let also = if outside_book {
+        ", counting your notes and World"
     } else {
-        format!("{} and {last}", pages.join(", "))
+        ""
     };
-    format!("{} in {pages}", count(uses, "place"))
+    format!("{}{also}", count(uses, "place"))
 }
 
 #[cfg(test)]
@@ -2879,10 +2867,9 @@ mod tests {
 
     #[test]
     fn a_rename_says_how_much_would_change() {
-        assert_eq!(places(1, 1, 0, 0), "1 place in 1 scene");
-        assert_eq!(places(12, 3, 0, 0), "12 places in 3 scenes");
-        assert_eq!(places(5, 2, 1, 1), "5 places in 2 scenes, 1 note and 1 World entry");
-        assert_eq!(places(2, 0, 0, 2), "2 places in 2 World entries");
+        assert_eq!(places(1, false), "1 place");
+        assert_eq!(places(12, false), "12 places");
+        assert_eq!(places(5, true), "5 places, counting your notes and World");
     }
 
     #[test]

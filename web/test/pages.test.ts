@@ -162,7 +162,7 @@ describe("unnamed scenes", () => {
     const boat = add(chapter, "scene", "The boat");
     const last = add(chapter, "scene", "");
     expect([scene, boat, last].map(title)).toEqual(["Scene 1", "The boat", "Scene 3"]);
-    expect(fullTitle(outline(), at(last))).toBe("Dawn, Scene 3");
+    expect(fullTitle(outline(), at(last))).toBe("Scene 3 of Dawn");
     expect(fullTitle(outline(), at(boat))).toBe("The boat");
     change(() => project.moveNode(last, scene, "before"));
     expect([last, scene].map(title)).toEqual(["Scene 1", "Scene 2"]);

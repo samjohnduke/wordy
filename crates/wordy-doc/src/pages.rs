@@ -84,7 +84,7 @@ impl Project {
             .filter(|n| blank(&n.title()))
             .and_then(|n| n.parent());
         match chapter.filter(|_| self.can_be_untitled(id)) {
-            Some(chapter) => format!("{}, {title}", self.display_title(chapter)),
+            Some(chapter) => format!("{title} of {}", self.display_title(chapter)),
             None => title,
         }
     }
@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(titles(), ["Scene 3", "The boat", "Scene 2"]);
         assert_eq!(p.node(first).unwrap().title(), "", "the number is never saved");
         let full = [first, middle, chapter].map(|id| p.full_title(id));
-        assert_eq!(full, ["Dawn, Scene 3", "The boat", "Dawn"]);
+        assert_eq!(full, ["Scene 3 of Dawn", "The boat", "Dawn"]);
 
         p.trash_node(middle).unwrap();
         p.trash_node(last).unwrap();

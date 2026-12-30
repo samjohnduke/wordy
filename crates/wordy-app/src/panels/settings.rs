@@ -1017,7 +1017,7 @@ impl SettingsPanel {
             .text_size(px(text.size))
             .line_height(relative(text.line_height))
             .child(
-                "She walked to the window and looked out at the rain, thinking of nothing in particular.                  The quick brown fox jumps over the lazy dog; 0123456789.",
+                "She walked to the window and looked out at the rain, thinking of nothing in particular. The quick brown fox jumps over the lazy dog; 0123456789.",
             );
         let font_box = section("Font", cx)
             .child(div().text_xs().text_color(muted).child(
