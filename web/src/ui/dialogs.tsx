@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useMemo, useState } from "react";
+import { type KeyboardEvent, useCallback, useMemo, useState } from "react";
 import { liveNodes, type OutlineNode, trail } from "../app/outline";
 import type { Dialog } from "../app/workspace";
 import { KIND_LABELS, SPACE_LABELS, templateById } from "../doc/schema";
@@ -31,6 +31,7 @@ export function Dialogs() {
       />
     );
   if (dialog.type === "link") return <LinkPicker dialog={dialog} onClose={close} />;
+  if (dialog.type === "which") return <Which dialog={dialog} onClose={close} />;
   if (dialog.type === "renamed") return <Renamed dialog={dialog} onClose={close} />;
   return <Delete dialog={dialog} onClose={close} />;
 }
@@ -166,6 +167,25 @@ function LinkPicker({
       filter={isEntity}
       onPick={(node) => link(node.id, node.title)}
       onCreate={(title) => link(project.createNode(project.root("world")!, "entity", title), title)}
+      onClose={onClose}
+    />
+  );
+}
+
+function Which({
+  dialog: { entities },
+  onClose,
+}: {
+  dialog: Extract<Dialog, { type: "which" }>;
+  onClose: () => void;
+}) {
+  const workspace = useWorkspace();
+  const filter = useCallback((node: OutlineNode) => entities.includes(node.id), [entities]);
+  return (
+    <Picker
+      title="Which one?"
+      filter={filter}
+      onPick={(node) => workspace.open(node.id)}
       onClose={onClose}
     />
   );

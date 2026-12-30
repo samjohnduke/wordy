@@ -284,12 +284,11 @@ function Body({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
         if (prefs.get().typewriter && (typed || moved)) centreCaret(created, scroller);
       },
       onComposing: (composing) => (composing ? room.hold() : room.release()),
-      onOpenEntity: (ids, event) => {
-        const [entity] = ids;
-        if (!entity) return;
-        if (event.shiftKey) return workspace.open(entity);
-        workspace.showPanel("reference");
-        workspace.set({ reference: entity });
+      onOpenEntity: (entities) => {
+        const { nodes } = workspace.store.snapshot.outline;
+        const [first, ...others] = entities.filter((entity) => nodes.has(entity));
+        if (others.length) workspace.set({ dialog: { type: "which", entities } });
+        else if (first) workspace.open(first);
       },
       onOpenComment: (comment) => {
         workspace.showPanel("comments");

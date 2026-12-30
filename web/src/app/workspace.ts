@@ -13,6 +13,7 @@ export type Dialog =
   | { type: "open" }
   | { type: "link"; range?: { from: number; to: number } }
   | { type: "reference" }
+  | { type: "which"; entities: NodeId[] }
   | { type: "renamed"; entity: NodeId; from: string; to: string; offer: RenameOffer }
   | { type: "delete"; node: NodeId };
 
