@@ -117,45 +117,6 @@ impl NodeKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Status {
-    Idea,
-    #[default]
-    Draft,
-    Revised,
-    Final,
-}
-
-impl Status {
-    pub const ALL: [Status; 4] = [Status::Idea, Status::Draft, Status::Revised, Status::Final];
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Status::Idea => "idea",
-            Status::Draft => "draft",
-            Status::Revised => "revised",
-            Status::Final => "final",
-        }
-    }
-    pub fn parse(s: &str) -> Option<Self> {
-        Some(match s {
-            "idea" => Status::Idea,
-            "draft" => Status::Draft,
-            "revised" => Status::Revised,
-            "final" => Status::Final,
-            _ => return None,
-        })
-    }
-    pub fn label(self) -> &'static str {
-        match self {
-            Status::Idea => "Idea",
-            Status::Draft => "Draft",
-            Status::Revised => "Revised",
-            Status::Final => "Final",
-        }
-    }
-}
-
 /// A typed relation from one entity to another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Relation {
@@ -285,29 +246,6 @@ impl Node {
         Ok(())
     }
 
-    pub fn status(&self) -> Status {
-        value_str(self.meta.get(meta::STATUS))
-            .and_then(|s| Status::parse(&s))
-            .unwrap_or_default()
-    }
-
-    pub fn set_status(&self, status: Status) -> Result<()> {
-        self.meta.insert(meta::STATUS, status.as_str())?;
-        Ok(())
-    }
-
-    pub fn word_goal(&self) -> Option<i64> {
-        value_i64(self.meta.get(meta::WORD_GOAL))
-    }
-
-    pub fn set_word_goal(&self, goal: Option<i64>) -> Result<()> {
-        match goal {
-            Some(g) => self.meta.insert(meta::WORD_GOAL, g)?,
-            None => self.meta.delete(meta::WORD_GOAL)?,
-        }
-        Ok(())
-    }
-
     pub fn include_in_compile(&self) -> bool {
         value_bool(self.meta.get(meta::INCLUDE_IN_COMPILE)).unwrap_or(true)
     }
@@ -376,10 +314,6 @@ impl Node {
         crate::paragraphs::count_words(&self.plain_text())
     }
 
-    pub fn tags(&self) -> Vec<String> {
-        self.string_list(meta::TAGS)
-    }
-
     pub fn aliases(&self) -> Vec<String> {
         self.string_list(meta::ALIASES)
     }
@@ -412,21 +346,6 @@ impl Node {
 
     fn list(&self, key: &str) -> Result<LoroList> {
         Ok(self.meta.ensure_mergeable_list(key)?)
-    }
-
-    pub fn add_tag(&self, tag: &str) -> Result<()> {
-        if !self.tags().iter().any(|t| t == tag) {
-            self.list(meta::TAGS)?.push(tag)?;
-        }
-        Ok(())
-    }
-
-    pub fn remove_tag(&self, tag: &str) -> Result<()> {
-        let l = self.list(meta::TAGS)?;
-        if let Some(i) = self.tags().iter().position(|t| t == tag) {
-            l.delete(i, 1)?;
-        }
-        Ok(())
     }
 
     pub fn add_alias(&self, alias: &str) -> Result<()> {
@@ -588,8 +507,12 @@ impl Node {
                 self.meta.insert(key, v)?;
             }
         }
-        for tag in src.tags() {
-            self.add_tag(&tag)?;
+        let tags = src.string_list(meta::TAGS);
+        if !tags.is_empty() {
+            let copy = self.list(meta::TAGS)?;
+            for tag in tags {
+                copy.push(tag)?;
+            }
         }
         for alias in src.aliases() {
             self.add_alias(&alias)?;

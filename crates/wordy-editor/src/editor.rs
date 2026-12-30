@@ -18,14 +18,15 @@ use gpui_kit::*;
 use unicode_segmentation::UnicodeSegmentation;
 use wordy_doc::loro::cursor::{Cursor, Side};
 use wordy_doc::loro::{CommitOptions, ContainerTrait as _, LoroDoc, LoroText, LoroValue, UndoItemMeta, UndoManager};
-use wordy_doc::{Block, Comments, Highlight, Marks, Paragraph, Paragraphs, Run, BULK_ORIGIN, META_ORIGIN};
+use wordy_doc::{
+    marks, Block, Comments, Highlight, Marks, Paragraph, Paragraphs, Rename, Run, BULK_ORIGIN, META_ORIGIN,
+};
 use wordy_doc::{EntityNames, Matcher, TreeID};
 
 use crate::anchor::RangeAnchor;
 use crate::element::{FrameLayout, ProseElement};
 use crate::hover::{Name, NameHover, Over};
 use crate::ime::{self, Composition};
-use crate::marks;
 use crate::scroll::PageScroll;
 use crate::search::find_matches;
 use crate::spell::{self, SpellState};
@@ -603,20 +604,13 @@ impl ProseEditor {
         self.paras.link_spans()
     }
 
-    /// Rewrite the text under every explicit link to `entity` that reads
-    /// `from` so it reads `to`, as one undoable edit. Returns how many changed.
-    pub fn replace_linked_mentions(&mut self, entity: TreeID, from: &str, to: &str, cx: &mut Context<Self>) -> usize {
+    /// Rewrite every use of an old name, as one undoable edit. Returns how
+    /// many changed.
+    pub fn apply_rename(&mut self, rename: &Rename, cx: &mut Context<Self>) -> usize {
         if self.read_only {
             return 0;
         }
-        let id = entity.to_string();
-        let want = from.trim().to_lowercase();
-        let edits: Vec<(Range<usize>, String)> = self
-            .link_ranges()
-            .into_iter()
-            .filter(|(r, l)| *l == id && self.paras.slice_cp(r.clone()).trim().to_lowercase() == want)
-            .map(|(r, _)| (r, to.to_string()))
-            .collect();
+        let edits = rename.edits(&self.paras, self.self_id);
         if edits.is_empty() {
             return 0;
         }
@@ -1457,7 +1451,7 @@ impl ProseEditor {
         self.commit(cx);
     }
 
-    /// Toggle an inline mark (bold/italic/underline/strike/…) over the selection.
+    /// Toggle an inline mark (bold, italic, underline) over the selection.
     pub fn toggle_mark(&mut self, key: &str, cx: &mut Context<Self>) {
         if self.read_only {
             return;
@@ -1470,8 +1464,6 @@ impl ProseEditor {
                 "bold" => m.bold = !m.bold,
                 "italic" => m.italic = !m.italic,
                 "underline" => m.underline = !m.underline,
-                "strike" => m.strike = !m.strike,
-                "smallcaps" => m.smallcaps = !m.smallcaps,
                 _ => return,
             }
             self.pending = Some(m);
@@ -1504,9 +1496,6 @@ impl ProseEditor {
                     "bold" => run.marks.bold,
                     "italic" => run.marks.italic,
                     "underline" => run.marks.underline,
-                    "strike" => run.marks.strike,
-                    "smallcaps" => run.marks.smallcaps,
-                    "highlight" => run.marks.highlight.is_some(),
                     _ => false,
                 };
                 if !on {
@@ -1517,64 +1506,32 @@ impl ProseEditor {
         any
     }
 
-    /// The highlight colour at the caret, or the colour shared by the whole
-    /// selection (`None` if unhighlighted or mixed).
-    pub fn current_highlight(&self) -> Option<Highlight> {
+    /// Whether the caret, or the whole selection, is highlighted in any colour.
+    pub fn is_highlighted(&self) -> bool {
         let r = self.sel.range();
         if r.is_empty() {
-            return self.current_marks().highlight;
+            return self.current_marks().highlight.is_some();
         }
-        let mut found: Option<Highlight> = None;
-        for p in self.paras.iter() {
-            if p.end_cp() <= r.start || p.start_cp >= r.end {
-                continue;
-            }
-            let mut cp = p.start_cp;
-            for run in &p.runs {
-                let n = run.text.chars().count();
-                let run_r = cp..cp + n;
-                cp += n;
-                if run_r.end <= r.start || run_r.start >= r.end {
-                    continue;
-                }
-                match (found, run.marks.highlight) {
-                    (_, None) => return None,
-                    (None, Some(h)) => found = Some(h),
-                    (Some(a), Some(b)) if a != b => return None,
-                    _ => {}
-                }
-            }
-        }
-        found
+        marks::is_highlighted(&self.paras, &r)
     }
 
-    /// Highlight the selection in `h` (or clear it with `None`). With a
-    /// collapsed caret the colour applies to the next typed text.
-    pub fn set_highlight(&mut self, h: Option<Highlight>, cx: &mut Context<Self>) {
+    /// Clear a highlight of any colour, or highlight in yellow what has none.
+    pub fn toggle_highlight(&mut self, cx: &mut Context<Self>) {
         if self.read_only {
             return;
         }
         let r = self.sel.range();
         if r.is_empty() {
             let mut m = self.current_marks();
-            m.highlight = h;
+            m.highlight = m.highlight.is_none().then_some(Highlight::Yellow);
             self.pending = Some(m);
             cx.emit(EditorEvent::SelectionChanged);
             cx.notify();
             return;
         }
         self.begin_edit();
-        marks::set_highlight(&self.text, r, h);
+        marks::toggle_highlight(&self.text, &self.paras, r);
         self.commit(cx);
-    }
-
-    /// Step the highlight through the palette: none → yellow → … → grey → none.
-    pub fn cycle_highlight(&mut self, cx: &mut Context<Self>) {
-        let next = match self.current_highlight() {
-            None => Some(Highlight::Yellow),
-            Some(h) => h.next(),
-        };
-        self.set_highlight(next, cx);
     }
 
     /// Remove every inline mark (links included, comments kept) from the
@@ -2270,19 +2227,6 @@ impl ProseEditor {
         self.set_selection(Selection { anchor: 0, head: max }, cx);
     }
 
-    /// Select `r` (code points) and scroll it into view.
-    pub fn select_range(&mut self, r: Range<usize>, cx: &mut Context<Self>) {
-        self.set_selection(
-            Selection {
-                anchor: r.start,
-                head: r.end,
-            },
-            cx,
-        );
-        self.scroll_to_cursor = true;
-        cx.notify();
-    }
-
     // ----- mouse -----------------------------------------------------------
 
     fn cp_for_window_point(&self, pt: Point<Pixels>) -> Option<usize> {
@@ -2970,9 +2914,7 @@ impl Render for ProseEditor {
             .on_action(cx.listener(|e, _: &ToggleBold, _, cx| e.toggle_mark("bold", cx)))
             .on_action(cx.listener(|e, _: &ToggleItalic, _, cx| e.toggle_mark("italic", cx)))
             .on_action(cx.listener(|e, _: &ToggleUnderline, _, cx| e.toggle_mark("underline", cx)))
-            .on_action(cx.listener(|e, _: &ToggleStrike, _, cx| e.toggle_mark("strike", cx)))
-            .on_action(cx.listener(|e, _: &ToggleSmallCaps, _, cx| e.toggle_mark("smallcaps", cx)))
-            .on_action(cx.listener(|e, _: &ToggleHighlight, _, cx| e.cycle_highlight(cx)))
+            .on_action(cx.listener(|e, _: &ToggleHighlight, _, cx| e.toggle_highlight(cx)))
             .on_action(cx.listener(|e, _: &ClearFormatting, _, cx| e.clear_formatting(cx)))
             .on_action(cx.listener(|e, _: &AddComment, window, cx| e.add_comment(window, cx)))
             .on_action(cx.listener(|e, _: &ToggleResolvedComments, _, cx| e.toggle_show_resolved(cx)))

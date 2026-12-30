@@ -1,6 +1,6 @@
 //! wordy-index: a derived SQLite index over a project. Safe to delete; rebuilt
 //! from the Loro document. Holds per-node word counts, backlinks (explicit
-//! link marks and auto-detected mentions), tags, and an FTS5 index of bodies
+//! link marks and auto-detected mentions) and an FTS5 index of bodies
 //! and sheet details.
 
 use std::collections::HashMap;
@@ -60,13 +60,14 @@ pub struct Index {
 /// Raise when a table in [`SCHEMA`] changes shape, so older files get the new one.
 const SCHEMA_VERSION: i64 = 1;
 
+/// Not "nodes": that table had more columns once, and an older Wordy
+/// opening the same file still expects them.
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS nodes (
+CREATE TABLE IF NOT EXISTS pages (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
     space TEXT NOT NULL,
     title TEXT NOT NULL,
-    status TEXT NOT NULL,
     words INTEGER NOT NULL,
     updated INTEGER NOT NULL
 );
@@ -78,16 +79,7 @@ CREATE TABLE IF NOT EXISTS backlinks (
     PRIMARY KEY (entity_id, node_id, kind)
 );
 CREATE INDEX IF NOT EXISTS backlinks_node ON backlinks(node_id);
-CREATE TABLE IF NOT EXISTS tags (
-    node_id TEXT NOT NULL,
-    tag TEXT NOT NULL,
-    PRIMARY KEY (node_id, tag)
-);
 CREATE VIRTUAL TABLE IF NOT EXISTS fts_body USING fts5(id UNINDEXED, title, body, details, tokenize='unicode61');
-CREATE TABLE IF NOT EXISTS daily_words (
-    date TEXT PRIMARY KEY,
-    words INTEGER NOT NULL
-);
 ";
 
 impl Index {
@@ -106,6 +98,7 @@ impl Index {
         if version < SCHEMA_VERSION {
             conn.execute_batch("DROP TABLE IF EXISTS fts_body;")?;
         }
+        conn.execute_batch("DROP TABLE IF EXISTS nodes; DROP TABLE IF EXISTS tags; DROP TABLE IF EXISTS daily_words;")?;
         conn.execute_batch(SCHEMA)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self { conn })
@@ -115,7 +108,7 @@ impl Index {
     pub fn rebuild(&mut self, project: &Project, matcher: &Matcher) -> Result<()> {
         let started = std::time::Instant::now();
         let tx = self.conn.transaction()?;
-        tx.execute_batch("DELETE FROM nodes; DELETE FROM backlinks; DELETE FROM tags; DELETE FROM fts_body;")?;
+        tx.execute_batch("DELETE FROM pages; DELETE FROM backlinks; DELETE FROM fts_body;")?;
         let mut n = 0usize;
         for id in project.all_nodes() {
             if let Ok(node) = project.node(id) {
@@ -152,7 +145,7 @@ impl Index {
     pub fn appears_in(&self, entity: TreeID) -> Result<Vec<Backlink>> {
         let mut stmt = self.conn.prepare(
             "SELECT b.node_id, n.title, n.space, b.kind, b.count FROM backlinks b
-             JOIN nodes n ON n.id = b.node_id
+             JOIN pages n ON n.id = b.node_id
              WHERE b.entity_id = ?1
              ORDER BY CASE b.kind WHEN 'explicit' THEN 0 ELSE 1 END, n.space, n.title",
         )?;
@@ -218,7 +211,7 @@ impl Index {
         let mut stmt = self.conn.prepare(
             "SELECT f.id, n.title, n.space, snippet(fts_body, 2, '\u{1}', '\u{2}', '…', 14),
                     snippet(fts_body, 3, '\u{1}', '\u{2}', '…', 14)
-             FROM fts_body f JOIN nodes n ON n.id = f.id
+             FROM fts_body f JOIN pages n ON n.id = f.id
              WHERE fts_body MATCH ?1
              ORDER BY bm25(fts_body) LIMIT ?2",
         )?;
@@ -246,36 +239,12 @@ impl Index {
     }
 
     pub fn word_count(&self, id: TreeID) -> Result<Option<i64>> {
-        let mut stmt = self.conn.prepare("SELECT words FROM nodes WHERE id = ?1")?;
+        let mut stmt = self.conn.prepare("SELECT words FROM pages WHERE id = ?1")?;
         let mut rows = stmt.query(params![id.to_string()])?;
         Ok(match rows.next()? {
             Some(r) => Some(r.get(0)?),
             None => None,
         })
-    }
-
-    pub fn nodes_with_tag(&self, tag: &str) -> Result<Vec<TreeID>> {
-        let mut stmt = self.conn.prepare("SELECT node_id FROM tags WHERE tag = ?1")?;
-        let rows = stmt.query_map(params![tag], |r| r.get::<_, String>(0))?;
-        Ok(rows
-            .flatten()
-            .filter_map(|s| TreeID::try_from(s.as_str()).ok())
-            .collect())
-    }
-
-    pub fn set_daily_words(&self, date: &str, words: i64) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO daily_words(date, words) VALUES (?1, ?2)
-             ON CONFLICT(date) DO UPDATE SET words = excluded.words",
-            params![date, words],
-        )?;
-        Ok(())
-    }
-
-    pub fn daily_words(&self) -> Result<Vec<(String, i64)>> {
-        let mut stmt = self.conn.prepare("SELECT date, words FROM daily_words ORDER BY date")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
-        Ok(rows.flatten().collect())
     }
 }
 
@@ -307,9 +276,8 @@ fn details(node: &Node) -> String {
 
 fn remove_node(tx: &rusqlite::Transaction<'_>, id: TreeID) -> Result<()> {
     let s = id.to_string();
-    tx.execute("DELETE FROM nodes WHERE id = ?1", params![s])?;
+    tx.execute("DELETE FROM pages WHERE id = ?1", params![s])?;
     tx.execute("DELETE FROM backlinks WHERE node_id = ?1", params![s])?;
-    tx.execute("DELETE FROM tags WHERE node_id = ?1", params![s])?;
     tx.execute("DELETE FROM fts_body WHERE id = ?1", params![s])?;
     Ok(())
 }
@@ -319,23 +287,16 @@ fn index_node(tx: &rusqlite::Transaction<'_>, node: &Node, matcher: &Matcher) ->
     let plain = node.plain_text();
     let words = wordy_doc::count_words(&plain) as i64;
     tx.execute(
-        "INSERT INTO nodes(id, kind, space, title, status, words, updated) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        "INSERT INTO pages(id, kind, space, title, words, updated) VALUES (?1,?2,?3,?4,?5,?6)",
         params![
             id,
             node.kind().as_str(),
             node.space().as_str(),
             node.title(),
-            node.status().as_str(),
             words,
             node.created().unwrap_or(0),
         ],
     )?;
-    for tag in node.tags() {
-        tx.execute(
-            "INSERT OR IGNORE INTO tags(node_id, tag) VALUES (?1, ?2)",
-            params![id, tag],
-        )?;
-    }
     if node.kind().has_body() {
         tx.execute(
             "INSERT INTO fts_body(id, title, body, details) VALUES (?1, ?2, ?3, ?4)",
@@ -474,18 +435,27 @@ mod tests {
     }
 
     #[test]
-    fn an_index_from_before_sheet_details_is_brought_up_to_date() {
+    fn an_index_from_an_older_wordy_is_brought_up_to_date() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE VIRTUAL TABLE fts_body USING fts5(id UNINDEXED, title, body, tokenize='unicode61');
-             CREATE TABLE daily_words (date TEXT PRIMARY KEY, words INTEGER NOT NULL);
-             INSERT INTO daily_words VALUES ('2026-01-01', 500);",
+             CREATE TABLE nodes (id TEXT PRIMARY KEY, status TEXT NOT NULL);
+             CREATE TABLE tags (node_id TEXT NOT NULL, tag TEXT NOT NULL);
+             CREATE TABLE daily_words (date TEXT PRIMARY KEY, words INTEGER NOT NULL);",
         )
         .unwrap();
         let mut ix = Index::with_conn(conn).unwrap();
         let (p, anna) = scar_project();
         ix.rebuild(&p, &Matcher::empty()).unwrap();
         assert_eq!(ix.search("scar", 10).unwrap()[0].node, anna);
-        assert_eq!(ix.daily_words().unwrap(), [("2026-01-01".to_string(), 500)]);
+        let leftovers: i64 = ix
+            .conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name IN ('nodes', 'tags', 'daily_words')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(leftovers, 0);
     }
 }

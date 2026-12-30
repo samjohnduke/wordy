@@ -4,8 +4,11 @@
 //! `UPDATE_FIXTURES=1 pnpm test interop` in `web/`.
 use std::path::PathBuf;
 
-use chrono::NaiveDate;
-use wordy_doc::{momentum::Goals, storage::snapshot_path, NodeKind, Project, Space, Status};
+use wordy_doc::{
+    loro::{LoroMap, LoroValue},
+    storage::snapshot_path,
+    NodeKind, Project, Space, TreeID,
+};
 
 const BODY: &str = "Title\nHi 🎉 Mara’s naïve walk.\n\nEnd\n";
 
@@ -15,8 +18,19 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn day() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 12, 1).unwrap()
+/// Goals, status and daily counts are no longer shown, but both apps keep them.
+const DAY: &str = "2026-12-01";
+
+fn number(map: &LoroMap, key: &str) -> i64 {
+    match map.get(key).unwrap().get_deep_value() {
+        LoroValue::I64(n) => n,
+        LoroValue::Double(n) => n as i64,
+        other => panic!("{key} is {other:?}"),
+    }
+}
+
+fn meta(p: &Project, id: TreeID) -> LoroMap {
+    p.tree().get_meta(id).unwrap()
 }
 
 #[test]
@@ -36,8 +50,8 @@ fn write_the_file_the_web_app_reads() {
     entity.add_relation(scene, "seen in", "once").unwrap();
 
     let node = p.node(scene).unwrap();
-    node.set_status(Status::Revised).unwrap();
-    node.set_word_goal(Some(500)).unwrap();
+    meta(&p, scene).insert("status", "revised").unwrap();
+    meta(&p, scene).insert("word_goal", 500).unwrap();
     let body = node.body().unwrap();
     body.delete(0, body.len_unicode()).unwrap();
     body.insert(0, BODY).unwrap();
@@ -48,13 +62,12 @@ fn write_the_file_the_web_app_reads() {
     p.save_version(scene, "First").unwrap();
     body.insert(0, "New ").unwrap();
     p.commit_meta();
-    p.set_goals(&Goals {
-        daily: Some(300),
-        ..Goals::default()
-    })
-    .unwrap();
-    p.begin_session(day(), 10).unwrap();
-    p.update_session(day(), 42, 90).unwrap();
+    p.settings_map().insert("daily_goal", 300).unwrap();
+    let session = p.doc.get_map("sessions").insert_container(DAY, LoroMap::new()).unwrap();
+    for (key, value) in [("words_start", 10), ("words_end", 42), ("seconds", 90)] {
+        session.insert(key, value).unwrap();
+    }
+    p.commit_meta();
     let chapters = ["Two", "Three", "Four"].map(|title| {
         p.create_node(p.root(Space::Manuscript), NodeKind::Chapter, title)
             .unwrap()
@@ -73,8 +86,9 @@ fn reads_what_the_web_app_wrote() {
     let scene = p.children(chapter)[0];
     let node = p.node(scene).unwrap();
     assert_eq!(node.title(), "Harbour");
-    assert_eq!(node.status(), Status::Revised);
-    assert_eq!(node.word_goal(), Some(500));
+    let status = meta(&p, scene).get("status").unwrap().get_deep_value();
+    assert_eq!(status, LoroValue::from("revised"));
+    assert_eq!(number(&meta(&p, scene), "word_goal"), 500);
     assert_eq!(node.body().unwrap().to_string(), format!("New {BODY}"));
     assert_eq!(node.word_count(), 7);
 
@@ -92,9 +106,11 @@ fn reads_what_the_web_app_wrote() {
     assert_eq!(versions.len(), 1);
     assert_eq!(p.version_text(&versions[0]).unwrap(), BODY);
 
-    assert_eq!(p.goals().daily, Some(300));
-    let session = p.session(day()).unwrap();
-    assert_eq!((session.words_start, session.words_end, session.seconds), (10, 42, 90));
+    assert_eq!(number(&p.settings_map(), "daily_goal"), 300);
+    let sessions = p.doc.get_map("sessions");
+    let session = sessions.get(DAY).unwrap().into_container().unwrap().into_map().unwrap();
+    let kept = ["words_start", "words_end", "seconds"].map(|key| number(&session, key));
+    assert_eq!(kept, [10, 42, 90]);
 }
 
 #[test]

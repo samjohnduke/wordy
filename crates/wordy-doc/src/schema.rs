@@ -7,10 +7,10 @@ pub const SCHEMA_VERSION: i64 = 1;
 // Root containers
 pub const PROJECT: &str = "project";
 pub const NODES: &str = "nodes";
-// "tasks" is taken: projects from before the task list was removed may still hold one.
+// "tasks" and "sessions" are taken: projects from before the task list and the
+// daily word counts were removed may still hold them.
 pub const COMMENTS: &str = "comments";
 pub const VERSIONS: &str = "versions";
-pub const SESSIONS: &str = "sessions";
 
 // project map keys
 pub mod project {
@@ -27,6 +27,7 @@ pub mod meta {
     pub const KIND: &str = "kind";
     pub const SPACE: &str = "space";
     pub const TITLE: &str = "title";
+    // No longer shown, but kept: an older Wordy may still use them.
     pub const STATUS: &str = "status";
     pub const WORD_GOAL: &str = "word_goal";
     pub const TAGS: &str = "tags";

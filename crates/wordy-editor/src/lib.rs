@@ -10,7 +10,6 @@ mod editor;
 mod element;
 mod hover;
 pub mod ime;
-mod marks;
 mod scroll;
 mod search;
 pub mod spell;
@@ -70,8 +69,6 @@ gpui_kit::actions!(
         ToggleBold,
         ToggleItalic,
         ToggleUnderline,
-        ToggleStrike,
-        ToggleSmallCaps,
         ToggleHighlight,
         ClearFormatting,
         AddComment,
@@ -124,8 +121,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-b", ToggleBold, c),
         KeyBinding::new("secondary-i", ToggleItalic, c),
         KeyBinding::new("secondary-u", ToggleUnderline, c),
-        KeyBinding::new("secondary-shift-x", ToggleStrike, c),
-        KeyBinding::new("secondary-shift-k", ToggleSmallCaps, c),
         KeyBinding::new("secondary-shift-h", ToggleHighlight, c),
         KeyBinding::new("secondary-\\", ClearFormatting, c),
         KeyBinding::new("secondary-shift-m", AddComment, c),

@@ -13,7 +13,6 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use wordy_doc::momentum::today;
 use wordy_doc::storage;
 use wordy_export::{CompileOptions, Format};
 
@@ -469,7 +468,7 @@ impl SettingsPanel {
         let name = format!(
             "{}-{}.zip",
             wordy_export::file_stem(&self.project.project.name()),
-            today().format("%Y-%m-%d")
+            wordy_doc::chrono::Local::now().format("%Y-%m-%d")
         );
         let rx = cx.prompt_for_new_path(&self.export_dir(), Some(&name));
         self.exporting = true;
@@ -1485,12 +1484,7 @@ impl SettingsPanel {
                         ]),
                         "Bold / italic / underline",
                     ),
-                    (k(&[&wordy_editor::ToggleStrike]), "Strikethrough"),
-                    (k(&[&wordy_editor::ToggleSmallCaps]), "Small caps"),
-                    (
-                        k(&[&wordy_editor::ToggleHighlight]),
-                        "Highlight: cycles yellow, green, blue, pink, grey, off",
-                    ),
+                    (k(&[&wordy_editor::ToggleHighlight]), "Highlight"),
                     (k(&[&wordy_editor::ClearFormatting]), "Clear formatting"),
                     (
                         k(&[

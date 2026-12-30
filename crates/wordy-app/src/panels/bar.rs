@@ -1,18 +1,7 @@
 //! The one row of controls above a page. What does not fit moves into its menu.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{canvas, point, px, size, AnyElement, App, AvailableSpace, KeyBinding, NoAction, Pixels, Window};
-
-/// The boxes for word goal and tags.
-pub const BOX_CONTEXT: &str = "BarBox";
-
-pub fn init(cx: &mut App) {
-    // A popover closes on both keys; a tag can hold spaces and may not be the last.
-    cx.bind_keys([
-        KeyBinding::new("space", NoAction, Some(BOX_CONTEXT)),
-        KeyBinding::new("enter", NoAction, Some(BOX_CONTEXT)),
-    ]);
-}
+use gpui_kit::{canvas, point, px, size, AnyElement, App, AvailableSpace, Pixels, Window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -21,27 +10,21 @@ pub enum Part {
     Block,
     /// Bold, italic, underline.
     Marks,
-    /// Strikethrough, small caps.
-    MoreMarks,
     Highlight,
     Comment,
     Link,
     Clear,
-    /// Tags and the word count never fold: a box open over either would close.
-    Tags,
+    /// The word count never folds.
     Words,
-    Status,
     Versions,
 }
 
 /// What an author misses least goes first.
-const FOLD_ORDER: [Part; 10] = [
+const FOLD_ORDER: [Part; 8] = [
     Part::Clear,
-    Part::MoreMarks,
     Part::Link,
     Part::Versions,
     Part::Highlight,
-    Part::Status,
     Part::Comment,
     Part::Marks,
     Part::Block,
@@ -132,17 +115,14 @@ mod tests {
     use super::{folded, Part, FOLD_ORDER};
     use gpui_kit::{px, Pixels};
 
-    const SCENE: [(Part, Pixels); 11] = [
+    const SCENE: [(Part, Pixels); 8] = [
         (Part::Block, px(100.)),
         (Part::Marks, px(68.)),
-        (Part::MoreMarks, px(44.)),
-        (Part::Highlight, px(60.)),
+        (Part::Highlight, px(32.)),
         (Part::Comment, px(62.)),
         (Part::Link, px(32.)),
         (Part::Clear, px(38.)),
-        (Part::Tags, px(60.)),
-        (Part::Words, px(110.)),
-        (Part::Status, px(42.)),
+        (Part::Words, px(80.)),
         (Part::Versions, px(76.)),
     ];
 
@@ -161,7 +141,7 @@ mod tests {
             assert!(away.len() >= last, "nothing comes back as the page narrows");
             last = away.len();
         }
-        assert_eq!(folded(px(500.), &SCENE).len(), 5);
+        assert_eq!(folded(px(380.), &SCENE).len(), 3);
     }
 
     #[test]
@@ -171,7 +151,7 @@ mod tests {
 
     #[test]
     fn a_sheet_only_folds_what_it_has() {
-        let sheet = &SCENE[..7];
-        assert_eq!(folded(px(380.), sheet), [Part::Clear, Part::MoreMarks]);
+        let sheet = &SCENE[..6];
+        assert_eq!(folded(px(290.), sheet), [Part::Clear, Part::Link]);
     }
 }

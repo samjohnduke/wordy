@@ -99,24 +99,8 @@ impl Highlight {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Highlight::Yellow => "Yellow",
-            Highlight::Green => "Green",
-            Highlight::Blue => "Blue",
-            Highlight::Pink => "Pink",
-            Highlight::Grey => "Grey",
-        }
-    }
-
     pub fn parse(s: &str) -> Option<Highlight> {
         Highlight::ALL.into_iter().find(|h| h.as_str() == s)
-    }
-
-    /// The colour after this one when cycling; `None` after the last.
-    pub fn next(self) -> Option<Highlight> {
-        let i = Highlight::ALL.iter().position(|h| *h == self)?;
-        Highlight::ALL.get(i + 1).copied()
     }
 }
 

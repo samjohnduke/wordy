@@ -17,8 +17,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::rc::Rc;
-use wordy_doc::momentum::today;
-use wordy_doc::{storage, NodeKind, Project, Space, TreeID, Version, BULK_ORIGIN};
+use wordy_doc::{storage, NodeKind, Project, Rename, Space, TreeID, Version, BULK_ORIGIN};
 use wordy_editor::SpellState;
 
 use crate::app::{
@@ -53,8 +52,6 @@ const AUTOSAVE_DELAY: Duration = Duration::from_millis(1500);
 const SAVE_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// Layout changes (tabs, docks, collapse state) are written after this pause.
 const LAYOUT_DELAY: Duration = Duration::from_millis(400);
-/// Gaps between edits longer than this do not count as writing time.
-const SESSION_IDLE: Duration = Duration::from_secs(60);
 /// A snapshot copy goes to `snapshots/` on the first save of a session and
 /// then at most this often (Ctrl-S always writes one).
 const BACKUP_INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -182,9 +179,7 @@ fn palette_actions(has_editor: bool, read_only: bool) -> Vec<(&'static str, &'st
             ("Format", "Bold", Box::new(ToggleBold)),
             ("Format", "Italic", Box::new(ToggleItalic)),
             ("Format", "Underline", Box::new(ToggleUnderline)),
-            ("Format", "Strikethrough", Box::new(ToggleStrike)),
-            ("Format", "Small caps", Box::new(ToggleSmallCaps)),
-            ("Format", "Cycle highlight colour", Box::new(ToggleHighlight)),
+            ("Format", "Highlight", Box::new(ToggleHighlight)),
             ("Format", "Clear formatting", Box::new(ClearFormatting)),
             ("Format", "Paragraph", Box::new(SetParagraph)),
             ("Format", "Heading 1", Box::new(SetHeading1)),
@@ -253,6 +248,15 @@ fn step(cur: Option<usize>, delta: isize, len: usize) -> Option<usize> {
 fn last_page(project: &Project, recent: &[TreeID], space: Space) -> Option<TreeID> {
     let in_space = |id: &TreeID| project.node(*id).is_ok_and(|n| n.space() == space);
     recent.iter().copied().rev().find(in_space)
+}
+
+/// The scene to go on with: the last one open, else the last with any words.
+fn page_to_write(project: &Project, recent: &[TreeID]) -> Option<TreeID> {
+    let scenes = project.manuscript_scenes();
+    let written = |id: &&TreeID| project.node(**id).is_ok_and(|n| n.word_count() > 0);
+    last_page(project, recent, Space::Manuscript)
+        .or_else(|| scenes.iter().rev().find(written).copied())
+        .or_else(|| scenes.first().copied())
 }
 
 /// Which fixed page was last in front; decides between Home and Settings
@@ -361,9 +365,6 @@ pub struct Workspace {
     new_project: Option<(Entity<InputState>, Subscription)>,
     last_backup: Option<Instant>,
     dirty: bool,
-    /// Writing time since the last save, and when the last edit happened.
-    session_seconds: f64,
-    last_edit: Option<Instant>,
     /// Nodes edited since the last save; re-indexed on save.
     dirty_nodes: HashSet<TreeID>,
     last_saved: Option<String>,
@@ -517,15 +518,6 @@ impl Workspace {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
 
-        // Today's writing session starts from the current manuscript count.
-        if !project.read_only() {
-            if let Err(e) = project
-                .project
-                .begin_session(today(), project.project.manuscript_word_count())
-            {
-                tracing::error!("begin session: {e:#}");
-            }
-        }
         let read_only = project.read_only();
         let access_sub = cx.observe(&sync, |this, _, cx| this.on_access_changed(cx));
 
@@ -584,8 +576,6 @@ impl Workspace {
             new_project: None,
             last_backup: None,
             dirty: false,
-            session_seconds: 0.,
-            last_edit: None,
             dirty_nodes: HashSet::new(),
             last_saved: None,
             notice: None,
@@ -841,37 +831,40 @@ impl Workspace {
         cx.notify();
     }
 
-    /// An entity was renamed: offer to rewrite the text under its explicit
-    /// links, and to keep recognising the old name where it is not linked.
+    /// An entity was renamed and the text still has its old name: ask once
+    /// whether to change it there.
     fn on_renamed(&mut self, id: TreeID, from: String, to: String, window: &mut Window, cx: &mut Context<Self>) {
         let p = &self.project.project;
         let is_entity = p.node(id).map(|n| n.kind() == NodeKind::Entity).unwrap_or(false);
         if !is_entity || from.trim().is_empty() || to.trim().is_empty() {
             return;
         }
-        let hits = p.linked_mentions(id, &from);
-        let linked = hits.iter().map(|(_, c)| c).sum();
-        // The sheet lists other names between commas, so one with a comma would come apart there.
-        let unlinked = if from.contains(',') {
-            0
-        } else {
-            p.uses_missed_without(id, &from)
-        };
-        let Some(offer) = rename_offer(&from, &to, linked, hits.len(), unlinked) else {
+        let rename = p.rename(id, &from, &to);
+        let uses = p.uses_of_old_name(&rename);
+        if uses.is_empty() {
             return;
-        };
-        let buttons: Vec<&str> = offer.answers.iter().map(|(label, _)| *label).collect();
-        let rx = window.prompt(PromptLevel::Info, &offer.message, Some(&offer.detail), &buttons, cx);
+        }
+        let is_scene = |id: &TreeID| p.node(*id).is_ok_and(|n| n.kind() == NodeKind::Scene);
+        let scenes = uses.iter().filter(|(id, _)| is_scene(id)).count();
+        let found = places(uses.iter().map(|(_, n)| n).sum(), scenes, uses.len() - scenes);
+        let (from, to) = (&rename.from, &rename.to);
+        let rx = window.prompt(
+            PromptLevel::Info,
+            &format!("Change {from} to {to} in your book?"),
+            Some(&format!(
+                "{from} is in {found}. Wordy saves a version of each one first. \
+                 If you keep {from}, it still counts as {to}."
+            )),
+            &[PromptButton::ok("Change"), PromptButton::cancel(format!("Keep {from}"))],
+            cx,
+        );
         cx.spawn_in(window, async move |this, cx| {
-            let Some((_, answer)) = rx.await.ok().and_then(|ix| offer.answers.get(ix)) else {
-                return;
-            };
+            let change = rx.await == Ok(0);
             this.update_in(cx, |ws, window, cx| {
-                if answer.replace {
-                    ws.replace_linked_mentions(id, &hits, &from, &to, cx);
-                }
-                if answer.recognise {
-                    ws.recognise_name(id, &from, window, cx);
+                if change {
+                    ws.change_old_name(&rename, cx);
+                } else {
+                    ws.keep_old_name(&rename, window, cx);
                 }
             })
             .ok();
@@ -879,60 +872,49 @@ impl Workspace {
         .detach();
     }
 
-    /// Make `name` one of the other names of `id`.
-    fn recognise_name(&mut self, id: TreeID, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn keep_old_name(&mut self, rename: &Rename, window: &mut Window, cx: &mut Context<Self>) {
         if self.project.read_only() {
             return;
         }
-        let p = &self.project.project;
-        if let Err(e) = p.node(id).and_then(|n| n.add_alias(name.trim())) {
-            tracing::error!("add other name: {e:#}");
+        if let Err(e) = self.project.project.keep_old_name(rename) {
+            tracing::error!("keep the old name: {e:#}");
             return;
         }
-        p.commit_meta();
-        self.reference.update(cx, |r, cx| r.names_changed(id, window, cx));
+        self.reference
+            .update(cx, |r, cx| r.names_changed(rename.entity, window, cx));
         self.on_tree_changed(cx);
     }
 
-    /// Rewrite linked mentions scene by scene: through the open editor where
-    /// there is one (so it lands on that tab's undo stack), directly on the
-    /// document otherwise.
-    fn replace_linked_mentions(
-        &mut self,
-        entity: TreeID,
-        hits: &[(TreeID, usize)],
-        from: &str,
-        to: &str,
-        cx: &mut Context<Self>,
-    ) {
+    /// Change the old name page by page: through the open editor where there
+    /// is one (so it lands on that tab's undo stack), directly on the document
+    /// otherwise.
+    fn change_old_name(&mut self, rename: &Rename, cx: &mut Context<Self>) {
         if self.project.read_only() {
             return;
         }
+        let project = self.project.clone();
+        let p = &project.project;
         let mut changed = 0;
-        for (node, _) in hits {
-            let node = *node;
+        for (node, _) in p.uses_of_old_name(rename) {
+            let label = format!("Before changing {} to {}", rename.from, rename.to);
+            if let Err(e) = p.save_version(node, &label) {
+                tracing::error!("version before a rename: {e:#}");
+                continue;
+            }
             let editor = self.editors.get(&node).and_then(|p| p.read(cx).editor().cloned());
             match editor {
-                Some(editor) => {
-                    changed += editor.update(cx, |e, cx| e.replace_linked_mentions(entity, from, to, cx));
-                }
-                None => match self
-                    .project
-                    .project
-                    .replace_linked_mentions(node, entity, from, to, BULK_ORIGIN)
-                {
+                Some(editor) => changed += editor.update(cx, |e, cx| e.apply_rename(rename, cx)),
+                None => match p.apply_rename(node, rename, BULK_ORIGIN) {
                     Ok(n) => {
                         changed += n;
-                        if n > 0 {
-                            self.dirty_nodes.insert(node);
-                        }
+                        self.dirty_nodes.insert(node);
                     }
-                    Err(e) => tracing::error!("replace linked mentions: {e:#}"),
+                    Err(e) => tracing::error!("change an old name: {e:#}"),
                 },
             }
             self.reference.update(cx, |r, cx| r.refresh_if(node, cx));
         }
-        tracing::info!("renamed {changed} linked mention(s) of {entity}");
+        tracing::info!("changed {changed} use(s) of the old name of {}", rename.entity);
         self.on_edited(cx);
     }
 
@@ -965,16 +947,9 @@ impl Workspace {
             self.layout_changed(cx);
             return;
         }
-        let home = cx.new(|cx| HomePanel::new(self.project.clone(), window, cx));
+        let home = cx.new(|cx| HomePanel::new(self.project.clone(), cx));
         let sub = cx.subscribe_in(&home, window, |this, _, ev: &HomeEvent, window, cx| match ev {
-            HomeEvent::Open(id) => this.open_node(*id, window, cx),
-            HomeEvent::Reveal { id, offset, len } => {
-                this.open_node(*id, window, cx);
-                if let Some(panel) = this.editors.get(id).cloned() {
-                    panel.update(cx, |p, cx| p.reveal(*offset, *len, window, cx));
-                }
-            }
-            HomeEvent::Changed => this.on_edited(cx),
+            HomeEvent::Write => this.write(window, cx),
             HomeEvent::Activated => {
                 this.bring_to_front(None);
                 this.front = Fixed::Home;
@@ -1404,6 +1379,17 @@ impl Workspace {
         self.bring_to_front(Some(id));
         self.layout_changed(cx);
         cx.notify();
+    }
+
+    /// Home's button: back to the page last worked on, or a new book's first.
+    fn write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match page_to_write(&self.project.project, &self.recent) {
+            Some(id) => {
+                self.set_space(Space::Manuscript, cx);
+                self.open_node(id, window, cx);
+            }
+            None => self.start_writing(window, cx),
+        }
     }
 
     fn start_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2032,14 +2018,6 @@ impl Workspace {
     /// Mark dirty and (re)start the autosave timer.
     fn on_edited(&mut self, cx: &mut Context<Self>) {
         self.dirty = true;
-        let now = Instant::now();
-        if let Some(last) = self.last_edit {
-            let gap = now.duration_since(last);
-            if gap <= SESSION_IDLE {
-                self.session_seconds += gap.as_secs_f64();
-            }
-        }
-        self.last_edit = Some(now);
         self.sync.update(cx, |m, _| m.note_edit());
         self.save_after(AUTOSAVE_DELAY, cx);
         cx.notify();
@@ -2086,18 +2064,12 @@ impl Workspace {
     fn commit_pending_fields(&self, leaving: bool, window: &mut Window, cx: &mut App) {
         self.sidebar.update(cx, |s, cx| {
             if leaving {
-                // An offer to update links would be a dialog in the way of the window closing.
+                // A question here would be a dialog in the way of the window closing.
                 s.finish_rename(false, cx);
             } else {
                 s.commit_rename(window, cx);
             }
         });
-        for panel in self.editors.values() {
-            panel.update(cx, |p, cx| p.save_goal(window, cx));
-        }
-        if let Some(home) = &self.home {
-            home.update(cx, |h, cx| h.save_goals(window, cx));
-        }
         self.reference.update(cx, |r, cx| r.flush(cx));
     }
 
@@ -2174,7 +2146,6 @@ impl Workspace {
 
     fn save_with(&mut self, mirror: bool, cx: &mut Context<Self>) -> bool {
         self.save_task = None;
-        self.record_session();
         let p = &self.project.project;
         let result = if mirror { p.save_and_mirror() } else { p.save() };
         let saved = result.is_ok();
@@ -2221,25 +2192,6 @@ impl Workspace {
         self.dirty = true;
         self.save_problem = Some(SaveProblem::of(e));
         self.save_after(SAVE_RETRY_DELAY, cx);
-    }
-
-    /// Fold the pending writing time and the current manuscript count into
-    /// today's session (starting a new one after midnight).
-    fn record_session(&mut self) {
-        if self.project.read_only() {
-            return;
-        }
-        let p = &self.project.project;
-        let day = today();
-        let words = p.manuscript_word_count();
-        if let Err(e) = p.begin_day(day, words) {
-            tracing::error!("begin session: {e:#}");
-        }
-        let secs = self.session_seconds.round() as i64;
-        self.session_seconds = 0.;
-        if let Err(e) = p.update_session(day, words, secs) {
-            tracing::error!("update session: {e:#}");
-        }
     }
 
     /// Copy the saved snapshot into `snapshots/` (pruned there).
@@ -2527,7 +2479,7 @@ impl Workspace {
                 Button::new("rail-home")
                     .ghost()
                     .icon(IconName::LayoutDashboard)
-                    .tooltip(with_shortcut("Home: today, goals and progress", &ShowHome, cx))
+                    .tooltip(with_shortcut("Home", &ShowHome, cx))
                     .toggled(home_active)
                     .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx))),
                 cx,
@@ -2585,25 +2537,14 @@ impl Workspace {
             .active
             .and_then(|id| self.editors.get(&id))
             .map(|panel| words_label(panel.read(cx).word_count(cx)));
-        let p = &self.project.project;
-        let manuscript = p.manuscript_word_count();
-        // Live today count: the saved session plus whatever is unsaved.
-        let start = p.session(today()).map_or(manuscript, |s| s.words_start);
-        let today = words_today_label(manuscript - start);
-        page.into_iter().chain([today]).collect::<Vec<_>>().join("  ·  ")
+        let book = self.project.project.manuscript_word_count() as usize;
+        let book = format!("{} in the book", words_label(book));
+        page.into_iter().chain([book]).collect::<Vec<_>>().join("  ·  ")
     }
 }
 
 pub fn words_label(n: usize) -> String {
     count(n, "word")
-}
-
-fn words_today_label(n: i64) -> String {
-    match n {
-        0 => "0 words today".to_string(),
-        1 | -1 => format!("{n:+} word today"),
-        _ => format!("{n:+} words today"),
-    }
 }
 
 fn chrono_time() -> String {
@@ -2810,55 +2751,15 @@ impl Render for Workspace {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct RenameAnswer {
-    /// Change the linked text to the new name.
-    replace: bool,
-    /// Keep the old name as one of the other names.
-    recognise: bool,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct RenameOffer {
-    message: String,
-    detail: String,
-    answers: Vec<(&'static str, RenameAnswer)>,
-}
-
-/// What to ask after a rename, in one prompt: about `linked` uses of the old
-/// name in `scenes` scenes, and `unlinked` ones nothing recognises any more.
-fn rename_offer(from: &str, to: &str, linked: usize, scenes: usize, unlinked: usize) -> Option<RenameOffer> {
-    let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
-    let answer = |replace, recognise| RenameAnswer { replace, recognise };
-    let mentions = count(linked, "linked mention");
-    let scenes = count(scenes, "scene");
-    let uses = count(unlinked, "unlinked use");
-    Some(match (linked > 0, unlinked > 0) {
-        (false, false) => return None,
-        (true, false) => RenameOffer {
-            message: format!("Also replace {mentions} in the text?"),
-            detail: format!("“{from}” becomes “{to}” under its links, in {scenes}."),
-            answers: vec![("Replace", answer(true, false)), ("Keep text", answer(false, false))],
-        },
-        (false, true) => RenameOffer {
-            message: format!("Also recognise “{from}” as “{to}”?"),
-            detail: format!("The text still has {uses} of “{from}”. This adds it as another name and changes no text."),
-            answers: vec![("Recognise", answer(false, true)), ("Not now", answer(false, false))],
-        },
-        (true, true) => RenameOffer {
-            message: format!("“{from}” is still in the text. Update it for “{to}”?"),
-            detail: format!(
-                "Replacing changes {mentions} in {scenes} to “{to}”. \
-                 Recognising adds “{from}” as another name, for {uses}, and changes no text."
-            ),
-            answers: vec![
-                ("Replace and recognise", answer(true, true)),
-                ("Only replace", answer(true, false)),
-                ("Only recognise", answer(false, true)),
-                ("Leave as is", answer(false, false)),
-            ],
-        },
-    })
+/// How many places in how many scenes an old name is used, for the question
+/// after a rename. Notes and World pages are counted apart.
+fn places(uses: usize, scenes: usize, others: usize) -> String {
+    let pages = match (scenes, others) {
+        (0, n) => count(n, "page"),
+        (n, 0) => count(n, "scene"),
+        (n, m) => format!("{} and {}", count(n, "scene"), count(m, "other page")),
+    };
+    format!("{} in {pages}", count(uses, "place"))
 }
 
 #[cfg(test)]
@@ -2867,8 +2768,8 @@ mod tests {
     use std::io::{Error, ErrorKind};
 
     use super::{
-        best_name, last_page, palette_actions, rename_offer, step, words_label, words_today_label, NodeKind, Project,
-        RenameAnswer, SaveProblem, Space,
+        best_name, last_page, page_to_write, palette_actions, places, step, words_label, NodeKind, Project,
+        SaveProblem, Space,
     };
 
     #[test]
@@ -2877,10 +2778,6 @@ mod tests {
         assert_eq!(words_label(1), "1 word");
         assert_eq!(words_label(2), "2 words");
         assert_eq!(words_label(81_204), "81,204 words");
-        assert_eq!(words_today_label(0), "0 words today");
-        assert_eq!(words_today_label(1), "+1 word today");
-        assert_eq!(words_today_label(-1), "-1 word today");
-        assert_eq!(words_today_label(250), "+250 words today");
     }
 
     #[test]
@@ -2906,7 +2803,7 @@ mod tests {
                 "Show the card for the name at the cursor",
             ]
         );
-        assert_eq!(palette_actions(true, false).len(), 48);
+        assert_eq!(palette_actions(true, false).len(), 46);
     }
 
     #[test]
@@ -2927,6 +2824,19 @@ mod tests {
     }
 
     #[test]
+    fn home_goes_back_to_the_writing() {
+        let p = Project::new_in_memory("Book").unwrap();
+        assert_eq!(page_to_write(&p, &[]), None);
+        let root = p.root(Space::Manuscript);
+        let [one, two, three] =
+            ["One", "Two", "Three"].map(|title| p.create_node(root, NodeKind::Scene, title).unwrap());
+        assert_eq!(page_to_write(&p, &[]), Some(one));
+        p.node(two).unwrap().body().unwrap().insert(0, "Rain.").unwrap();
+        assert_eq!(page_to_write(&p, &[]), Some(two));
+        assert_eq!(page_to_write(&p, &[two, three]), Some(three));
+    }
+
+    #[test]
     fn next_and_previous_stop_at_the_ends() {
         assert_eq!(step(Some(0), 1, 3), Some(1));
         assert_eq!(step(Some(2), 1, 3), None);
@@ -2938,32 +2848,11 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_asks_once_and_only_about_what_is_in_the_text() {
-        let offer = |linked, scenes, unlinked| rename_offer("Tom", "Thomas", linked, scenes, unlinked);
-        assert_eq!(offer(0, 0, 0), None);
-
-        let links = offer(3, 1, 0).unwrap();
-        assert_eq!(links.message, "Also replace 3 linked mentions in the text?");
-        assert_eq!(links.detail, "“Tom” becomes “Thomas” under its links, in 1 scene.");
-        assert!(links.answers.iter().all(|(_, a)| !a.recognise));
-
-        let names = offer(0, 0, 1).unwrap();
-        assert_eq!(names.message, "Also recognise “Tom” as “Thomas”?");
-        assert!(names.answers.iter().all(|(_, a)| !a.replace));
-
-        let both = offer(1, 1, 2).unwrap();
-        assert_eq!(
-            both.detail,
-            "Replacing changes 1 linked mention in 1 scene to “Thomas”. \
-             Recognising adds “Tom” as another name, for 2 unlinked uses, and changes no text."
-        );
-        for offer in [links, names, both] {
-            let nothing = RenameAnswer {
-                replace: false,
-                recognise: false,
-            };
-            assert_eq!(offer.answers.last().unwrap().1, nothing);
-        }
+    fn a_rename_says_how_much_would_change() {
+        assert_eq!(places(1, 1, 0), "1 place in 1 scene");
+        assert_eq!(places(12, 3, 0), "12 places in 3 scenes");
+        assert_eq!(places(5, 2, 1), "5 places in 2 scenes and 1 other page");
+        assert_eq!(places(2, 0, 2), "2 places in 2 pages");
     }
 
     #[test]

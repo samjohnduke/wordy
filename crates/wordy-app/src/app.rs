@@ -181,13 +181,6 @@ impl ProjectHandle {
         })
     }
 
-    pub fn nodes_with_tag(&self, tag: &str) -> Vec<TreeID> {
-        self.index.borrow().nodes_with_tag(tag).unwrap_or_else(|e| {
-            tracing::error!("nodes_with_tag: {e:#}");
-            Vec::new()
-        })
-    }
-
     /// The project's custom spelling dictionary, one word per line.
     pub fn dictionary_path(&self) -> Option<PathBuf> {
         self.dir().map(|d| d.join("dictionary.txt"))

@@ -1,5 +1,5 @@
 //! The space sidebar: tree of nodes for the current space, with creation,
-//! rename, drag-and-drop reorder, duplicate, status, compile toggle, and trash.
+//! rename, drag-and-drop reorder, duplicate, compile toggle, and trash.
 
 use std::collections::HashSet;
 
@@ -8,12 +8,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::Panel;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use wordy_doc::templates::{self, Template};
-use wordy_doc::{NodeKind, Project, Space, Status, TreeID};
+use wordy_doc::{NodeKind, Project, Space, TreeID};
 
 use crate::app::{
     SharedProject, SidebarActivate, SidebarBack, SidebarDown, SidebarLeft, SidebarRename, SidebarRight, SidebarTrash,
@@ -222,7 +221,7 @@ pub struct SidebarPanel {
 
 impl SidebarPanel {
     pub fn new(project: SharedProject, space: Space, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search the project, or #tag"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search the project"));
         let sub = cx.subscribe_in(&search, window, |this, input, ev: &InputEvent, _window, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.query = input.read(cx).value().trim().to_string();
@@ -327,50 +326,7 @@ impl SidebarPanel {
         cx.notify();
     }
 
-    /// `#tag` queries list every node carrying that tag.
-    fn render_tag_results(&self, tag: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let muted = cx.theme().muted_foreground;
-        let ids = self.project.nodes_with_tag(tag);
-        if ids.is_empty() {
-            return vec![div()
-                .p_2()
-                .text_sm()
-                .text_color(muted)
-                .child(format!("Nothing tagged #{tag}."))
-                .into_any_element()];
-        }
-        ids.into_iter()
-            .filter_map(|id| self.project.project.node(id).ok())
-            .enumerate()
-            .map(|(ix, node)| {
-                let id = node.id;
-                let tags = node
-                    .tags()
-                    .iter()
-                    .map(|t| format!("#{t}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                v_flex()
-                    .id(ElementId::Name(format!("tag-hit-{ix}").into()))
-                    .w_full()
-                    .px_2()
-                    .py_1()
-                    .gap_0()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(cx.theme().secondary))
-                    .child(div().text_sm().font_semibold().child(node.title()))
-                    .child(div().text_xs().text_color(muted).child(tags))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_result(id, cx)))
-                    .into_any_element()
-            })
-            .collect()
-    }
-
     fn render_search_results(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if let Some(tag) = self.query.strip_prefix('#') {
-            return self.render_tag_results(&tag.trim().to_lowercase(), cx);
-        }
         let hits = self.project.search(&self.query, 50);
         let muted = cx.theme().muted_foreground;
         if hits.is_empty() {
@@ -856,7 +812,7 @@ impl SidebarPanel {
     }
 
     /// Keep the name being typed, if any, without going anywhere. `announce`
-    /// has the workspace offer to update what used the old one.
+    /// has the workspace ask about the old one in the text.
     pub fn finish_rename(&mut self, announce: bool, cx: &mut Context<Self>) -> bool {
         let Some(rename) = self.rename.take() else {
             return false;
@@ -878,6 +834,11 @@ impl SidebarPanel {
                             from,
                             to: value.clone(),
                         });
+                    } else if node.kind() == NodeKind::Entity {
+                        let p = &self.project.project;
+                        if let Err(e) = p.keep_old_name(&p.rename(rename.id, &from, &value)) {
+                            tracing::error!("keep the old name: {e:#}");
+                        }
                     }
                 }
             }
@@ -1048,18 +1009,6 @@ impl SidebarPanel {
         self.changed(cx);
     }
 
-    fn set_status(&mut self, id: TreeID, status: Status, cx: &mut Context<Self>) {
-        if self.project.read_only() {
-            return;
-        }
-        if let Ok(node) = self.project.project.node(id) {
-            if let Err(e) = node.set_status(status) {
-                tracing::error!("status: {e:#}");
-            }
-        }
-        self.changed(cx);
-    }
-
     fn toggle_compile(&mut self, id: TreeID, cx: &mut Context<Self>) {
         if self.project.read_only() {
             return;
@@ -1096,8 +1045,6 @@ impl SidebarPanel {
         id: TreeID,
         in_trash: bool,
         menu: PopupMenu,
-        window: &mut Window,
-        cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
         let Ok(node) = project.project.node(id) else {
             return menu;
@@ -1164,25 +1111,13 @@ impl SidebarPanel {
             }));
 
         if kind == NodeKind::Scene {
-            let current = node.status();
             let include = node.include_in_compile();
-            menu = menu.separator().submenu("Status", window, cx, {
-                let this = this.clone();
-                move |menu, _, _| {
-                    let mut menu = menu;
-                    for st in Status::ALL {
-                        let this = this.clone();
-                        menu = menu.item(PopupMenuItem::new(st.label()).checked(st == current).on_click(
-                            move |_, _, cx| this.update(cx, |s, cx| s.set_status(id, st, cx)).ok().unwrap_or(()),
-                        ));
-                    }
-                    menu
-                }
-            });
-            menu = menu.item(PopupMenuItem::new("Include in the book").checked(include).on_click({
-                let this = this.clone();
-                move |_, _, cx| this.update(cx, |s, cx| s.toggle_compile(id, cx)).ok().unwrap_or(())
-            }));
+            menu = menu
+                .separator()
+                .item(PopupMenuItem::new("Include in the book").checked(include).on_click({
+                    let this = this.clone();
+                    move |_, _, cx| this.update(cx, |s, cx| s.toggle_compile(id, cx)).ok().unwrap_or(())
+                }));
         }
 
         menu.separator().item(PopupMenuItem::new("Move to trash").on_click({
@@ -1261,34 +1196,6 @@ impl SidebarPanel {
                 .into_any_element()
         });
 
-        let status: Option<AnyElement> = (kind == NodeKind::Scene).then(|| {
-            let status = node.status();
-            let color = theme.muted_foreground;
-            let dot = |size: f32| div().size(px(size)).rounded_full();
-            let ring = || {
-                h_flex()
-                    .justify_center()
-                    .size(px(9.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(color)
-            };
-            let mark = match status_mark(status) {
-                StatusMark::Ring => ring().into_any_element(),
-                StatusMark::DottedRing => ring().child(dot(4.).bg(color)).into_any_element(),
-                StatusMark::Disc => dot(9.).bg(color).into_any_element(),
-                StatusMark::Check => Icon::new(IconName::Check).xsmall().text_color(color).into_any_element(),
-            };
-            h_flex()
-                .id(ElementId::Name(format!("status-{id}").into()))
-                .size(px(14.))
-                .justify_center()
-                .flex_shrink_0()
-                .tooltip(move |window, cx| Tooltip::new(status.label()).build(window, cx))
-                .child(mark)
-                .into_any_element()
-        });
-
         let hint = self.drop_hint.filter(|h| h.0 == id).map(|h| h.1);
         let title: SharedString = node.title().into();
         let marker = |top: bool| {
@@ -1321,7 +1228,6 @@ impl SidebarPanel {
             .child(chevron)
             .child(label)
             .children(count)
-            .children(status)
             .children(hint.filter(|h| *h == DropZone::Before).map(|_| marker(true)))
             .children(hint.filter(|h| *h == DropZone::After).map(|_| marker(false)))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1350,17 +1256,8 @@ impl SidebarPanel {
                     this.drop_node(drag.id, id, zone, cx);
                 }))
             })
-            .context_menu(move |menu, window, cx| {
-                Self::node_menu(
-                    &menu_project,
-                    menu_this.clone(),
-                    menu_kinds,
-                    id,
-                    in_trash,
-                    menu,
-                    window,
-                    cx,
-                )
+            .context_menu(move |menu, _, _| {
+                Self::node_menu(&menu_project, menu_this.clone(), menu_kinds, id, in_trash, menu)
             });
         out.push(row.into_any_element());
 
@@ -1592,36 +1489,12 @@ impl Render for SidebarPanel {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum StatusMark {
-    Ring,
-    DottedRing,
-    Disc,
-    Check,
-}
-
-/// Told apart by shape, since colours differ between themes and readers.
-fn status_mark(status: Status) -> StatusMark {
-    match status {
-        Status::Idea => StatusMark::Ring,
-        Status::Draft => StatusMark::DottedRing,
-        Status::Revised => StatusMark::Disc,
-        Status::Final => StatusMark::Check,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        after_naming, creation_anchor, delete_warning, drawn_rows, new_title, place, status_mark, templates, unfold_to,
-        unfolded_rows, AfterNaming, HashSet, NodeKind, Place, Project, Space, Status,
+        after_naming, creation_anchor, delete_warning, drawn_rows, new_title, place, templates, unfold_to,
+        unfolded_rows, AfterNaming, HashSet, NodeKind, Place, Project, Space,
     };
-
-    #[test]
-    fn every_scene_status_has_its_own_shape() {
-        let shapes: HashSet<_> = Status::ALL.into_iter().map(status_mark).collect();
-        assert_eq!(shapes.len(), Status::ALL.len());
-    }
 
     #[test]
     fn only_a_new_item_opens_once_it_is_named() {

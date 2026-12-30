@@ -2,7 +2,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::ErrorKind;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -13,10 +12,8 @@ use loro::{
 };
 
 use crate::comments::Comments;
-use crate::mentions::Matcher;
 
-use crate::node::{Node, NodeKind, Place, Space, Status};
-use crate::paragraphs::Paragraphs;
+use crate::node::{Node, NodeKind, Place, Space};
 use crate::schema::{self, meta};
 use crate::storage;
 
@@ -177,7 +174,7 @@ impl Project {
     /// Write the binary snapshot and the JSON mirror atomically.
     /// Commit pending non-body edits (tree, metadata, comments) under the
     /// `meta` origin. Editors exclude that origin from their undo stacks, so a
-    /// rename or a status change never gets undone by Ctrl-Z in a scene.
+    /// rename or a move never gets undone by Ctrl-Z in a scene.
     pub fn commit_meta(&self) {
         self.doc.commit_with(CommitOptions::default().origin(META_ORIGIN));
     }
@@ -528,9 +525,6 @@ impl Project {
     pub fn versions_map(&self) -> LoroMap {
         self.doc.get_map(schema::VERSIONS)
     }
-    pub fn sessions_map(&self) -> LoroMap {
-        self.doc.get_map(schema::SESSIONS)
-    }
     pub fn settings_map(&self) -> LoroMap {
         self.project_map()
             .ensure_mergeable_map(schema::project::SETTINGS)
@@ -598,7 +592,6 @@ impl Project {
         self.write_meta(id, kind, space, title)?;
         if kind == NodeKind::Scene {
             let m = self.tree().get_meta(id)?;
-            m.insert(meta::STATUS, Status::Draft.as_str())?;
             m.insert(meta::INCLUDE_IN_COMPILE, true)?;
         }
         if kind.has_body() {
@@ -686,23 +679,21 @@ impl Project {
     /// space's root if that parent is gone or the place was never recorded.
     pub fn restore_node(&self, id: TreeID) -> Result<()> {
         let node = self.node(id)?;
-        self.keeping_todays_words(|| {
-            match node.trashed_from().filter(|p| self.is_live(p.parent)) {
-                Some(place) => {
-                    let siblings = self.children(place.parent);
-                    let still_there = |id: &TreeID| siblings.contains(id);
-                    if let Some(next) = place.after.filter(still_there) {
-                        self.tree().mov_before(id, next)?;
-                    } else if let Some(prev) = place.before.filter(still_there) {
-                        self.tree().mov_after(id, prev)?;
-                    } else {
-                        self.tree().mov(id, place.parent)?;
-                    }
+        match node.trashed_from().filter(|p| self.is_live(p.parent)) {
+            Some(place) => {
+                let siblings = self.children(place.parent);
+                let still_there = |id: &TreeID| siblings.contains(id);
+                if let Some(next) = place.after.filter(still_there) {
+                    self.tree().mov_before(id, next)?;
+                } else if let Some(prev) = place.before.filter(still_there) {
+                    self.tree().mov_after(id, prev)?;
+                } else {
+                    self.tree().mov(id, place.parent)?;
                 }
-                None => self.tree().mov(id, self.root(node.space()))?,
             }
-            node.set_trashed_from(None)
-        })
+            None => self.tree().mov(id, self.root(node.space()))?,
+        }
+        node.set_trashed_from(None)
     }
 
     /// Soft delete: move to the space's trash.
@@ -717,12 +708,14 @@ impl Project {
                 after: siblings.get(at + 1).copied(),
             }))?;
         }
-        self.keeping_todays_words(|| Ok(self.tree().mov(id, self.trash(node.space()))?))
+        self.tree().mov(id, self.trash(node.space()))?;
+        Ok(())
     }
 
     /// Hard delete from the tree (history still keeps it).
     pub fn delete_node(&self, id: TreeID) -> Result<()> {
-        self.keeping_todays_words(|| Ok(self.tree().delete(id)?))
+        self.tree().delete(id)?;
+        Ok(())
     }
 
     /// All live nodes of a kind, any space, in tree order.
@@ -754,91 +747,6 @@ impl Project {
                 crate::mentions::EntityNames { id: n.id, names }
             })
             .collect()
-    }
-
-    /// Explicit links to `entity` whose text reads `text` (case-insensitive),
-    /// per live node: what a rename offers to update.
-    pub fn linked_mentions(&self, entity: TreeID, text: &str) -> Vec<(TreeID, usize)> {
-        let id = entity.to_string();
-        let want = text.trim().to_lowercase();
-        if want.is_empty() {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        for node in self.all_nodes() {
-            let Some(body) = self.node(node).ok().and_then(|n| n.body_if_exists()) else {
-                continue;
-            };
-            let paras = Paragraphs::from_text(&body);
-            let n = paras
-                .link_spans()
-                .into_iter()
-                .filter(|(r, l)| *l == id && paras.slice_cp(r.clone()).trim().to_lowercase() == want)
-                .count();
-            if n > 0 {
-                out.push((node, n));
-            }
-        }
-        out
-    }
-
-    /// How many unlinked uses of `name` would be recognised as `entity`, and
-    /// no one else, if it were one of its other names.
-    pub fn uses_missed_without(&self, entity: TreeID, name: &str) -> usize {
-        let now = self.entity_names();
-        let mut with = now.clone();
-        for e in with.iter_mut().filter(|e| e.id == entity) {
-            e.names.push(name.to_string());
-        }
-        let (now, with) = (Matcher::new(&now), Matcher::new(&with));
-        let uses = |matcher: &Matcher, paras: &Paragraphs| {
-            let found = matcher.scan_unlinked(paras, None);
-            found.iter().filter(|c| **c == [entity]).count()
-        };
-        self.all_nodes()
-            .into_iter()
-            .filter(|node| *node != entity)
-            .filter_map(|node| self.node(node).ok()?.body_if_exists())
-            .map(|body| {
-                let paras = Paragraphs::from_text(&body);
-                uses(&with, &paras).saturating_sub(uses(&now, &paras))
-            })
-            .sum()
-    }
-
-    /// Replace the text under every explicit link to `entity` in `node`'s body
-    /// that reads `from` with `to`, keeping the link, as one commit under
-    /// `origin`. Returns how many spans changed.
-    pub fn replace_linked_mentions(
-        &self,
-        node: TreeID,
-        entity: TreeID,
-        from: &str,
-        to: &str,
-        origin: &str,
-    ) -> Result<usize> {
-        let Some(body) = self.node(node)?.body_if_exists() else {
-            return Ok(0);
-        };
-        let id = entity.to_string();
-        let want = from.trim().to_lowercase();
-        let paras = Paragraphs::from_text(&body);
-        let spans: Vec<Range<usize>> = paras
-            .link_spans()
-            .into_iter()
-            .filter(|(r, l)| *l == id && paras.slice_cp(r.clone()).trim().to_lowercase() == want)
-            .map(|(r, _)| r)
-            .collect();
-        let n = spans.len();
-        for r in spans.into_iter().rev() {
-            body.delete(r.start, r.len())?;
-            body.insert(r.start, to)?;
-            body.mark(r.start..r.start + to.chars().count(), "link", id.as_str())?;
-        }
-        if n > 0 {
-            self.doc.commit_with(CommitOptions::default().origin(origin));
-        }
-        Ok(n)
     }
 
     /// Every live node in every space, depth first.
@@ -1071,38 +979,6 @@ mod tests {
     }
 
     #[test]
-    fn an_old_name_is_missed_only_where_nothing_else_covers_it() {
-        let p = Project::new_in_memory("t").unwrap();
-        let world = p.root(Space::World);
-        let thomas = p.create_node(world, NodeKind::Entity, "Thomas").unwrap();
-        p.create_node(world, NodeKind::Entity, "Tom Thumb").unwrap();
-        let scene = p
-            .create_node(p.root(Space::Manuscript), NodeKind::Scene, "Dawn")
-            .unwrap();
-        let body = p.node(scene).unwrap().body().unwrap();
-        body.insert(0, "Tom met Tom Thumb. Tom left. Tomorrow, Thomas.")
-            .unwrap();
-        body.mark(0..3, "link", thomas.to_string()).unwrap();
-        p.node(thomas)
-            .unwrap()
-            .body()
-            .unwrap()
-            .insert(0, "Tom is tall.")
-            .unwrap();
-
-        assert_eq!(p.uses_missed_without(thomas, "Tom"), 1);
-        assert_eq!(p.uses_missed_without(thomas, "thomas"), 0);
-        assert_eq!(p.uses_missed_without(thomas, "Bram"), 0);
-
-        let other = p.create_node(world, NodeKind::Entity, "Tom").unwrap();
-        assert_eq!(p.uses_missed_without(thomas, "Tom"), 0, "another Tom has the name now");
-        p.trash_node(other).unwrap();
-
-        p.node(thomas).unwrap().add_alias("Tom").unwrap();
-        assert_eq!(p.uses_missed_without(thomas, "Tom"), 0);
-    }
-
-    #[test]
     fn duplicate_copies_body_marks_meta_and_children() {
         let p = Project::new_in_memory("Dup").unwrap();
         let root = p.root(Space::Manuscript);
@@ -1113,9 +989,6 @@ mod tests {
         let body = scene.body().unwrap();
         body.insert(0, "Hello world").unwrap();
         body.mark(0..5, "bold", true).unwrap();
-        scene.add_tag("pov").unwrap();
-        scene.set_status(Status::Revised).unwrap();
-        scene.set_word_goal(Some(1200)).unwrap();
 
         let dup = p.duplicate_node(ch).unwrap();
         let order = p.children(root);
@@ -1127,9 +1000,6 @@ mod tests {
         assert_eq!(kids.len(), 1);
         let dsc = p.node(kids[0]).unwrap();
         assert_eq!(dsc.title(), "Opening");
-        assert_eq!(dsc.tags(), vec!["pov".to_string()]);
-        assert_eq!(dsc.status(), Status::Revised);
-        assert_eq!(dsc.word_goal(), Some(1200));
         assert_eq!(dsc.plain_text(), scene.plain_text());
         let (a, b) = (dsc.body().unwrap().to_delta(), body.to_delta());
         assert_eq!(format!("{a:?}"), format!("{b:?}"), "marks survive the copy");
@@ -1177,7 +1047,6 @@ mod tests {
         let scene = p.node(sc).unwrap();
         assert_eq!(scene.kind(), NodeKind::Scene);
         assert_eq!(scene.space(), Space::Manuscript);
-        assert_eq!(scene.status(), Status::Draft);
         assert!(scene.include_in_compile());
         scene.body().unwrap().insert(0, "It was a dark night.").unwrap();
         assert_eq!(scene.plain_text(), "It was a dark night.");

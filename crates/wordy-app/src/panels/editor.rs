@@ -5,30 +5,26 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use wordy_doc::loro::LoroText;
-use wordy_doc::momentum::parse_goal;
-use wordy_doc::{storage, Block, Highlight, NodeKind, Project, Status, TreeID, Version};
+use wordy_doc::{storage, Block, NodeKind, Project, TreeID, Version};
 use wordy_editor::CursorMarks;
 use wordy_editor::{
     AddComment, ClearFormatting, EditorEvent, InsertLink, InsertSceneBreak, LinkTarget, ProseEditor, SetHeading1,
     SetHeading2, SetHeading3, SetParagraph, SetQuote, ShowNameCard, ToggleBold, ToggleHighlight, ToggleItalic,
-    ToggleSmallCaps, ToggleStrike, ToggleUnderline,
+    ToggleUnderline,
 };
 use wordy_export::{SnippetOptions, SnippetSize};
 
 use crate::app::{CloseFind, CloseTab, Find, FindNext, FindPrev, Replace, SharedProject, EDITOR_PANEL_CONTEXT};
-use crate::describe::grouped;
 use crate::layout::ScenePosition;
 use crate::menus;
-use crate::panels::bar::{bar, Part, BOX_CONTEXT};
+use crate::panels::bar::{bar, Part};
 use crate::panels::card::NameCard;
-use crate::panels::fields;
 
 pub enum EditorPanelEvent {
     /// The body changed.
@@ -43,7 +39,7 @@ pub enum EditorPanelEvent {
     KeepOpen(TreeID),
     /// A word was added to the custom dictionary.
     DictionaryChanged(String),
-    /// Status, goal, tags, or versions changed (metadata, not the body).
+    /// The versions changed (metadata, not the body).
     MetaChanged,
     /// Show a saved version read-only in the reference pane.
     ViewVersion(Version),
@@ -56,23 +52,14 @@ struct FindBar {
     _subs: Vec<Subscription>,
 }
 
-/// The inputs behind a scene or note's word goal, tags and versions.
-struct MetaBar {
-    goal: Entity<InputState>,
-    /// Text as last loaded or saved, so leaving an untouched field cannot undo a synced change.
-    goal_saved: String,
-    goal_error: Option<&'static str>,
-    tag: Entity<InputState>,
-    /// Inline label input while saving a version.
-    version_label: Option<(Entity<InputState>, Subscription)>,
-    _subs: Vec<Subscription>,
-}
-
 pub struct EditorPanel {
     project: SharedProject,
     node: Option<TreeID>,
     editor: Option<Entity<ProseEditor>>,
-    meta: Option<MetaBar>,
+    /// A sheet's own page has no word count or versions beside the formatting.
+    in_a_sheet: bool,
+    /// Inline label input while saving a version.
+    version_label: Option<(Entity<InputState>, Subscription)>,
     find: Option<FindBar>,
     /// The card about the name the editor is pointing out.
     card: Option<NameCard>,
@@ -129,57 +116,17 @@ impl EditorPanel {
                 }
             }),
         ];
-        let is_entity = project
+        let in_a_sheet = project
             .project
             .node(id)
             .map(|n| n.kind() == NodeKind::Entity)
             .unwrap_or(false);
-        let meta = (!is_entity).then(|| {
-            let node = project.project.node(id).ok();
-            let goal_seed = node
-                .as_ref()
-                .and_then(|n| n.word_goal())
-                .map(|g| g.to_string())
-                .unwrap_or_default();
-            let goal = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .default_value(goal_seed.clone())
-                    .placeholder("goal")
-            });
-            let tag = cx.new(|cx| InputState::new(window, cx).placeholder("+ tag"));
-            let s1 = cx.subscribe_in(&goal, window, |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.save_goal(window, cx);
-                }
-            });
-            let s2 = cx.subscribe_in(&tag, window, move |this, input, ev: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = ev {
-                    let v = input.read(cx).value().trim().trim_start_matches('#').to_lowercase();
-                    if !v.is_empty() && !this.project.read_only() {
-                        if let Ok(node) = this.project.project.node(id) {
-                            if let Err(e) = node.add_tag(&v) {
-                                tracing::error!("add tag: {e:#}");
-                            }
-                        }
-                        input.update(cx, |s, cx| s.set_value("", window, cx));
-                        this.meta_changed(cx);
-                    }
-                }
-            });
-            MetaBar {
-                goal,
-                goal_saved: goal_seed,
-                goal_error: None,
-                tag,
-                version_label: None,
-                _subs: vec![s1, s2],
-            }
-        });
         Self {
             project,
             node: Some(id),
             editor: Some(editor),
-            meta,
+            in_a_sheet,
+            version_label: None,
             find: None,
             card: None,
             notice: None,
@@ -205,8 +152,8 @@ impl EditorPanel {
                 cx.notify();
             });
         }
-        if let Some(meta) = self.meta.as_mut().filter(|_| read_only) {
-            meta.version_label = None;
+        if read_only {
+            self.version_label = None;
         }
         cx.notify();
     }
@@ -218,91 +165,12 @@ impl EditorPanel {
         }
     }
 
-    /// Select `len` code points at `offset` and scroll them into view.
-    pub fn reveal(&mut self, offset: usize, len: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = &self.editor {
-            editor.update(cx, |e, cx| e.select_range(offset..offset + len, cx));
-        }
-        self.focus_editor(window, cx);
-        cx.notify();
-    }
-
     // ----- meta bar --------------------------------------------------------
 
     fn meta_changed(&mut self, cx: &mut Context<Self>) {
         self.project.project.commit_meta();
         cx.emit(EditorPanelEvent::MetaChanged);
         cx.notify();
-    }
-
-    fn refresh_goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(meta), Some(id)) = (&mut self.meta, self.node) else {
-            return;
-        };
-        let Ok(node) = self.project.project.node(id) else {
-            return;
-        };
-        let now = node.word_goal().map(|g| g.to_string()).unwrap_or_default();
-        let read_only = self.project.read_only();
-        if fields::show_unless_edited(&meta.goal, &mut meta.goal_saved, now, read_only, window, cx) {
-            meta.goal_error = None;
-        }
-    }
-
-    /// Save the goal if it was typed but not yet left. One that makes no sense keeps its old value.
-    pub fn save_goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project.read_only() {
-            return;
-        }
-        let (Some(meta), Some(id)) = (&mut self.meta, self.node) else {
-            return;
-        };
-        let text = meta.goal.read(cx).value().trim().to_string();
-        meta.goal_error = None;
-        cx.notify();
-        if text == meta.goal_saved {
-            return;
-        }
-        let goal = match parse_goal(&text) {
-            Ok(goal) => goal,
-            Err(help) => {
-                meta.goal_error = Some(help);
-                return;
-            }
-        };
-        let saved = goal.map(|g| g.to_string()).unwrap_or_default();
-        meta.goal_saved = saved.clone();
-        meta.goal.update(cx, |s, cx| s.set_value(saved, window, cx));
-        if let Ok(node) = self.project.project.node(id) {
-            if let Err(e) = node.set_word_goal(goal) {
-                tracing::error!("word goal: {e:#}");
-            }
-        }
-        self.meta_changed(cx);
-    }
-
-    fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
-        if self.project.read_only() {
-            return;
-        }
-        if let Some(node) = self.node.and_then(|id| self.project.project.node(id).ok()) {
-            if let Err(e) = node.set_status(status) {
-                tracing::error!("status: {e:#}");
-            }
-        }
-        self.meta_changed(cx);
-    }
-
-    fn remove_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
-        if self.project.read_only() {
-            return;
-        }
-        if let Some(node) = self.node.and_then(|id| self.project.project.node(id).ok()) {
-            if let Err(e) = node.remove_tag(tag) {
-                tracing::error!("remove tag: {e:#}");
-            }
-        }
-        self.meta_changed(cx);
     }
 
     /// Show `text` over the page for a few seconds.
@@ -401,9 +269,6 @@ impl EditorPanel {
         if self.project.read_only() {
             return;
         }
-        let Some(meta) = self.meta.as_mut() else {
-            return;
-        };
         let seed = format!("Version {}", wordy_doc::chrono::Local::now().format("%b %-d %H:%M"));
         let input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -420,7 +285,7 @@ impl EditorPanel {
             s.focus(window, cx);
             s.select_all(window, cx);
         });
-        meta.version_label = Some((input, sub));
+        self.version_label = Some((input, sub));
         cx.notify();
     }
 
@@ -434,16 +299,12 @@ impl EditorPanel {
             Ok(v) => tracing::info!("saved version {} ({})", v.label, v.id),
             Err(e) => tracing::error!("save version: {e:#}"),
         }
-        if let Some(meta) = self.meta.as_mut() {
-            meta.version_label = None;
-        }
+        self.version_label = None;
         self.meta_changed(cx);
     }
 
     fn cancel_save_version(&mut self, cx: &mut Context<Self>) {
-        if let Some(meta) = self.meta.as_mut() {
-            meta.version_label = None;
-        }
+        self.version_label = None;
         cx.notify();
     }
 
@@ -515,8 +376,7 @@ impl EditorPanel {
         self.meta_changed(cx);
     }
 
-    /// Formatting, then the page's word count, tags, status and versions, in
-    /// one row. A sheet (no `meta`) has only the formatting.
+    /// Formatting, then the page's word count and versions, in one row.
     fn render_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.focus_mode {
             return None;
@@ -524,19 +384,17 @@ impl EditorPanel {
         let editor = self.editor.as_ref()?;
         let (block, marks, highlight) = {
             let e = editor.read(cx);
-            (e.current_block(), e.current_marks(), e.current_highlight())
+            (e.current_block(), e.current_marks(), e.is_highlighted())
         };
         let theme = cx.theme();
         let border = theme.border;
         let weak = cx.weak_entity();
         let ctx = Some(wordy_editor::KEY_CONTEXT);
 
-        let mark_items: [MarkItem; 5] = [
+        let mark_items: [MarkItem; 3] = [
             ("B", "Bold", &ToggleBold, marks.bold, "bold"),
             ("I", "Italic", &ToggleItalic, marks.italic, "italic"),
             ("U", "Underline", &ToggleUnderline, marks.underline, "underline"),
-            ("S", "Strikethrough", &ToggleStrike, marks.strike, "strike"),
-            ("Aa", "Small caps", &ToggleSmallCaps, marks.smallcaps, "smallcaps"),
         ];
         let mark_buttons = |items: &[MarkItem]| {
             h_flex()
@@ -556,7 +414,6 @@ impl EditorPanel {
 
         let read_only = self.project.read_only();
         let block_weak = weak.clone();
-        let hl_weak = weak.clone();
         let formatting = || {
             vec![
                 (
@@ -577,21 +434,16 @@ impl EditorPanel {
                         .child(div().w(px(1.)).h(px(14.)).bg(border))
                         .into_any_element(),
                 ),
-                (Part::Marks, mark_buttons(&mark_items[..3])),
-                (Part::MoreMarks, mark_buttons(&mark_items[3..])),
+                (Part::Marks, mark_buttons(&mark_items)),
                 (
                     Part::Highlight,
                     Button::new("tb-highlight")
                         .ghost()
                         .xsmall()
                         .label("Highlight")
-                        .selected(highlight.is_some())
-                        .tooltip_with_action(
-                            "Highlight. The shortcut steps through the colours",
-                            &ToggleHighlight,
-                            ctx,
-                        )
-                        .dropdown_menu(move |menu, _, _| highlight_menu(menu, highlight, &hl_weak))
+                        .selected(highlight)
+                        .tooltip_with_action("Highlight", &ToggleHighlight, ctx)
+                        .on_click(run(&weak, |e, _, cx| e.toggle_highlight(cx)))
                         .into_any_element(),
                 ),
                 (
@@ -637,13 +489,19 @@ impl EditorPanel {
             formatting()
         };
 
-        let details = self.page_details();
-        let right = details.as_ref().map(|d| self.render_details(d, cx)).unwrap_or_default();
+        let versions = self
+            .node
+            .filter(|_| !self.in_a_sheet)
+            .map(|id| self.project.project.versions_for(id));
+        let right = versions
+            .as_ref()
+            .map(|v| self.render_details(v, cx))
+            .unwrap_or_default();
 
         let mark_items = mark_items.map(|(_, name, action, on, key)| (name, action.boxed_clone(), on, key));
         let link = marks.link.is_some();
         let menu = move |away: &[Part]| {
-            if away.is_empty() && details.is_none() {
+            if away.is_empty() && versions.is_none() {
                 return None;
             }
             let away = away.to_vec();
@@ -660,8 +518,8 @@ impl EditorPanel {
                             block_menu(menu, block, &weak)
                         });
                     }
-                    for (ix, (name, action, on, key)) in mark_items.iter().enumerate() {
-                        if has(if ix < 3 { Part::Marks } else { Part::MoreMarks }) {
+                    if has(Part::Marks) {
+                        for (name, action, on, key) in &mark_items {
                             let key = *key;
                             menu = menu.item(
                                 PopupMenuItem::new(*name)
@@ -672,10 +530,12 @@ impl EditorPanel {
                         }
                     }
                     if has(Part::Highlight) {
-                        let weak = weak.clone();
-                        menu = menu.submenu("Highlight", window, cx, move |menu, _, _| {
-                            highlight_menu(menu, highlight, &weak)
-                        });
+                        menu = menu.item(
+                            PopupMenuItem::new("Highlight")
+                                .action(ToggleHighlight.boxed_clone())
+                                .checked(highlight)
+                                .on_click(run(&weak, |e, _, cx| e.toggle_highlight(cx))),
+                        );
                     }
                     if has(Part::Comment) {
                         menu = menu.item(
@@ -699,20 +559,14 @@ impl EditorPanel {
                                 .on_click(run(&weak, |e, _, cx| e.clear_formatting(cx))),
                         );
                     }
-                    let Some(details) = &details else {
+                    let Some(versions) = &versions else {
                         return menu;
                     };
                     if !menu.is_empty() {
                         menu = menu.separator();
                     }
-                    if let (true, false, Some(status)) = (has(Part::Status), read_only, details.status) {
-                        let weak = weak.clone();
-                        menu = menu.submenu("Scene status", window, cx, move |menu, _, _| {
-                            status_menu(menu, status, &weak)
-                        });
-                    }
                     if has(Part::Versions) {
-                        let (weak, versions) = (weak.clone(), details.versions.clone());
+                        let (weak, versions) = (weak.clone(), versions.clone());
                         menu = menu.submenu(versions_label(&versions), window, cx, move |menu, window, cx| {
                             versions_menu(menu, &versions, read_only, &weak, window, cx)
                         });
@@ -739,114 +593,29 @@ impl EditorPanel {
         )
     }
 
-    fn page_details(&self) -> Option<PageDetails> {
-        self.meta.as_ref()?;
-        let id = self.node?;
-        let node = self.project.project.node(id).ok()?;
-        Some(PageDetails {
-            status: (node.kind() == NodeKind::Scene).then(|| node.status()),
-            goal: node.word_goal().filter(|g| *g > 0),
-            tags: node.tags(),
-            versions: self.project.project.versions_for(id),
-        })
-    }
-
-    fn render_details(&self, details: &PageDetails, cx: &mut Context<Self>) -> Vec<(Part, AnyElement)> {
-        let Some(meta) = &self.meta else {
-            return Vec::new();
-        };
+    fn render_details(&self, versions: &[Version], cx: &mut Context<Self>) -> Vec<(Part, AnyElement)> {
         let read_only = self.project.read_only();
         let weak = cx.weak_entity();
-        let mut right = Vec::new();
-
-        let tag_box = {
-            let (tags, input, weak) = (details.tags.clone(), meta.tag.clone(), weak.clone());
-            move |cx: &App| render_tags(&tags, &input, read_only, &weak, cx)
-        };
-        let words = self.word_count(cx);
-        let words_label = match details.goal {
-            Some(g) => format!(
-                "{} / {} · {}%",
-                grouped(words as i64),
-                grouped(g),
-                (words as i64 * 100 / g).min(999)
-            ),
-            None => crate::workspace::words_label(words),
-        };
-        let tags_popover = Popover::new("meta-tags-box")
-            .anchor(Anchor::TopRight)
-            .track_focus(&meta.tag.focus_handle(cx))
-            .trigger(
-                Button::new("meta-tags")
-                    .ghost()
-                    .xsmall()
-                    .label(tags_label(&details.tags))
-                    .tooltip("Tags"),
-            )
-            .content(move |_, _, cx| tag_box(cx));
-        right.push((Part::Tags, tags_popover.into_any_element()));
-
-        let (goal, goal_error) = (meta.goal.clone(), meta.goal_error);
-        let words_popover = Popover::new("meta-words-box")
-            .anchor(Anchor::TopRight)
-            .track_focus(&meta.goal.focus_handle(cx))
-            .trigger(
-                Button::new("meta-words")
-                    .ghost()
-                    .xsmall()
-                    .label(words_label)
-                    .tooltip("Word goal"),
-            )
-            .content(move |_, _, cx| {
-                v_flex()
-                    .key_context(BOX_CONTEXT)
-                    .gap_2()
-                    .text_xs()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().text_color(cx.theme().muted_foreground).child("Word goal"))
-                            .child(div().w(px(80.)).child(Input::new(&goal).xsmall().readonly(read_only))),
-                    )
-                    .children(goal_error.map(|help| div().text_color(cx.theme().danger).child(help)))
-            });
-        right.push((Part::Words, words_popover.into_any_element()));
-
-        if let Some(status) = details.status {
-            let weak = weak.clone();
-            right.push((
-                Part::Status,
-                Button::new("meta-status")
-                    .ghost()
-                    .xsmall()
-                    .label(status.label())
-                    .disabled(read_only)
-                    .tooltip("Scene status")
-                    .dropdown_menu(move |menu, _, _| status_menu(menu, status, &weak))
-                    .into_any_element(),
-            ));
-        }
-
-        let versions = details.versions.clone();
-        right.push((
-            Part::Versions,
-            Button::new("meta-versions")
-                .ghost()
-                .xsmall()
-                .label(versions_label(&versions))
-                .tooltip(match details.status {
-                    Some(_) => "Earlier versions of this scene",
-                    None => "Earlier versions of this page",
-                })
-                .disabled(read_only && versions.is_empty())
-                .dropdown_menu(move |menu, window, cx| versions_menu(menu, &versions, read_only, &weak, window, cx))
-                .into_any_element(),
-        ));
-        right
+        let versions = versions.to_vec();
+        let words = div()
+            .px_1()
+            .text_xs()
+            .child(crate::workspace::words_label(self.word_count(cx)));
+        let versions = Button::new("meta-versions")
+            .ghost()
+            .xsmall()
+            .label(versions_label(&versions))
+            .tooltip("Earlier versions of this page")
+            .disabled(read_only && versions.is_empty())
+            .dropdown_menu(move |menu, window, cx| versions_menu(menu, &versions, read_only, &weak, window, cx));
+        vec![
+            (Part::Words, words.into_any_element()),
+            (Part::Versions, versions.into_any_element()),
+        ]
     }
 
     fn render_version_label(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (input, _) = self.meta.as_ref()?.version_label.as_ref()?;
+        let (input, _) = self.version_label.as_ref()?;
         let theme = cx.theme();
         Some(
             h_flex()
@@ -878,9 +647,8 @@ impl EditorPanel {
                         .label("Save")
                         .on_click(cx.listener(|this, _, _, cx| {
                             let label = this
-                                .meta
+                                .version_label
                                 .as_ref()
-                                .and_then(|m| m.version_label.as_ref())
                                 .map(|(i, _)| i.read(cx).value().trim().to_string())
                                 .unwrap_or_default();
                             this.save_version(&label, cx);
@@ -1230,8 +998,7 @@ impl BasePanel for EditorPanel {
             self.dismiss_name_card(cx);
         }
     }
-    fn on_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_goal(window, cx);
+    fn on_removed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(EditorPanelEvent::Closed);
     }
 }
@@ -1276,8 +1043,7 @@ impl Panel for EditorPanel {
 }
 
 impl Render for EditorPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.refresh_goal(window, cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let read_only = self.project.read_only();
         match self.editor.clone() {
             Some(editor) => menus::edit_commands(v_flex(), editor.read(cx).is_read_only())
@@ -1349,15 +1115,6 @@ fn keep_current_text(project: &Project, v: &Version) -> anyhow::Result<()> {
 /// Short label, full name, action, whether it is on at the caret, mark key.
 type MarkItem<'a> = (&'static str, &'static str, &'a dyn Action, bool, &'static str);
 
-/// What the bar shows about a scene or note, beside its formatting.
-struct PageDetails {
-    /// Scenes only.
-    status: Option<Status>,
-    goal: Option<i64>,
-    tags: Vec<String>,
-    versions: Vec<Version>,
-}
-
 fn block_menu(mut menu: PopupMenu, block: Block, weak: &WeakEntity<EditorPanel>) -> PopupMenu {
     for (b, action) in [
         (Block::Paragraph, &SetParagraph as &dyn Action),
@@ -1384,33 +1141,6 @@ fn block_menu(mut menu: PopupMenu, block: Block, weak: &WeakEntity<EditorPanel>)
             .action(InsertSceneBreak.boxed_clone())
             .on_click(run(weak, |e, _, cx| e.insert_scene_break(cx))),
     )
-}
-
-fn highlight_menu(mut menu: PopupMenu, highlight: Option<Highlight>, weak: &WeakEntity<EditorPanel>) -> PopupMenu {
-    for h in Highlight::ALL {
-        menu = menu.item(
-            PopupMenuItem::new(h.label())
-                .checked(highlight == Some(h))
-                .on_click(run(weak, move |e, _, cx| e.set_highlight(Some(h), cx))),
-        );
-    }
-    menu.separator().item(
-        PopupMenuItem::new("No highlight")
-            .checked(highlight.is_none())
-            .on_click(run(weak, |e, _, cx| e.set_highlight(None, cx))),
-    )
-}
-
-fn status_menu(mut menu: PopupMenu, current: Status, weak: &WeakEntity<EditorPanel>) -> PopupMenu {
-    for st in Status::ALL {
-        let w = weak.clone();
-        menu = menu.item(
-            PopupMenuItem::new(st.label())
-                .checked(st == current)
-                .on_click(move |_, _, cx| w.update(cx, |p, cx| p.set_status(st, cx)).ok().unwrap_or(())),
-        );
-    }
-    menu
 }
 
 fn snippet_menu(mut menu: PopupMenu, weak: &WeakEntity<EditorPanel>) -> PopupMenu {
@@ -1489,58 +1219,6 @@ fn versions_menu(
         });
     }
     menu
-}
-
-/// The tags themselves while they are short, else how many there are.
-fn tags_label(tags: &[String]) -> String {
-    match tags.len() {
-        0 => "Tags".to_string(),
-        n => format!("Tags ({n})"),
-    }
-}
-
-fn render_tags(
-    tags: &[String],
-    input: &Entity<InputState>,
-    read_only: bool,
-    weak: &WeakEntity<EditorPanel>,
-    cx: &App,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    h_flex()
-        .key_context(BOX_CONTEXT)
-        .max_w(px(240.))
-        .gap_1()
-        .items_center()
-        .flex_wrap()
-        .text_xs()
-        .children(tags.iter().enumerate().map(|(ix, tag)| {
-            let (weak, t) = (weak.clone(), tag.clone());
-            h_flex()
-                .items_center()
-                .pl_1p5()
-                .when(read_only, |d| d.pr_1p5())
-                .rounded_full()
-                .bg(theme.accent)
-                .text_color(theme.accent_foreground)
-                .child(format!("#{tag}"))
-                .when(!read_only, |d| {
-                    d.child(
-                        Button::new(ElementId::Name(format!("tag-rm-{ix}").into()))
-                            .ghost()
-                            .xsmall()
-                            .rounded_full()
-                            .icon(IconName::Close)
-                            .tooltip("Remove tag")
-                            .on_click(move |_, _, cx| {
-                                weak.update(cx, |p, cx| p.remove_tag(&t, cx)).ok();
-                            }),
-                    )
-                })
-        }))
-        .when(!read_only, |d| {
-            d.child(div().w(px(80.)).child(Input::new(input).xsmall()))
-        })
 }
 
 /// A toolbar click handler: hand focus back to the page so typing continues

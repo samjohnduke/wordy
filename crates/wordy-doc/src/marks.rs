@@ -2,10 +2,11 @@
 
 use std::ops::Range;
 
-use wordy_doc::loro::LoroText;
-use wordy_doc::{Highlight, Marks, Paragraphs};
+use loro::LoroText;
 
-pub(crate) fn set_mark(text: &LoroText, r: Range<usize>, key: &str, on: bool) {
+use crate::{Highlight, Marks, Paragraphs};
+
+pub fn set_mark(text: &LoroText, r: Range<usize>, key: &str, on: bool) {
     if r.is_empty() {
         return;
     }
@@ -19,7 +20,7 @@ pub(crate) fn set_mark(text: &LoroText, r: Range<usize>, key: &str, on: bool) {
     }
 }
 
-pub(crate) fn set_highlight(text: &LoroText, r: Range<usize>, h: Option<Highlight>) {
+pub fn set_highlight(text: &LoroText, r: Range<usize>, h: Option<Highlight>) {
     if r.is_empty() {
         return;
     }
@@ -29,6 +30,23 @@ pub(crate) fn set_highlight(text: &LoroText, r: Range<usize>, h: Option<Highligh
     };
     if let Err(e) = res {
         tracing::warn!("highlight mark failed: {e}");
+    }
+}
+
+pub fn is_highlighted(paras: &Paragraphs, r: &Range<usize>) -> bool {
+    let parts = segments(paras, r);
+    !parts.is_empty() && parts.iter().all(|(_, m)| m.highlight.is_some())
+}
+
+/// Clear a highlight of any colour, or highlight in yellow whatever has none.
+pub fn toggle_highlight(text: &LoroText, paras: &Paragraphs, r: Range<usize>) {
+    if is_highlighted(paras, &r) {
+        return set_highlight(text, r, None);
+    }
+    for (part, have) in segments(paras, &r) {
+        if have.highlight.is_none() {
+            set_highlight(text, part, Some(Highlight::Yellow));
+        }
     }
 }
 
@@ -52,7 +70,7 @@ fn segments<'a>(paras: &'a Paragraphs, r: &Range<usize>) -> Vec<(Range<usize>, &
 
 /// Make the inline marks over `r` exactly `want` (links included, comments
 /// left alone), by diffing against `paras`, what the text currently carries.
-pub(crate) fn apply(text: &LoroText, paras: &Paragraphs, r: Range<usize>, want: &Marks) {
+pub fn apply(text: &LoroText, paras: &Paragraphs, r: Range<usize>, want: &Marks) {
     for (seg, have) in segments(paras, &r) {
         let bools: [(&str, bool, bool); 5] = [
             ("bold", want.bold, have.bold),
@@ -83,7 +101,7 @@ pub(crate) fn apply(text: &LoroText, paras: &Paragraphs, r: Range<usize>, want: 
 
 /// Swap each range of `paras` (in document order) for its new text, which takes
 /// the marks of the first character it replaces and every comment on the rest.
-pub(crate) fn replace(text: &LoroText, paras: &Paragraphs, edits: &[(Range<usize>, String)]) {
+pub fn replace(text: &LoroText, paras: &Paragraphs, edits: &[(Range<usize>, String)]) {
     for (r, with) in edits.iter().rev() {
         if let Err(e) = text.delete(r.start, r.len()) {
             tracing::warn!("delete failed: {e}");
@@ -118,8 +136,8 @@ pub(crate) fn replace(text: &LoroText, paras: &Paragraphs, edits: &[(Range<usize
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wordy_doc::loro::LoroDoc;
-    use wordy_doc::schema::configure_text_styles;
+    use crate::schema::configure_text_styles;
+    use loro::LoroDoc;
 
     fn body(s: &str) -> LoroText {
         let doc = LoroDoc::new();
@@ -200,5 +218,23 @@ mod tests {
         t.mark(7..8, "comment", "c1").unwrap();
         swap(&t, &[(1..2, ""), (4..5, "日本語"), (7..8, "👩‍👧")]);
         is(&t, &[("a b", ""), ("日本語", "b"), ("c", ""), ("👩‍👧", "c1")]);
+    }
+
+    #[test]
+    fn highlighting_leaves_other_colours_and_clears_any() {
+        let text = body("one two\nthree");
+        text.mark(0..3, "highlight", "green").unwrap();
+        let colours = |text: &LoroText| -> Vec<Option<&'static str>> {
+            let paras = Paragraphs::from_text(text);
+            let runs = paras.iter().flat_map(|p| p.runs.iter());
+            runs.map(|r| r.marks.highlight.map(Highlight::as_str)).collect()
+        };
+        let toggle = |r| toggle_highlight(&text, &Paragraphs::from_text(&text), r);
+        toggle(0..13);
+        assert_eq!(colours(&text), [Some("green"), Some("yellow"), Some("yellow")]);
+        toggle(0..13);
+        assert_eq!(colours(&text), [None, None]);
+        toggle(4..7);
+        assert_eq!(colours(&text), [None, Some("yellow"), None]);
     }
 }

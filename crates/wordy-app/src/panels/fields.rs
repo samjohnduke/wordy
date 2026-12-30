@@ -19,26 +19,6 @@ pub fn show_unless_focused<M: InputModeKind>(
     }
 }
 
-/// Show `now` in a field that saves when left, unless the cursor or an unsaved
-/// edit is there. A reader cannot save, so theirs is dropped.
-pub fn show_unless_edited<M: InputModeKind>(
-    input: &Entity<InputBaseState<M>>,
-    seen: &mut String,
-    now: String,
-    read_only: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> bool {
-    let edited = input.read(cx).value().trim() != seen.as_str();
-    let current = !edited && *seen == now;
-    if current || (edited && !read_only) || is_focused(input, window, cx) {
-        return false;
-    }
-    input.update(cx, |s, cx| s.set_value(now.clone(), window, cx));
-    *seen = now;
-    true
-}
-
 /// Show `now` even with the cursor in the field, as long as nothing was typed.
 pub fn show_around_caret<M: InputModeKind>(
     input: &Entity<InputBaseState<M>>,
