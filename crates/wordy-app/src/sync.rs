@@ -162,6 +162,8 @@ pub struct SyncManager {
     cloud: Option<CloudSync>,
     /// `cloud.json` says this project syncs (kept across unlink/relink).
     cloud_enabled: bool,
+    /// Whether it should sync is not known; see `CloudState::damaged`.
+    cloud_damaged: bool,
     /// When the user last typed, for the idle gap before remote edits land.
     last_edit: Option<Instant>,
     apply_scheduled: bool,
@@ -184,6 +186,7 @@ impl SyncManager {
             cloud_cancel: None,
             cloud: None,
             cloud_enabled: state.enabled,
+            cloud_damaged: state.damaged,
             last_edit: None,
             apply_scheduled: false,
             apply_task: None,
@@ -517,6 +520,10 @@ impl SyncManager {
         self.cloud_enabled
     }
 
+    pub fn cloud_damaged(&self) -> bool {
+        self.cloud_damaged
+    }
+
     pub fn cloud_sync_status(&self) -> CloudSyncStatus {
         match &self.cloud {
             Some(c) => c.status(),
@@ -541,6 +548,7 @@ impl SyncManager {
     pub fn sync_problem(&self) -> Option<&'static str> {
         sync_problem(
             self.cloud_enabled,
+            self.cloud_damaged,
             self.config.cloud.is_some(),
             &self.cloud_sync_status(),
         )
@@ -554,10 +562,12 @@ impl SyncManager {
             None => CloudState::load(&dir),
         };
         state.enabled = on;
+        state.damaged = false;
         if let Err(e) = state.save(&dir) {
             tracing::error!("save cloud state: {e:#}");
         }
         self.cloud_enabled = on;
+        self.cloud_damaged = false;
         self.project.set_read_only(state.read_only());
         if on {
             self.start_room(cx);
@@ -574,6 +584,11 @@ impl SyncManager {
         let Some(acct) = self.config.cloud.clone() else { return };
         let Some(dir) = self.project.dir().cloned() else { return };
         let mut state = CloudState::load(&dir);
+        if state.damaged {
+            self.cloud_enabled = false;
+            self.cloud_damaged = true;
+            return;
+        }
         state.match_project(&self.project.project.doc.oplog_vv());
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<CloudMsg>();
         let room = RoomHandle::start(
@@ -857,8 +872,9 @@ impl SyncManager {
     }
 }
 
-fn sync_problem(enabled: bool, signed_in: bool, status: &CloudSyncStatus) -> Option<&'static str> {
+fn sync_problem(enabled: bool, damaged: bool, signed_in: bool, status: &CloudSyncStatus) -> Option<&'static str> {
     match status {
+        _ if damaged => Some("Sync off: its settings were damaged"),
         _ if !enabled => None,
         _ if !signed_in => Some("Sync off: sign in again"),
         CloudSyncStatus::Failed(_) => Some("Sync off: no access to this project"),
@@ -1007,25 +1023,29 @@ mod tests {
     fn only_a_project_that_should_sync_says_what_is_wrong() {
         let off = CloudSyncStatus::Off;
         let refused = CloudSyncStatus::Failed("no access (HTTP 403)".into());
-        assert_eq!(sync_problem(false, false, &off), None, "never signed in");
-        assert_eq!(sync_problem(false, true, &off), None, "not synced");
-        assert_eq!(sync_problem(true, false, &off), Some("Sync off: sign in again"));
+        assert_eq!(sync_problem(false, false, false, &off), None, "never signed in");
+        assert_eq!(sync_problem(false, false, true, &off), None, "not synced");
+        assert_eq!(sync_problem(true, false, false, &off), Some("Sync off: sign in again"));
         assert_eq!(
-            sync_problem(true, true, &refused),
+            sync_problem(true, false, true, &refused),
             Some("Sync off: no access to this project")
         );
+        for signed_in in [false, true] {
+            let problem = sync_problem(false, true, signed_in, &off);
+            assert_eq!(problem, Some("Sync off: its settings were damaged"));
+        }
         let offline = CloudSyncStatus::Offline("no network".into());
-        assert_eq!(sync_problem(true, true, &offline), None, "comes back by itself");
-        assert_eq!(sync_problem(true, true, &CloudSyncStatus::Connecting), None);
+        assert_eq!(sync_problem(true, false, true, &offline), None, "comes back by itself");
+        assert_eq!(sync_problem(true, false, true, &CloudSyncStatus::Connecting), None);
         let live = |stuck| CloudSyncStatus::Live {
             devices: 1,
             pending: stuck,
             read_only: false,
             stuck,
         };
-        assert_eq!(sync_problem(true, true, &live(false)), None);
+        assert_eq!(sync_problem(true, false, true, &live(false)), None);
         assert_eq!(
-            sync_problem(true, true, &live(true)),
+            sync_problem(true, false, true, &live(true)),
             Some("Some changes from another computer can't be read")
         );
     }

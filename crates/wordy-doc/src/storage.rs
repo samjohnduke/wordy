@@ -205,14 +205,19 @@ pub fn backups(dir: &Path) -> Vec<PathBuf> {
 /// Move a damaged main file aside (`project.loro.corrupt-<stamp>`) so a
 /// recovery save does not destroy the evidence.
 pub fn quarantine(path: &Path) -> Result<PathBuf> {
+    let dst = aside(path);
+    std::fs::rename(path, &dst).with_context(|| format!("moving {} aside", path.display()))?;
+    Ok(dst)
+}
+
+/// Where a damaged file is kept.
+pub fn aside(path: &Path) -> PathBuf {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let name = format!(
         "{}.corrupt-{stamp}",
         path.file_name().and_then(|n| n.to_str()).unwrap_or("project.loro")
     );
-    let dst = path.with_file_name(name);
-    std::fs::rename(path, &dst).with_context(|| format!("moving {} aside", path.display()))?;
-    Ok(dst)
+    path.with_file_name(name)
 }
 
 /// Copy the current snapshot into `snapshots/` with a timestamp and prune old ones.

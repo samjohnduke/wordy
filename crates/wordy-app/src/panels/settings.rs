@@ -646,6 +646,7 @@ impl SettingsPanel {
         let server = m.config.cloud_server();
         let syncable = m.cloud_syncable();
         let project_on = m.cloud_enabled();
+        let project_damaged = m.cloud_damaged();
         let project_status = m.cloud_sync_status();
 
         let mut card = section("Account", cx);
@@ -838,6 +839,11 @@ impl SettingsPanel {
                     card = card.child(div().mt_2().text_sm().font_semibold().child("This project"));
                     let (line, danger) = match &project_status {
                         CloudSyncStatus::Off if project_on => ("Starting to sync…".to_string(), false),
+                        CloudSyncStatus::Off if project_damaged => (
+                            "Sync is off because this project's sync settings were damaged. Your text here is safe, and the damaged file was kept in the project folder. If this project was syncing, turn sync on again: nothing you wrote will be lost."
+                                .to_string(),
+                            true,
+                        ),
                         CloudSyncStatus::Off => (
                             "Kept on this computer only. Turn on syncing to keep a copy on the server and on every linked computer, updated as you type."
                                 .to_string(),

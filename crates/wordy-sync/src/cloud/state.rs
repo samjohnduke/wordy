@@ -5,9 +5,10 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use loro::{LoroDoc, VersionVector, ID};
 use serde::{Deserialize, Serialize};
+use wordy_doc::storage;
 
 pub const FILE_NAME: &str = "cloud.json";
 
@@ -28,6 +29,10 @@ pub struct CloudState {
     /// The two above can be trusted. Wordy 0.1.1 could count an update as
     /// received and lose it, so its copies hear the whole room once more.
     pub replayed: bool,
+    /// The file was damaged, so whether this project should sync is not known
+    /// until the writer says so again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub damaged: bool,
 }
 
 impl CloudState {
@@ -36,12 +41,38 @@ impl CloudState {
     }
 
     pub fn load(project_dir: &Path) -> Self {
-        let mut state: Self = match std::fs::read(Self::path(project_dir)) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-            Err(_) => Self::default(),
+        let path = Self::path(project_dir);
+        let mut state: Self = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+                tracing::error!("{} is damaged: {e}", path.display());
+                Self::replace_damaged(project_dir, &path)
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => {
+                tracing::error!("reading {}: {e}", path.display());
+                Self::unknown()
+            }
         };
         if !state.replayed {
             state.forget_room();
+        }
+        state
+    }
+
+    fn unknown() -> Self {
+        Self {
+            damaged: true,
+            ..Self::default()
+        }
+    }
+
+    fn replace_damaged(project_dir: &Path, path: &Path) -> Self {
+        let state = Self::unknown();
+        // Copied, not moved: with no file at all the project would look like
+        // one that never synced.
+        let kept = std::fs::copy(path, storage::aside(path)).map_err(anyhow::Error::from);
+        if let Err(e) = kept.and_then(|_| state.save(project_dir)) {
+            tracing::error!("keep the damaged {FILE_NAME}: {e:#}");
         }
         state
     }
@@ -62,12 +93,7 @@ impl CloudState {
     }
 
     pub fn save(&self, project_dir: &Path) -> Result<()> {
-        let path = Self::path(project_dir);
-        let tmp = path.with_extension("json.tmp");
-        let bytes = serde_json::to_vec_pretty(self)?;
-        std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
-        std::fs::rename(&tmp, &path).with_context(|| format!("renaming to {}", path.display()))?;
-        Ok(())
+        storage::write_atomic(&Self::path(project_dir), &serde_json::to_vec_pretty(self)?)
     }
 
     /// Shared with us to read only: nothing we change here would be accepted.
@@ -123,6 +149,7 @@ mod tests {
             last_seq: 42,
             pushed_vv: Vec::new(),
             replayed: true,
+            damaged: false,
         };
         st.set_vv(&doc.oplog_vv());
         st.save(dir.path()).unwrap();
@@ -130,6 +157,21 @@ mod tests {
         assert_eq!(back, st);
         assert_eq!(back.vv(), doc.oplog_vv());
         assert!(back.enabled && back.last_seq == 42);
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_and_not_taken_for_a_project_that_never_synced() {
+        let dir = tempfile::tempdir().unwrap();
+        for damage in [&b""[..], b"{\"enabled\": tr", b"\0\0\0\0"] {
+            std::fs::write(CloudState::path(dir.path()), damage).unwrap();
+            assert!(CloudState::load(dir.path()).damaged, "{damage:?}");
+            let kept = std::fs::read_dir(dir.path()).unwrap().flatten().any(|e| {
+                e.file_name().to_string_lossy().starts_with("cloud.json.corrupt-")
+                    && std::fs::read(e.path()).unwrap() == damage
+            });
+            assert!(kept, "{damage:?}");
+            assert!(CloudState::load(dir.path()).damaged, "still so at the next launch");
+        }
     }
 
     #[test]
