@@ -69,8 +69,8 @@ fn offer(project: &Project, read_only: bool) -> Offer {
     }
 }
 
-/// Give a manuscript with no scenes a page to write on, and return its
-/// chapter: the first chapter it has, or a new one. The caller commits.
+/// Give a manuscript with no scenes a page to write on: a new chapter, or a
+/// scene in the first chapter it has. Returns what was added. The caller commits.
 /// `None` when there is a scene already.
 pub fn first_page(project: &Project) -> Result<Option<TreeID>> {
     let root = project.root(Space::Manuscript);
@@ -85,8 +85,7 @@ pub fn first_page(project: &Project) -> Result<Option<TreeID>> {
         return Ok(None);
     }
     if let Some(chapter) = chapter {
-        project.add_scene(chapter)?;
-        return Ok(Some(chapter));
+        return project.add_scene(chapter).map(Some);
     }
     project.create_chapter(act.unwrap_or(root)).map(Some)
 }
@@ -157,6 +156,12 @@ impl EmptyCenter {
             s.set_value("", window, cx);
             s.focus(window, cx);
         });
+    }
+
+    /// The cursor is in the search box, with nothing typed.
+    pub fn is_untouched(&self, window: &Window, cx: &App) -> bool {
+        let input = self.input.read(cx);
+        input.focus_handle(cx).is_focused(window) && input.value().is_empty()
     }
 
     fn hits(&self, cx: &App) -> Vec<Hit> {
@@ -431,7 +436,8 @@ mod tests {
         let chapter = p.create_node(act, NodeKind::Chapter, "Dawn").unwrap();
         p.create_node(act, NodeKind::Chapter, "Dusk").unwrap();
         assert_eq!(offer(&p, false), Offer::StartWriting);
-        assert_eq!(first_page(&p).unwrap(), Some(chapter));
+        assert_eq!(first_page(&p).unwrap(), p.page_scene(chapter));
+        assert!(p.page_scene(chapter).is_some());
         assert_eq!(p.children(act).len(), 2);
         assert_eq!(p.display_title(chapter), "Dawn");
     }

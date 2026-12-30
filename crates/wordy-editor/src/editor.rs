@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -67,6 +68,8 @@ impl Selection {
 pub enum EditorEvent {
     /// The text changed (and was committed to the Loro doc).
     Edited,
+    /// The latest edit is one more for undo to take back, not part of the one before.
+    NewUndoStep,
     SelectionChanged,
     /// A name was Cmd-clicked (Ctrl elsewhere): open its sheet.
     OpenLink(TreeID),
@@ -352,17 +355,18 @@ impl ProseEditor {
         undo.add_exclude_origin_prefix(BULK_ORIGIN);
         {
             let snap = undo_sel.clone();
+            let serial = AtomicI64::new(0);
             undo.set_on_push(Some(Box::new(move |_kind, _span, _event| {
                 let (a, h) = *snap.lock().unwrap();
                 UndoItemMeta {
-                    value: LoroValue::from(vec![LoroValue::I64(a as i64), LoroValue::I64(h as i64)]),
+                    value: LoroValue::from(vec![a as i64, h as i64, serial.fetch_add(1, Ordering::Relaxed)]),
                     cursors: Vec::new(),
                 }
             })));
             let restore = undo_restore.clone();
             undo.set_on_pop(Some(Box::new(move |_kind, _span, meta| {
                 if let LoroValue::List(list) = &meta.value {
-                    if let [LoroValue::I64(a), LoroValue::I64(h)] = list.as_slice() {
+                    if let [LoroValue::I64(a), LoroValue::I64(h), _] = list.as_slice() {
                         *restore.lock().unwrap() = Some((*a as usize, *h as usize));
                     }
                 }
@@ -1075,7 +1079,12 @@ impl ProseEditor {
     }
 
     fn commit(&mut self, cx: &mut Context<Self>) {
+        // An edit merged into the one before it leaves that one's value, serial number and all.
+        let before = self.undo.top_undo_value();
         self.doc.commit_with(CommitOptions::default().origin(&self.origin));
+        if self.undo.top_undo_value() != before {
+            cx.emit(EditorEvent::NewUndoStep);
+        }
         self.refresh(cx);
         cx.emit(EditorEvent::Edited);
     }
@@ -1614,34 +1623,38 @@ impl ProseEditor {
         self.commit(cx);
     }
 
-    pub fn undo(&mut self, cx: &mut Context<Self>) {
+    /// False if there was nothing to undo.
+    pub fn undo(&mut self, cx: &mut Context<Self>) -> bool {
         if self.read_only {
-            return;
+            return false;
         }
         *self.undo_sel.lock().unwrap() = (self.sel.anchor, self.sel.head);
         *self.undo_restore.lock().unwrap() = None;
-        match self.undo.undo() {
-            Ok(true) => {
-                self.after_history(cx);
-            }
-            Ok(false) => {}
-            Err(e) => tracing::warn!("undo failed: {e}"),
+        let done = self.undo.undo().unwrap_or_else(|e| {
+            tracing::warn!("undo failed: {e}");
+            false
+        });
+        if done {
+            self.after_history(cx);
         }
+        done
     }
 
-    pub fn redo(&mut self, cx: &mut Context<Self>) {
+    /// False if there was nothing to redo.
+    pub fn redo(&mut self, cx: &mut Context<Self>) -> bool {
         if self.read_only {
-            return;
+            return false;
         }
         *self.undo_sel.lock().unwrap() = (self.sel.anchor, self.sel.head);
         *self.undo_restore.lock().unwrap() = None;
-        match self.undo.redo() {
-            Ok(true) => {
-                self.after_history(cx);
-            }
-            Ok(false) => {}
-            Err(e) => tracing::warn!("redo failed: {e}"),
+        let done = self.undo.redo().unwrap_or_else(|e| {
+            tracing::warn!("redo failed: {e}");
+            false
+        });
+        if done {
+            self.after_history(cx);
         }
+        done
     }
 
     fn after_history(&mut self, cx: &mut Context<Self>) {
@@ -2906,8 +2919,12 @@ impl Render for ProseEditor {
                 e.move_to(m, true, cx)
             }))
             .on_action(cx.listener(|e, _: &SelectAll, _, cx| e.select_all(cx)))
-            .on_action(cx.listener(|e, _: &Undo, _, cx| e.undo(cx)))
-            .on_action(cx.listener(|e, _: &Redo, _, cx| e.redo(cx)))
+            .on_action(cx.listener(|e, _: &Undo, _, cx| {
+                e.undo(cx);
+            }))
+            .on_action(cx.listener(|e, _: &Redo, _, cx| {
+                e.redo(cx);
+            }))
             .on_action(cx.listener(|e, _: &Copy, _, cx| e.copy(cx)))
             .on_action(cx.listener(|e, _: &Cut, _, cx| e.cut(cx)))
             .on_action(cx.listener(|e, _: &Paste, _, cx| e.paste(cx)))

@@ -12,7 +12,8 @@ use crate::storage::safe_relative;
 
 /// A position in the tree, by neighbours rather than index so it survives
 /// other changes around it.
-pub(crate) struct Place {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
     pub parent: TreeID,
     pub before: Option<TreeID>,
     pub after: Option<TreeID>,

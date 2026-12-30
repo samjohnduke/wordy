@@ -23,7 +23,7 @@ pub use diff::{Diff, DiffSpan, DiffStats};
 pub use loro;
 pub use loro::TreeID;
 pub use mentions::{is_letter, EntityNames, Matcher, Mention};
-pub use node::{safe_to_open, Attachment, Node, NodeKind, Relation, Space};
+pub use node::{safe_to_open, Attachment, Node, NodeKind, Place, Relation, Space};
 pub use paragraphs::{count_words, Block, Highlight, Marks, Paragraph, Paragraphs, Run};
 pub use project::Project;
 pub use project::{BULK_ORIGIN, META_ORIGIN};

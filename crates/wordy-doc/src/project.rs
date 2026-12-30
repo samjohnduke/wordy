@@ -677,23 +677,46 @@ impl Project {
         Ok(new_id)
     }
 
+    /// Where `id` sits now.
+    pub fn place_of(&self, id: TreeID) -> Option<Place> {
+        let parent = self.node(id).ok()?.parent()?;
+        let siblings = self.children(parent);
+        let at = siblings.iter().position(|s| *s == id)?;
+        Some(Place {
+            parent,
+            before: at.checked_sub(1).map(|i| siblings[i]),
+            after: siblings.get(at + 1).copied(),
+        })
+    }
+
+    /// Put `id` at `place`, or as near as its neighbours still allow. False,
+    /// changing nothing, if the place itself is gone.
+    pub fn move_to(&self, id: TreeID, place: &Place) -> Result<bool> {
+        if !self.is_live(place.parent) || self.is_descendant(place.parent, id) {
+            return Ok(false);
+        }
+        let siblings = self.children(place.parent);
+        let still_there = |s: &TreeID| *s != id && siblings.contains(s);
+        if let Some(next) = place.after.filter(still_there) {
+            self.tree().mov_before(id, next)?;
+        } else if let Some(prev) = place.before.filter(still_there) {
+            self.tree().mov_after(id, prev)?;
+        } else {
+            self.tree().mov(id, place.parent)?;
+        }
+        Ok(true)
+    }
+
     /// Bring a trashed node back to where it was, or to the end of its
     /// space's root if that parent is gone or the place was never recorded.
     pub fn restore_node(&self, id: TreeID) -> Result<()> {
         let node = self.node(id)?;
-        match node.trashed_from().filter(|p| self.is_live(p.parent)) {
-            Some(place) => {
-                let siblings = self.children(place.parent);
-                let still_there = |id: &TreeID| siblings.contains(id);
-                if let Some(next) = place.after.filter(still_there) {
-                    self.tree().mov_before(id, next)?;
-                } else if let Some(prev) = place.before.filter(still_there) {
-                    self.tree().mov_after(id, prev)?;
-                } else {
-                    self.tree().mov(id, place.parent)?;
-                }
-            }
-            None => self.tree().mov(id, self.root(node.space()))?,
+        let restored = match node.trashed_from() {
+            Some(place) => self.move_to(id, &place)?,
+            None => false,
+        };
+        if !restored {
+            self.tree().mov(id, self.root(node.space()))?;
         }
         node.set_trashed_from(None)
     }
@@ -701,14 +724,8 @@ impl Project {
     /// Soft delete: move to the space's trash.
     pub fn trash_node(&self, id: TreeID) -> Result<()> {
         let node = self.node(id)?;
-        if let Some(parent) = node.parent().filter(|_| self.is_live(id)) {
-            let siblings = self.children(parent);
-            let at = siblings.iter().position(|s| *s == id).unwrap_or(siblings.len());
-            node.set_trashed_from(Some(&Place {
-                parent,
-                before: at.checked_sub(1).map(|i| siblings[i]),
-                after: siblings.get(at + 1).copied(),
-            }))?;
+        if let Some(place) = self.place_of(id).filter(|_| self.is_live(id)) {
+            node.set_trashed_from(Some(&place))?;
         }
         self.tree().mov(id, self.trash(node.space()))?;
         Ok(())
@@ -778,15 +795,22 @@ impl Project {
 
     /// Whether `id` is live (under a space root rather than a trash root or gone).
     pub fn is_live(&self, id: TreeID) -> bool {
+        self.top_kind(id) == Some(NodeKind::Root)
+    }
+
+    pub fn is_trashed(&self, id: TreeID) -> bool {
+        self.top_kind(id) == Some(NodeKind::Trash)
+    }
+
+    /// The kind of root `id` sits under. `None` if it has been deleted.
+    fn top_kind(&self, id: TreeID) -> Option<NodeKind> {
         let tree = self.tree();
         let mut cur = id;
         loop {
-            match tree.parent(cur) {
-                Some(loro::TreeParentId::Node(p)) => cur = p,
-                Some(loro::TreeParentId::Root) => {
-                    return self.node(cur).map(|n| n.kind() == NodeKind::Root).unwrap_or(false)
-                }
-                _ => return false,
+            match tree.parent(cur)? {
+                TreeParentId::Node(p) => cur = p,
+                TreeParentId::Root => return self.node(cur).ok().map(|n| n.kind()),
+                _ => return None,
             }
         }
     }
@@ -915,6 +939,51 @@ mod tests {
             .unwrap();
         p.save_and_mirror().unwrap();
         assert!(p.is_saved());
+    }
+
+    #[test]
+    fn moving_to_a_place_goes_by_the_neighbours_still_there() {
+        let p = Project::new_in_memory("t").unwrap();
+        let root = p.root(Space::Manuscript);
+        let [one, two, three, four] = ["1", "2", "3", "4"].map(|t| p.create_node(root, NodeKind::Chapter, t).unwrap());
+        let was = p.place_of(two).unwrap();
+        assert_eq!((was.parent, was.before, was.after), (root, Some(one), Some(three)));
+
+        p.move_after(two, four).unwrap();
+        assert!(p.move_to(two, &was).unwrap());
+        assert_eq!(p.children(root), [one, two, three, four]);
+
+        p.move_after(two, four).unwrap();
+        p.trash_node(three).unwrap();
+        assert!(p.move_to(two, &was).unwrap());
+        assert_eq!(p.children(root), [one, two, four], "after the one before it");
+
+        p.move_after(two, four).unwrap();
+        p.trash_node(one).unwrap();
+        assert!(p.move_to(two, &was).unwrap());
+        assert_eq!(p.children(root), [four, two], "neither neighbour is left");
+    }
+
+    #[test]
+    fn a_place_that_is_gone_or_inside_the_item_is_refused() {
+        let p = Project::new_in_memory("t").unwrap();
+        let root = p.root(Space::Manuscript);
+        let [one, two] = ["1", "2"].map(|t| p.create_node(root, NodeKind::Act, t).unwrap());
+        let inside = |parent| Place {
+            parent,
+            before: None,
+            after: None,
+        };
+        p.move_into(two, one).unwrap();
+        assert!(!p.move_to(one, &inside(two)).unwrap());
+        assert!(!p.move_to(one, &inside(one)).unwrap());
+        p.move_into(two, root).unwrap();
+        p.trash_node(two).unwrap();
+        assert!(!p.move_to(one, &inside(two)).unwrap());
+        assert_eq!(p.children(root), [one]);
+        assert!(p.is_trashed(two) && !p.is_trashed(one));
+        p.delete_node(two).unwrap();
+        assert!(!p.is_trashed(two));
     }
 
     #[test]

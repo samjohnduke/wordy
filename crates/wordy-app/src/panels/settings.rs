@@ -8,7 +8,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dock::Panel;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{self, Input, InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _};
 use gpui_kit::prelude::*;
@@ -1470,6 +1470,10 @@ impl SettingsPanel {
                     (
                         k(&[&app::NewItem]),
                         "New chapter, character or note next to the selection",
+                    ),
+                    (
+                        k(&[&input::Undo, &input::Redo]),
+                        "Undo / redo, in the text or for what you last moved, renamed, added or trashed",
                     ),
                     (k(&[&app::Save]), "Save now and keep a backup"),
                     (k(&[&app::Find, &app::Replace]), "Find / find and replace on this page"),

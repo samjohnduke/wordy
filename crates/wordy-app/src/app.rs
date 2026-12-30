@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use anyhow::Result;
-use gpui_kit::component::{ActiveTheme as _, TitleBar};
+use gpui_kit::component::{input, ActiveTheme as _, TitleBar};
 use gpui_kit::*;
 use wordy_doc::{storage, Matcher, Project, TreeID};
 use wordy_editor::LinkTarget;
@@ -252,6 +252,8 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("ctrl-s", Save, None),
+        KeyBinding::new("secondary-z", input::Undo, None),
+        KeyBinding::new("secondary-shift-z", input::Redo, None),
         KeyBinding::new("secondary-n", NewItem, None),
         KeyBinding::new("cmd-shift-t", ToggleTheme, None),
         KeyBinding::new("ctrl-shift-t", ToggleTheme, None),

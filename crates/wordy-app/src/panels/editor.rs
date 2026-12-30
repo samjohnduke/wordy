@@ -29,6 +29,8 @@ use crate::panels::card::NameCard;
 pub enum EditorPanelEvent {
     /// The body changed.
     Edited,
+    /// The body changed by one more undo.
+    NewUndoStep,
     /// This tab became the displayed one in its group.
     Activated,
     /// The tab was closed.
@@ -94,6 +96,7 @@ impl EditorPanel {
         });
         let sub = cx.subscribe(&editor, |this, _, ev: &EditorEvent, cx| match ev {
             EditorEvent::Edited => cx.emit(EditorPanelEvent::Edited),
+            EditorEvent::NewUndoStep => cx.emit(EditorPanelEvent::NewUndoStep),
             EditorEvent::OpenLink(id) => cx.emit(EditorPanelEvent::OpenLink(*id)),
             EditorEvent::DictionaryChanged(w) => cx.emit(EditorPanelEvent::DictionaryChanged(w.clone())),
             // The toolbar reflects the style at the caret.

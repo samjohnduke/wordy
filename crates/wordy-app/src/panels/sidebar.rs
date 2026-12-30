@@ -19,6 +19,7 @@ use crate::app::{
     SharedProject, SidebarActivate, SidebarBack, SidebarDown, SidebarLeft, SidebarRename, SidebarRight, SidebarTrash,
     SidebarUp, SIDEBAR_CONTEXT,
 };
+use crate::arranging::{Change, Step};
 use crate::panels::empty::first_page;
 use crate::panels::settings::{Section, SettingsPanel};
 use crate::{describe, icons};
@@ -28,6 +29,8 @@ pub enum SidebarEvent {
     Open(TreeID),
     /// Titles, order, or metadata changed.
     Changed,
+    /// Something the writer can undo was done. Sent before what follows from it.
+    Did(Step),
     /// A node was trashed or deleted; close its tab and those of everything
     /// inside it.
     Removed(TreeID),
@@ -796,8 +799,10 @@ impl SidebarPanel {
         }
         self.finish_rename(true, cx);
         match first_page(&self.project.project) {
-            Ok(Some(chapter)) => {
+            Ok(Some(added)) => {
+                self.did_add(added, true, cx);
                 self.changed(cx);
+                let chapter = self.project.project.item(added);
                 self.set_mention_filter(None, cx);
                 self.clear_search(window, cx);
                 self.reveal(chapter, cx);
@@ -867,6 +872,7 @@ impl SidebarPanel {
 
     /// Save something just made, and open it or start naming it.
     fn show_new(&mut self, id: TreeID, kind: NodeKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.did_add(id, true, cx);
         self.changed(cx);
         let p = &self.project.project;
         let text = p.text_node(id);
@@ -990,6 +996,32 @@ impl SidebarPanel {
         true
     }
 
+    fn did(&mut self, id: TreeID, change: Change, cx: &mut Context<Self>) {
+        let step = Step::new(&self.project.project, id, change);
+        cx.emit(SidebarEvent::Did(step));
+    }
+
+    fn did_add(&mut self, id: TreeID, opened: bool, cx: &mut Context<Self>) {
+        let mut step = Step::new(&self.project.project, id, Change::Added);
+        step.open = opened.then_some(id);
+        cx.emit(SidebarEvent::Did(step));
+    }
+
+    /// Run `go`, which moves `id`.
+    fn relocate(&mut self, id: TreeID, go: impl FnOnce(&Project) -> Result<()>, cx: &mut Context<Self>) {
+        let p = &self.project.project;
+        let from = p.place_of(id);
+        if let Err(e) = go(p) {
+            tracing::error!("move: {e:#}");
+        }
+        if let (Some(from), Some(to)) = (from, p.place_of(id)) {
+            if from != to {
+                self.did(id, Change::Moved { from, to }, cx);
+            }
+        }
+        self.changed(cx);
+    }
+
     fn move_by(&mut self, id: TreeID, delta: i32, cx: &mut Context<Self>) {
         if self.project.read_only() {
             return;
@@ -1001,21 +1033,11 @@ impl SidebarPanel {
         let Some(ix) = siblings.iter().position(|s| *s == id) else {
             return;
         };
-        let result = if delta < 0 {
-            if ix == 0 {
-                return;
-            }
-            p.move_before(id, siblings[ix - 1])
-        } else {
-            if ix + 1 >= siblings.len() {
-                return;
-            }
-            p.move_after(id, siblings[ix + 1])
-        };
-        if let Err(e) = result {
-            tracing::error!("move: {e:#}");
+        if delta < 0 && ix > 0 {
+            self.relocate(id, |p| p.move_before(id, siblings[ix - 1]), cx);
+        } else if delta > 0 && ix + 1 < siblings.len() {
+            self.relocate(id, |p| p.move_after(id, siblings[ix + 1]), cx);
         }
-        self.changed(cx);
     }
 
     fn duplicate(&mut self, id: TreeID, cx: &mut Context<Self>) {
@@ -1023,7 +1045,10 @@ impl SidebarPanel {
             return;
         }
         match self.project.project.duplicate_node(id) {
-            Ok(new_id) => self.selected = Some(new_id),
+            Ok(new_id) => {
+                self.selected = Some(new_id);
+                self.did_add(new_id, false, cx);
+            }
             Err(e) => tracing::error!("duplicate: {e:#}"),
         }
         self.changed(cx);
@@ -1040,19 +1065,19 @@ impl SidebarPanel {
             cx.notify();
             return;
         }
-        let result = match zone {
-            DropZone::Before => p.move_before(dragged, target),
-            DropZone::After => p.move_after(dragged, target),
-            DropZone::Into => p.move_into(dragged, target),
-        };
-        if let Err(e) = result {
-            tracing::error!("drop: {e:#}");
-        }
         if zone == DropZone::Into && self.collapsed.remove(&target) {
             cx.emit(SidebarEvent::LayoutChanged);
         }
         self.selected = Some(dragged);
-        self.changed(cx);
+        self.relocate(
+            dragged,
+            |p| match zone {
+                DropZone::Before => p.move_before(dragged, target),
+                DropZone::After => p.move_after(dragged, target),
+                DropZone::Into => p.move_into(dragged, target),
+            },
+            cx,
+        );
     }
 
     /// Drop on the empty space under the tree: append to the space root.
@@ -1062,11 +1087,8 @@ impl SidebarPanel {
         }
         self.drop_hint = None;
         let root = self.project.project.root(self.space);
-        if let Err(e) = self.project.project.move_into(dragged, root) {
-            tracing::error!("drop: {e:#}");
-        }
         self.selected = Some(dragged);
-        self.changed(cx);
+        self.relocate(dragged, |p| p.move_into(dragged, root), cx);
     }
 
     /// Track where a drag would land over row `id`.
@@ -1112,22 +1134,29 @@ impl SidebarPanel {
         if self.project.read_only() {
             return;
         }
-        if let Err(e) = self.project.project.trash_node(id) {
-            tracing::error!("trash: {e:#}");
+        let step = Step::new(&self.project.project, id, Change::Trashed);
+        match self.project.project.trash_node(id) {
+            Ok(()) => cx.emit(SidebarEvent::Did(step)),
+            Err(e) => tracing::error!("trash: {e:#}"),
         }
+        self.deselect(id);
+        cx.emit(SidebarEvent::Removed(id));
+        self.changed(cx);
+    }
+
+    pub fn deselect(&mut self, id: TreeID) {
         if self.selection() == Some(id) {
             self.selected = None;
         }
-        cx.emit(SidebarEvent::Removed(id));
-        self.changed(cx);
     }
 
     fn restore(&mut self, id: TreeID, cx: &mut Context<Self>) {
         if self.project.read_only() {
             return;
         }
-        if let Err(e) = self.project.project.restore_node(id) {
-            tracing::error!("restore: {e:#}");
+        match self.project.project.restore_node(id) {
+            Ok(()) => self.did(id, Change::Restored, cx),
+            Err(e) => tracing::error!("restore: {e:#}"),
         }
         self.changed(cx);
     }
@@ -1157,8 +1186,10 @@ impl SidebarPanel {
             return;
         }
         if let Ok(node) = self.project.project.node(id) {
-            if let Err(e) = node.set_include_in_compile(!node.include_in_compile()) {
-                tracing::error!("compile toggle: {e:#}");
+            let included = !node.include_in_compile();
+            match node.set_include_in_compile(included) {
+                Ok(()) => self.did(id, Change::Included(included), cx),
+                Err(e) => tracing::error!("compile toggle: {e:#}"),
             }
         }
         self.changed(cx);

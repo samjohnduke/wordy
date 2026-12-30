@@ -63,9 +63,8 @@ and scenes are separated as they are today.
 
 ## Undo
 
-In the web app, undo and redo cover more than text: adding, duplicating, moving, renaming, trashing,
-restoring, and leaving out of the book, for anything in the sidebar. The desktop app does not do this yet;
-its undo is still for text only.
+In both apps, undo and redo cover more than text: adding, duplicating, moving, renaming, trashing,
+restoring, and leaving out of the book, for anything in the sidebar.
 
 - With the cursor in the text, Cmd-Z takes back whichever came last, the writing or the change to the book.
   Writing is only ever undone in the scene that is open. Elsewhere, Cmd-Z takes back the last change to the

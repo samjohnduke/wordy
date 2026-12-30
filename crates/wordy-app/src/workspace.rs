@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::dock::PanelId;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{panel_handle, DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, PanelStyle};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{self, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, TitleBar};
@@ -27,6 +27,7 @@ use crate::app::{
     SpaceNotes, SpaceWorld, ToggleFocusMode, ToggleReference, ToggleSpellcheck, ToggleTheme, ToggleTypewriter, Zoom,
     QUICK_OPEN_CONTEXT,
 };
+use crate::arranging::{Arranging, Change, Step, Travelled, Way};
 use crate::describe::{self, count};
 use crate::keys::{shortcut, with_shortcut};
 use crate::layout::{Layout, ScenePosition};
@@ -55,11 +56,21 @@ const LAYOUT_DELAY: Duration = Duration::from_millis(400);
 /// A snapshot copy goes to `snapshots/` on the first save of a session and
 /// then at most this often (Ctrl-S always writes one).
 const BACKUP_INTERVAL: Duration = Duration::from_secs(30 * 60);
+/// How long a message stays up, longer when it has something to press.
+const MESSAGE_TIME: Duration = Duration::from_secs(4);
+const OFFER_TIME: Duration = Duration::from_secs(8);
 const RAIL_WIDTH: Pixels = px(56.);
 /// Rows shown in the quick-open palette.
 const QUICK_OPEN_LIMIT: usize = 12;
 /// Commands mixed into a node search (a `>` prefix shows commands only).
 const QUICK_OPEN_MIXED_ACTIONS: usize = 3;
+
+/// What was just done, shown over the page for a few seconds.
+struct Message {
+    text: String,
+    can_undo: bool,
+    _gone: Task<()>,
+}
 
 /// The palette (Ctrl-P): a filter box over every node and every command.
 struct QuickOpenState {
@@ -160,6 +171,8 @@ fn palette_actions(has_editor: bool, read_only: bool) -> Vec<(&'static str, &'st
         ("View", "Switch light or dark", Box::new(ToggleTheme)),
         ("Project", "Search the project", Box::new(SearchProject)),
         ("Project", "New chapter or page", Box::new(NewItem)),
+        ("Edit", "Undo", Box::new(input::Undo)),
+        ("Edit", "Redo", Box::new(input::Redo)),
         ("Project", "Save now", Box::new(Save)),
         ("Project", "Export book…", Box::new(ExportBook)),
         ("Project", "Check spelling while typing", Box::new(ToggleSpellcheck)),
@@ -173,8 +186,6 @@ fn palette_actions(has_editor: bool, read_only: bool) -> Vec<(&'static str, &'st
             ("Edit", "Find and replace", Box::new(Replace)),
             ("Edit", "Next match", Box::new(FindNext)),
             ("Edit", "Previous match", Box::new(FindPrev)),
-            ("Edit", "Undo", Box::new(Undo)),
-            ("Edit", "Redo", Box::new(Redo)),
             ("Edit", "Select all", Box::new(SelectAll)),
             ("Format", "Bold", Box::new(ToggleBold)),
             ("Format", "Italic", Box::new(ToggleItalic)),
@@ -215,8 +226,8 @@ fn writes(action: &dyn Action) -> bool {
         &NewItem,
         &ToggleSpellcheck,
         &Replace,
-        &Undo,
-        &Redo,
+        &input::Undo,
+        &input::Redo,
         &AddComment,
         &EditCommentAtCaret,
         &InsertLink,
@@ -371,6 +382,8 @@ pub struct Workspace {
     /// One-off message for the status bar (e.g. "history compacted at
     /// startup"). Cleared by the next save, so it is seen once per launch.
     notice: Option<String>,
+    message: Option<Message>,
+    arranging: Arranging,
     save_task: Option<Task<()>>,
     /// Set from a failed save until one works.
     save_problem: Option<SaveProblem>,
@@ -454,24 +467,23 @@ impl Workspace {
                 this.reveal_sheet(*id, SidePanels::offer, window, cx);
             }
             SidebarEvent::Changed => this.on_tree_changed(cx),
+            SidebarEvent::Did(step) => this.did(step.clone(), cx),
             SidebarEvent::Removed(id) => {
-                let p = &this.project.project;
-                let gone = this
-                    .editors
-                    .keys()
-                    .copied()
-                    .filter(|t| p.is_descendant(*t, *id))
-                    .collect::<Vec<_>>();
-                let was_in_front = this.active.is_some_and(|t| gone.contains(&t));
-                this.close_nodes(gone, window, cx);
-                if was_in_front && !this.editors.is_empty() {
-                    this.sidebar.update(cx, |s, _| s.hold_still());
-                }
+                this.close_inside(*id, window, cx);
                 this.on_edited(cx);
             }
             SidebarEvent::FocusEditor => this.focus_active(window, cx),
             SidebarEvent::LayoutChanged => this.layout_changed(cx),
-            SidebarEvent::Renamed { id, from, to } => this.on_renamed(*id, from.clone(), to.clone(), window, cx),
+            SidebarEvent::Renamed { id, from, to } => {
+                let p = &this.project.project;
+                let change = Change::Renamed {
+                    from: from.clone(),
+                    to: to.clone(),
+                    known: p.node(*id).is_ok_and(|n| n.aliases().contains(from)),
+                };
+                this.did(Step::new(p, *id, change), cx);
+                this.on_renamed(*id, from.clone(), to.clone(), window, cx);
+            }
         });
         let ref_sub = cx.subscribe_in(
             &reference,
@@ -579,6 +591,8 @@ impl Workspace {
             dirty_nodes: HashSet::new(),
             last_saved: None,
             notice: None,
+            message: None,
+            arranging: Arranging::default(),
             save_task: None,
             save_problem: None,
             asking_to_leave: false,
@@ -1331,6 +1345,7 @@ impl Workspace {
                     this.reference.update(cx, |r, cx| r.refresh_if(id, cx));
                     this.on_edited(cx);
                 }
+                EditorPanelEvent::NewUndoStep => this.arranging.edited(),
                 EditorPanelEvent::OpenLink(id) => this.open_node(*id, window, cx),
                 EditorPanelEvent::KeepOpen(id) => this.pin_reference(*id, window, cx),
                 EditorPanelEvent::DictionaryChanged(w) => this.on_dictionary_changed(w, cx),
@@ -1426,6 +1441,148 @@ impl Workspace {
             }
         }
         self.layout_changed(cx);
+    }
+
+    fn close_inside(&mut self, id: TreeID, window: &mut Window, cx: &mut Context<Self>) {
+        let p = &self.project.project;
+        let gone: Vec<TreeID> = self
+            .editors
+            .keys()
+            .copied()
+            .filter(|t| p.is_descendant(*t, id))
+            .collect();
+        let was_in_front = self.active.is_some_and(|t| gone.contains(&t));
+        self.close_nodes(gone, window, cx);
+        if was_in_front && !self.editors.is_empty() {
+            self.sidebar.update(cx, |s, _| s.hold_still());
+        }
+    }
+
+    // ----- undo -------------------------------------------------------------
+
+    fn did(&mut self, mut step: Step, cx: &mut Context<Self>) {
+        if step.change == Change::Trashed {
+            let p = &self.project.project;
+            step.open = self.active.filter(|open| p.is_descendant(*open, step.id));
+        }
+        if step.offers_undo() {
+            self.tell(step.said(Way::Forward), true, cx);
+        } else if self.message.as_ref().is_some_and(|m| m.can_undo) {
+            // Its button would now take back this step instead.
+            self.message = None;
+        }
+        self.arranging.add(step);
+        cx.notify();
+    }
+
+    fn tell(&mut self, text: String, can_undo: bool, cx: &mut Context<Self>) {
+        let time = if can_undo { OFFER_TIME } else { MESSAGE_TIME };
+        let gone = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(time).await;
+            this.update(cx, |ws, cx| {
+                ws.message = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.message = Some(Message {
+            text,
+            can_undo,
+            _gone: gone,
+        });
+        cx.notify();
+    }
+
+    /// Undo or redo, from the keyboard or a menu. With the cursor in the text
+    /// that is whichever came last, an edit there or a change to the book.
+    fn travel(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self
+            .active
+            .and_then(|id| self.editors.get(&id)?.read(cx).editor().cloned())
+            .filter(|e| e.read(cx).focus.is_focused(window));
+        match text {
+            Some(editor) if !self.arranging.comes_next(way) => {
+                let done = editor.update(cx, |e, cx| match way {
+                    Way::Back => e.undo(cx),
+                    Way::Forward => e.redo(cx),
+                });
+                if done {
+                    self.arranging.text_travelled(way);
+                }
+            }
+            _ => self.travel_the_book(way, window, cx),
+        }
+    }
+
+    fn travel_the_book(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.read_only() {
+            return;
+        }
+        let Some(Travelled { step, said }) = self.arranging.travel(&self.project.project, way) else {
+            return;
+        };
+        self.tell(said, false, cx);
+        let Some(step) = step else { return };
+        self.project.project.commit_meta();
+        if let Change::Renamed { from, to, .. } = step.change {
+            let (from, to) = match way {
+                Way::Back => (to, from),
+                Way::Forward => (from, to),
+            };
+            self.on_renamed(step.id, from, to, window, cx);
+            self.reference.update(cx, |r, cx| r.names_changed(step.id, window, cx));
+        } else if self.project.project.is_trashed(step.id) {
+            self.sidebar.update(cx, |s, _| s.deselect(step.id));
+            self.close_inside(step.id, window, cx);
+        }
+        self.on_tree_changed(cx);
+        let p = &self.project.project;
+        let open = step.open.filter(|id| p.is_live(*id) && p.text_node(*id).is_some());
+        if let Some(id) = open {
+            self.show_node(id, window, cx);
+        }
+    }
+
+    fn render_message(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let Message { text, can_undo, .. } = self.message.as_ref()?;
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .absolute()
+                .bottom_6()
+                .left_0()
+                .right_0()
+                .justify_center()
+                .child(
+                    h_flex()
+                        .id("message")
+                        .occlude()
+                        .max_w(relative(0.8))
+                        .gap_3()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .shadow_md()
+                        .bg(theme.popover)
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_sm()
+                        .text_color(theme.popover_foreground)
+                        .child(div().min_w_0().truncate().child(text.clone()))
+                        .when(*can_undo, |d| {
+                            d.child(
+                                Button::new("message-undo")
+                                    .outline()
+                                    .xsmall()
+                                    .label("Undo")
+                                    .tab_stop(false)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.travel_the_book(Way::Back, window, cx)),
+                                    ),
+                            )
+                        }),
+                ),
+        )
     }
 
     // ----- focus mode, typewriter ------------------------------------------
@@ -2615,6 +2772,30 @@ impl Render for Workspace {
             .when(!self.project.read_only(), |d| {
                 d.on_action(cx.listener(Self::new_item))
                     .on_action(cx.listener(Self::toggle_spellcheck))
+                    .on_action(cx.listener(|this, _: &input::Undo, window, cx| this.travel(Way::Back, window, cx)))
+                    .on_action(cx.listener(|this, _: &input::Redo, window, cx| this.travel(Way::Forward, window, cx)))
+                    // Closing the last page leaves the cursor in this box, which has nothing to undo while empty.
+                    .capture_action(cx.listener(|this, _: &input::Undo, window, cx| {
+                        if this.empty.read(cx).is_untouched(window, cx) {
+                            cx.stop_propagation();
+                            this.travel(Way::Back, window, cx)
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &input::Redo, window, cx| {
+                        if this.empty.read(cx).is_untouched(window, cx) {
+                            cx.stop_propagation();
+                            this.travel(Way::Forward, window, cx)
+                        }
+                    }))
+                    // The page would take these itself, without regard to the rest of the book.
+                    .capture_action(cx.listener(|this, _: &wordy_editor::Undo, window, cx| {
+                        cx.stop_propagation();
+                        this.travel(Way::Back, window, cx)
+                    }))
+                    .capture_action(cx.listener(|this, _: &wordy_editor::Redo, window, cx| {
+                        cx.stop_propagation();
+                        this.travel(Way::Forward, window, cx)
+                    }))
             })
             .on_action(cx.listener(Self::quick_open))
             .on_action(cx.listener(Self::next_tab))
@@ -2697,6 +2878,7 @@ impl Render for Workspace {
                             .min_w_0()
                             .h_full()
                             .child(self.dock.clone())
+                            .children(self.render_message(cx))
                             .children(self.render_quick_open(cx)),
                     ),
             )
