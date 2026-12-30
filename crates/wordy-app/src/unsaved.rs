@@ -13,8 +13,10 @@ use crate::lock;
 fn copy_path(config: &Path, project: &Project) -> Option<PathBuf> {
     // The folder may be on a drive that has gone, so it is not looked up.
     let dir = std::path::absolute(project.dir.as_deref()?).ok()?;
-    let folder = sha256_hex(dir.as_os_str().as_encoded_bytes());
-    let name = format!("{}-{}.loro", project.id(), &folder[..16]);
+    // Hashed because the id comes from the document, which others can write.
+    let id = sha256_hex(project.id().as_bytes());
+    let key = [id.as_bytes(), b"/", dir.as_os_str().as_encoded_bytes()].concat();
+    let name = format!("{}.loro", sha256_hex(&key));
     Some(config.join("unsaved").join(name))
 }
 
@@ -115,5 +117,24 @@ mod tests {
         assert!(restore_in(tmp.path(), &project).unwrap().contains("could not read"));
         let left: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().collect();
         assert_eq!(std::fs::read(left[0].as_ref().unwrap().path()).unwrap(), b"cut short");
+    }
+
+    #[test]
+    fn the_projects_id_cannot_choose_where_the_copy_goes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, dir) = (tmp.path().join("config"), tmp.path().join("Draft"));
+        let project = Project::create(&dir, "Draft").unwrap();
+        project.project_map().insert("id", "../../a/b").unwrap();
+        project.save().unwrap();
+        project.set_name("Edited").unwrap();
+
+        let copy = keep_in(&config, &project).unwrap().unwrap();
+        assert_eq!(copy.parent(), Some(config.join("unsaved").as_path()));
+        assert_eq!(std::fs::read_dir(config.join("unsaved")).unwrap().count(), 1);
+        let project = Project::open(&dir).unwrap();
+        assert_eq!(project.name(), "Draft");
+        assert!(restore_in(&config, &project).unwrap().starts_with("Restored"));
+        assert_eq!(project.name(), "Edited");
+        assert!(!copy.exists());
     }
 }
