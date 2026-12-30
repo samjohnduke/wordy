@@ -8,7 +8,6 @@ import {
   insertSceneBreak,
   setBlock,
   setLink,
-  smartReplacement,
   toggleFormat,
 } from "../src/editor/commands";
 import { fromFlat, paragraph, schema } from "../src/editor/schema";
@@ -87,8 +86,7 @@ function press(state: EditorState, key: string) {
   return show(view.state);
 }
 
-function type(state: EditorState, text: string) {
-  const view = host(state);
+function type(state: EditorState, text: string, view = host(state)) {
   for (const letter of text) {
     const { from, to } = view.state.selection;
     const plain = () => view.state.tr.insertText(letter, from, to);
@@ -113,6 +111,10 @@ describe("Enter", () => {
     [["h1:Ti|tle"], ["h1:Ti", "h1:|tle"]],
     [["quote:Said|"], ["quote:Said", "quote:|"]],
     [
+      ["quote:Said", "quote:|"],
+      ["quote:Said", "p:|"],
+    ],
+    [
       ["break:|", "p:next"],
       ["break:", "p:|", "p:next"],
     ],
@@ -134,7 +136,16 @@ describe("Backspace", () => {
       ["p:one", "break:|", "p:two"],
       ["p:one|", "p:two"],
     ],
-    [["p:one", "quote:|"], ["p:one|"]],
+    [
+      ["p:one", "quote:|"],
+      ["p:one", "p:|"],
+    ],
+    [["quote:|"], ["p:|"]],
+    [["p:one", "h1:|"], ["p:one|"]],
+    [
+      ["break:", "quote:|two"],
+      ["break:", "p:|two"],
+    ],
   ])("%j", (before, after) => expect(press(given(...before), "Backspace")).toEqual(after));
 });
 
@@ -161,14 +172,20 @@ describe("typing", () => {
   test.each([
     [["p:|"], "***", ["break:", "p:|"]],
     [["p:|"], '"Go," she said--"now..."', ["p:“Go,” she said—“now…”|"]],
-    [["p:|"], "'Tis Mara's", ["p:‘Tis Mara’s|"]],
+    [["p:|"], "'Tis Mara's", ["p:’Tis Mara’s|"]],
+    [["p:|"], '"I never--" She left.', ["p:“I never—” She left.|"]],
+    [["p:|"], "get 'em, in the '90s.", ["p:get ’em, in the ’90s.|"]],
     [["break:|", "p:x"], "Hi", ["break:", "p:Hi|", "p:x"]],
   ])("%j + %s", (before, text, after) => expect(type(given(...before), text)).toEqual(after));
 });
 
-test("quotes open after a dash or bracket and close after a word", () => {
-  expect(smartReplacement("so (", '"')?.insert).toBe("“");
-  expect(smartReplacement("word", '"')?.insert).toBe("”");
+test("an apostrophe put right keeps its formatting", () => {
+  let state = given("p:‘em|");
+  state = state.apply(state.tr.addMark(1, 4, schema.marks.bold!.create()));
+  const view = host(state);
+  type(state, ",", view);
+  expect(view.state.doc.textContent).toBe("’em,");
+  expect(view.state.doc.nodeAt(1)!.marks.map((mark) => mark.type.name)).toEqual(["bold"]);
 });
 
 test("choosing the block a paragraph already has turns it back into body text", () => {

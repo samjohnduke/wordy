@@ -19,6 +19,7 @@ import { type Block, HIGHLIGHTS } from "../doc/schema";
 import { wordAt } from "../doc/words";
 import { isFromLoro } from "./binding";
 import { paragraph, schema } from "./schema";
+import { smartReplacement, wrongOpeningQuote } from "./typography";
 
 type MarkName =
   "bold" | "italic" | "underline" | "strike" | "smallcaps" | "highlight" | "link" | "comment";
@@ -54,7 +55,10 @@ export const setBlock =
     return true;
   };
 
+const isEmptyQuote = ($pos: ResolvedPos) => blockOf($pos) === "quote" && !$pos.parent.content.size;
+
 const enter: Command = (state, dispatch) => {
+  if (state.selection.empty && isEmptyQuote(state.selection.$from)) return demote(state, dispatch);
   const tr = state.tr.deleteSelection();
   const { $from } = tr.selection;
   const block = blockOf($from);
@@ -72,8 +76,8 @@ const enter: Command = (state, dispatch) => {
 
 const demote: Command = (state, dispatch) => {
   const { $cursor } = state.selection as TextSelection;
-  if (!$cursor || $cursor.parentOffset || blockOf($cursor) === "p" || !$cursor.parent.content.size)
-    return false;
+  if (!$cursor || $cursor.parentOffset || blockOf($cursor) === "p") return false;
+  if (!$cursor.parent.content.size && !isEmptyQuote($cursor)) return false;
   dispatch?.(state.tr.setNodeAttribute($cursor.before(1), "block", "p"));
   return true;
 };
@@ -238,16 +242,6 @@ export function removeCommentMarks(state: EditorState, id: string): Transaction 
   return state.tr.removeMark(0, state.doc.content.size, comment.create({ value: id }));
 }
 
-const OPENS_QUOTE = /(?:^|[\s([{‘“—–/])$/;
-
-export function smartReplacement(before: string, typed: string) {
-  if (typed === '"') return { remove: 0, insert: OPENS_QUOTE.test(before) ? "“" : "”" };
-  if (typed === "'") return { remove: 0, insert: OPENS_QUOTE.test(before) ? "‘" : "’" };
-  if (typed === "-" && before.endsWith("-")) return { remove: 1, insert: "—" };
-  if (typed === "." && before.endsWith("..")) return { remove: 2, insert: "…" };
-  return undefined;
-}
-
 export interface EditorActions {
   undo: Command;
   redo: Command;
@@ -290,10 +284,15 @@ export function editingPlugins(actions: EditorActions): Plugin[] {
             return true;
           }
           const smart = smartReplacement(before, text);
-          if (!smart) return false;
-          view.dispatch(
-            state.tr.insertText(smart.insert, from - smart.remove, to).scrollIntoView(),
-          );
+          const back = wrongOpeningQuote(before, text);
+          if (!smart && !back) return false;
+          const tr = state.tr.insertText(smart?.insert ?? text, from - (smart?.remove ?? 0), to);
+          if (back) {
+            const quote = from - back;
+            const { marks } = state.doc.nodeAt(quote)!;
+            tr.replaceWith(quote, quote + 1, schema.text("’", marks));
+          }
+          view.dispatch(tr.scrollIntoView());
           return true;
         },
       },
@@ -311,8 +310,8 @@ export function editingPlugins(actions: EditorActions): Plugin[] {
     keymap({
       Enter: enter,
       "Shift-Enter": enter,
-      Backspace: chainCommands(deleteSelection, removeBreak(-1), demote, joinBackward),
-      "Mod-Backspace": chainCommands(deleteSelection, removeBreak(-1), demote, joinBackward),
+      Backspace: chainCommands(deleteSelection, demote, removeBreak(-1), joinBackward),
+      "Mod-Backspace": chainCommands(deleteSelection, demote, removeBreak(-1), joinBackward),
       Delete: chainCommands(deleteSelection, removeBreak(1), joinForward),
       "Mod-Delete": chainCommands(deleteSelection, removeBreak(1), joinForward),
       "Mod-a": selectAll,
