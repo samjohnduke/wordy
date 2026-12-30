@@ -109,6 +109,7 @@ const KEYS = {
   ArrowDown: { code: "ArrowDown", windowsVirtualKeyCode: 40 },
   Home: { code: "Home", windowsVirtualKeyCode: 36 },
   End: { code: "End", windowsVirtualKeyCode: 35 },
+  ",": { code: "Comma", windowsVirtualKeyCode: 188 },
 };
 // macOS text commands, which synthetic key events don't trigger by themselves.
 const COMMANDS = {

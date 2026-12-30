@@ -190,9 +190,37 @@ async function writing({ context, open, step }) {
   );
   equal(await a.eval(`document.querySelector(".toolbar").checkVisibility()`), false, "toolbar");
   await shot(a, "focus");
+  await a.press("Meta+ArrowUp");
+  await poll("the first paragraph to be current", () =>
+    a.eval(`document.querySelector(".prose > .active")?.textContent.startsWith("Mara")`),
+  );
   await a.press("Escape");
   await a.see(".rail");
   await poll("full strength again", async () => (await strengths()) === 1);
+
+  step("speech that breaks off closes, and an empty quote line ends the quote");
+  await a.press("Meta+ArrowDown");
+  await a.press("Enter");
+  await a.press("Meta+Alt+4");
+  await a.type('"I never--" \'Tis late.\n\nPlain.');
+  await a.see(".prose blockquote >> “I never—” ’Tis late.");
+  await a.see(".prose > p >> Plain.");
+  await a.press("Enter");
+  await a.press("Meta+Alt+4");
+  await a.see(".prose blockquote:has(> br:only-child)");
+  await a.press("Backspace");
+  await a.gone(".prose blockquote:has(> br:only-child)");
+  await synced(a);
+
+  step("shortcuts are written with this computer's keys");
+  const mac = await a.eval(`navigator.platform.startsWith("Mac")`);
+  await a.see(`[aria-label="Comment (${mac ? "⇧⌘M" : "Ctrl+Shift+M"})"]`);
+  await a.press("Meta+,");
+  await a.see(`.shortcuts div:has(dd) >> ${mac ? "⌥⌘4" : "Ctrl+Alt+4"}`);
+  await shot(a, "settings");
+  await a.goto(scene);
+  await a.see(".prose");
+  await a.click(".prose p");
 
   step("a second tab shows the same text and edits travel both ways");
   const url = await a.eval("location.href");
@@ -307,10 +335,28 @@ async function organising(run) {
   await a.press("Meta+Alt+f");
   await a.type("tide");
   await a.see(".found.current");
+  await a.see(".find output >> 1 of 1");
+  await a.fill('[aria-label="Find"]', "tid");
+  await a.see(".find output >> No matches");
+  await a.fill('[aria-label="Find"]', '"wait"');
+  await a.see(".found.current >> “wait”");
+  await a.fill('[aria-label="Find"]', "tide");
   await a.fill('[aria-label="Replace with"]', "water");
-  await a.click(".find button >> All");
+  await shot(a, "replace");
+  await a.click(".find button >> Replace all");
   await reads(a, "the water went out");
+  await a.see(".find output >> Replaced 1");
+  // Changes made close together are undone together.
+  await sleep(800);
+  await a.fill('[aria-label="Find"]', "the");
+  await a.see(".find output >> 2 of 2");
+  await a.fill('[aria-label="Replace with"]', "the the");
+  await a.press("Enter");
+  await reads(a, "the the TK bell rang.");
+  await a.see(".find output >> 1 of 3");
   await a.press("Escape");
+  await a.press("Meta+z");
+  await poll("the replacement to be undone", async () => (await prose(a)).includes("The TK bell"));
 
   step("search the project, organise, trash and restore");
   await a.press("Meta+Shift+f");
@@ -443,6 +489,25 @@ async function organising(run) {
     "false",
     "reader's text is editable",
   );
+  await reader.press("Meta+f");
+  await reader.fill('[aria-label="Find"]', "wat");
+  await reader.see(".find output >> 1 of 1");
+  equal(
+    await reader.eval(`!!document.querySelector('[aria-label="Replace with"]')`),
+    false,
+    "replace",
+  );
+  await reader.press("Escape");
+  await reader.press("Meta+,");
+  await reader.see(".shortcuts dd >> Search the project");
+  const settings = await reader.eval(
+    `document.querySelector("main")?.innerText ?? document.body.innerText`,
+  );
+  for (const offer of ["Replace on this page", "Share this project"])
+    equal(settings.includes(offer), false, `reader is offered "${offer}"`);
+  await shot(reader, "settings-reader");
+  await reader.goto(url);
+  await reads(reader, "the water went out");
   await a.click(".prose p");
   await a.press("Meta+ArrowDown");
   await a.type(" Still here.");
