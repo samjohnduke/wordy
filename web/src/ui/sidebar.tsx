@@ -24,7 +24,6 @@ import {
 } from "../app/outline";
 import { readStored, store as remember } from "../app/prefs";
 import { searchProject } from "../app/search";
-import { askAfterRename } from "../app/rename";
 import type { Workspace } from "../app/workspace";
 import {
   useCanWrite,
@@ -70,12 +69,13 @@ export function createItem(workspace: Workspace, space: Space, kind: Kind, templ
     after = parent.id;
     parent = nodes.get(parent.parent)!;
   }
-  if (kind === "scene") return workspace.open(project.createNode(parent.id, kind, "", after));
+  if (kind === "scene") return workspace.addScene(parent.id, after);
   if (kind === "chapter") return workspace.addChapter(parent.id, after);
   const label = template ? templateById(template).label : KIND_LABELS[kind];
   const title = template === "custom" ? "New item" : `New ${label.toLowerCase()}`;
   const id = project.createNode(parent.id, kind, title, after);
   if (template) project.edit(id, (node) => node.set("template", template));
+  workspace.added(id);
   workspace.openNew(id);
 }
 
@@ -182,7 +182,7 @@ function SpaceTree({ space }: { space: Space }) {
         }}
         onDrop={() => {
           if (dragged && root && outline.nodes.get(dragged)?.space === space)
-            store.project.moveNode(dragged, root, "inside");
+            workspace.move(dragged, root, "inside");
         }}
       >
         <ul role="tree" aria-label={SPACE_LABELS[space]} onKeyDown={moveFocus}>
@@ -265,7 +265,7 @@ function Row({
   const items = (): (MenuItem | "divider")[] => {
     if (node.trashed)
       return [
-        { label: "Restore", run: () => project.restoreNode(id) },
+        { label: "Restore", run: () => workspace.restore(id) },
         {
           label: "Delete permanently…",
           danger: true,
@@ -279,23 +279,23 @@ function Row({
         ? ([{ label: "Add scene", run: () => workspace.addScene(id) }, "divider"] as const)
         : []),
       { label: "Rename", run: () => setRenaming(id) },
-      { label: "Duplicate", run: () => workspace.open(project.duplicateNode(id)) },
+      { label: "Duplicate", run: () => workspace.duplicate(id) },
       {
         label: "Move up",
         disabled: at <= 0,
-        run: () => project.moveNode(id, siblings[at - 1]!, "before"),
+        run: () => workspace.move(id, siblings[at - 1]!, "before"),
       },
       {
         label: "Move down",
         disabled: at >= siblings.length - 1,
-        run: () => project.moveNode(id, siblings[at + 1]!, "after"),
+        run: () => workspace.move(id, siblings[at + 1]!, "after"),
       },
       ...(node.space === "manuscript"
         ? ([
             "divider",
             {
               label: node.included ? "Leave out of the book" : "Include in the book",
-              run: () => project.setIncluded(id, !node.included),
+              run: () => workspace.setIncluded(id, !node.included),
             },
           ] as const)
         : []),
@@ -310,7 +310,7 @@ function Row({
     if (next === node.title) return;
     if (!next && !canBeUntitled(store.snapshot.outline, node)) return;
     store.rename(id, next);
-    askAfterRename(workspace, id, node.title, next);
+    workspace.renamed(id, node.title);
   };
 
   return (
@@ -365,7 +365,7 @@ function Row({
       onDrop={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (dragged && drop) project.moveNode(dragged, id, drop);
+        if (dragged && drop) workspace.move(dragged, id, drop);
         if (page && drop === "inside") onToggle(id, true);
         setDrop(undefined);
       }}

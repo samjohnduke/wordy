@@ -18,6 +18,8 @@ const READING_SHORTCUTS: [string, string][] = [
   [keys("Mod+Shift+Y"), "Typewriter scrolling"],
 ];
 const WRITING_SHORTCUTS: [string, string][] = [
+  [keys("Mod+Z"), "Undo writing, moving, renaming or trashing"],
+  [keys("Mod+Shift+Z"), "Redo"],
   [keys(MAC ? "Mod+Alt+F" : "Mod+H"), "Replace on this page"],
   [`${keys("Mod+K")} or [[`, "Link a character or place"],
   [keys("Mod+Shift+M"), "Comment"],

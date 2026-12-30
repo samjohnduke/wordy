@@ -8,6 +8,9 @@ import { docFromDelta, flatText, fromFlat, MARK_NAMES, markValue, toFlat } from 
 const FROM_LORO = "loro";
 export const isFromLoro = (tr: Transaction) => tr.getMeta(FROM_LORO) === true;
 
+/** Tells undo groups apart. Shared, because a history outlives the bindings that write to it. */
+let pushes = 0;
+
 type Saved = { anchor?: Cursor; head?: Cursor };
 
 /** Keeps one ProseMirror view and one stored body equal, in both directions. */
@@ -22,11 +25,12 @@ export class BodyBinding {
     private readonly doc: LoroDoc,
     private readonly body: LoroText,
     private readonly history: UndoManager | undefined,
+    private readonly onEdit?: () => void,
   ) {
     this.unsubscribe = body.subscribe((batch: LoroEventBatch) => this.pull(batch));
     history?.setOnPush((isUndo) => {
       const { anchor, head } = this.writing && isUndo ? this.beforeEdit : this.cursors();
-      return { value: null, cursors: anchor && head ? [anchor, head] : [] };
+      return { value: ++pushes, cursors: anchor && head ? [anchor, head] : [] };
     });
     history?.setOnPop((_, { cursors }) => {
       this.restored = cursors;
@@ -81,6 +85,7 @@ export class BodyBinding {
     const own = transactions.filter((tr) => tr.docChanged && !isFromLoro(tr));
     if (!own.length) return;
     if (this.history) this.beforeEdit = this.cursors(before);
+    const group = this.history?.topUndoValue();
     this.writing = true;
     try {
       const stored = this.body.toString();
@@ -97,6 +102,8 @@ export class BodyBinding {
     } finally {
       this.writing = false;
     }
+    // An edit merged into the group before it keeps that group's value.
+    if (this.history && this.history.topUndoValue() !== group) this.onEdit?.();
     const { doc } = transactions.at(-1)!;
     if (this.body.length !== doc.content.size - doc.childCount) {
       console.error("The editor and the stored text disagreed; reloading the stored text");

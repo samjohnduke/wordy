@@ -60,3 +60,20 @@ with no scenes offers Start writing, which adds the blank scene. Opening a chapt
 
 A new scene break inside a page is the existing `* * *`. In exports, a blank scene title prints nothing,
 and scenes are separated as they are today.
+
+## Undo
+
+In the web app, undo and redo cover more than text: adding, duplicating, moving, renaming, trashing,
+restoring, and leaving out of the book, for anything in the sidebar. The desktop app does not do this yet;
+its undo is still for text only.
+
+- With the cursor in the text, Cmd-Z takes back whichever came last, the writing or the change to the book.
+  Writing is only ever undone in the scene that is open. Elsewhere, Cmd-Z takes back the last change to the
+  book. A title or other field being typed in keeps its own undo.
+- Moving and trashing show a message with an Undo button, because they are the easiest to do by accident.
+  Every undo and redo says what it did.
+- Undoing something added puts it in the trash, never deletes it, so writing in it is safe.
+- Undoing a World rename asks about the name in the text again, the other way round.
+- Undo covers this visit and this device only. If someone has since changed the same thing, theirs stays and
+  a message says so.
+- Deleting permanently, details on a World sheet, comments and attachments are not covered.

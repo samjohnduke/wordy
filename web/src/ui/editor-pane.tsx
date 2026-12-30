@@ -36,7 +36,6 @@ import {
   openedBy,
   type OutlineNode,
 } from "../app/outline";
-import { askAfterRename } from "../app/rename";
 import { isPage, type Workspace } from "../app/workspace";
 import {
   useCanWrite,
@@ -53,7 +52,6 @@ import { createItem, totalWords } from "./sidebar";
 export function NodePane({ id }: { id: NodeId }) {
   const node = useSnapshot((snapshot) => snapshot.outline.nodes.get(id));
   const workspace = useWorkspace();
-  const store = useProjectStore();
   const canWrite = useCanWrite();
   const item = useSnapshot((snapshot) => node && itemOf(snapshot.outline, node));
   if (!node || !item || node.kind === "root" || node.kind === "trash")
@@ -75,7 +73,7 @@ export function NodePane({ id }: { id: NodeId }) {
           <p className="banner">
             This is in the trash.
             {canWrite && (
-              <button type="button" onClick={() => store.project.restoreNode(item.id)}>
+              <button type="button" onClick={() => workspace.restore(item.id)}>
                 Restore
               </button>
             )}
@@ -104,7 +102,6 @@ function Heading({
   const parent = useSnapshot((snapshot) => snapshot.outline.nodes.get(item.parent!));
   const title = useSnapshot((snapshot) => displayTitle(snapshot.outline, node));
   const untitled = useSnapshot((snapshot) => canBeUntitled(snapshot.outline, item));
-  const renamed = (from: string, to: string) => askAfterRename(workspace, item.id, from, to);
   const header = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!workspace.takeUnnamed(node.id)) return;
@@ -129,7 +126,7 @@ function Heading({
         wraps
         readOnly={!canWrite}
         onSave={(title) => store.rename(item.id, title.trim() && title)}
-        onDone={renamed}
+        onDone={(from) => workspace.renamed(item.id, from)}
         onEnter={() => workspace.editor?.view.focus()}
       />
     </header>
@@ -224,6 +221,8 @@ function Body({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
       doc: project.doc,
       body: source.body,
       history: source.history,
+      onEdit: () => workspace.arranging.edited(),
+      around: { undo: workspace.undoInText, redo: workspace.redoInText },
       node: id,
       matcher: store.snapshot.matcher,
       label: () => `Text of ${shownTitle.current}`,

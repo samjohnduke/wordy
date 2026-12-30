@@ -579,6 +579,68 @@ async function organising(run) {
   await a.click(".modal button >> Delete permanently");
   await a.gone(".trash");
 
+  step("undo a move, a rename, trashing and a new chapter");
+  const said = (text) => a.see(`.toast >> ${text}`);
+  const inBook = (names) =>
+    poll(`${names} in the book`, () =>
+      a.eval(
+        `[...document.querySelectorAll(".row .name")].filter((name) => !name.closest(".trash")).map((name) => name.textContent).join() === ${JSON.stringify(names)}`,
+      ),
+    );
+  const editing = (title) =>
+    poll(`the text of ${title} to open`, () =>
+      a.eval(`document.activeElement?.getAttribute("aria-label") === "Text of ${title}"`),
+    );
+  const undoButton = () => a.click(".toast button >> Undo");
+  await reads(a, "TK bell");
+  const harbour = await prose(a);
+  await a.click(".prose p");
+  await add(a, "Chapter", "Two");
+  await inBook("One,Harbour,Two");
+  await a.type("Gulls.");
+  await reads(a, "Gulls.");
+  await menu(a, "Two", "Move up");
+  await inBook("Two,One,Harbour");
+  await said("Moved “Two”.");
+  await shot(a, "undo-move");
+  await undoButton();
+  await inBook("One,Harbour,Two");
+  await said("“Two” is back where it was.");
+  await a.press("Meta+Shift+z");
+  await inBook("Two,One,Harbour");
+  await a.click(".prose p");
+  await a.press("Meta+z");
+  await inBook("One,Harbour,Two");
+  await reads(a, "Gulls.");
+  await a.press("Meta+z");
+  await poll("the text to be undone", async () => !(await prose(a)).includes("Gulls."));
+  await inBook("One,Harbour,Two");
+  await a.press("Meta+z");
+  await inBook("One,Harbour,New chapter");
+  await a.press("Meta+z");
+  await inBook("One,Harbour");
+  await a.see(".trash summary >> Trash (1)");
+  await editing("Harbour");
+  for (const count of [1, 2, 3]) {
+    await a.press("Meta+Shift+z");
+    await inBook(count === 1 ? "One,Harbour,New chapter" : "One,Harbour,Two");
+    await editing(count === 1 ? "New chapter" : "Two");
+  }
+  await reads(a, "Gulls.");
+  await menu(a, "Two", "Move to trash");
+  await said("“Two” is in the trash.");
+  await undoButton();
+  await inBook("One,Harbour,Two");
+  await a.see(".tab[data-current] >> Two");
+  await reads(a, "Gulls.");
+  await menu(a, "Two", "Move to trash");
+  await a.click(".trash summary");
+  await menu(a, "Two", "Delete permanently");
+  await a.click(".modal button >> Delete permanently");
+  await a.gone(".trash");
+  await a.click(".row .name >> Harbour");
+  await poll("the first scene as it was", async () => (await prose(a)) === harbour);
+
   step("a double click renames without opening, and one click opens");
   await a.press("Meta+0");
   await a.see(".home");

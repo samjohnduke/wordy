@@ -52,6 +52,13 @@ export interface Version {
   frontiers: Uint8Array;
 }
 
+/** A place among siblings. Either neighbour may be missing, or have gone since. */
+export interface Spot {
+  parent: NodeId;
+  before: string;
+  after: string;
+}
+
 const META = { origin: "meta" };
 export const bodyOrigin = (body: LoroText) => `body:${body.id}`;
 
@@ -130,7 +137,7 @@ export class ProjectNode {
     return (this.body?.toString() ?? "").replace(/\n$/, "");
   }
   /** Its parent and the siblings either side, as noted when it was trashed. */
-  get trashedFrom(): { parent: NodeId; before: string; after: string } | undefined {
+  get trashedFrom(): Spot | undefined {
     const [parent, before = "", after = ""] = this.strings("trashed_from");
     return parent && /^\d+@\d+$/.test(parent)
       ? { parent: parent as NodeId, before, after }
@@ -377,6 +384,29 @@ export class Project {
     this.commit();
   }
 
+  spotOf(id: NodeId): Spot | undefined {
+    const parent = this.node(id)?.parent;
+    if (!parent) return undefined;
+    const siblings = this.children(parent);
+    const at = siblings.indexOf(id);
+    return { parent, before: siblings[at - 1] ?? "", after: siblings[at + 1] ?? "" };
+  }
+  /** False, changing nothing, if the spot is gone. */
+  moveTo(id: NodeId, spot: Spot): boolean {
+    if (!this.node(id) || !this.isLive(spot.parent) || this.isWithin(spot.parent, id)) return false;
+    this.putAt(id, spot);
+    this.commit();
+    return true;
+  }
+  private putAt(id: NodeId, { parent, before, after }: Spot) {
+    const siblings = this.children(parent).filter((child) => child !== id);
+    const next = siblings.find((child) => child === after);
+    const previous = siblings.find((child) => child === before);
+    if (next) this.place(id, next, "before");
+    else if (previous) this.place(id, previous, "after");
+    else this.tree.move(id, parent);
+  }
+
   private place(id: NodeId, sibling: NodeId, where: "before" | "after") {
     const node = this.tree.getNodeByID(id)!;
     const other = this.tree.getNodeByID(sibling)!;
@@ -410,7 +440,7 @@ export class Project {
     return id;
   }
 
-  private isLive(id: NodeId): boolean {
+  isLive(id: NodeId): boolean {
     let top = this.node(id);
     while (top?.parent) top = this.node(top.parent);
     return top?.kind === "root";
@@ -418,27 +448,16 @@ export class Project {
 
   trashNode(id: NodeId) {
     const node = this.mustGet(id);
-    const { parent } = node;
-    if (parent && this.isLive(id)) {
-      const siblings = this.children(parent);
-      const at = siblings.indexOf(id);
-      node.set("trashed_from", [parent, siblings[at - 1] ?? "", siblings[at + 1] ?? ""]);
-    }
+    const spot = this.spotOf(id);
+    if (spot && this.isLive(id)) node.set("trashed_from", [spot.parent, spot.before, spot.after]);
     this.tree.move(id, this.trash(node.space));
     this.commit();
   }
   restoreNode(id: NodeId) {
     const node = this.mustGet(id);
     const from = node.trashedFrom;
-    if (from && this.isLive(from.parent)) {
-      const sibling = (one: string) =>
-        this.children(from.parent).find((child) => child === one && child !== id);
-      const after = sibling(from.after);
-      const before = sibling(from.before);
-      if (after) this.place(id, after, "before");
-      else if (before) this.place(id, before, "after");
-      else this.tree.move(id, from.parent);
-    } else this.tree.move(id, this.root(node.space));
+    if (from && this.isLive(from.parent)) this.putAt(id, from);
+    else this.tree.move(id, this.root(node.space));
     node.unset("trashed_from");
     this.commit();
   }

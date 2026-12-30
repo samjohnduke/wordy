@@ -1,8 +1,11 @@
+import type { Spot } from "../doc/project";
 import type { NodeId, Space } from "../doc/schema";
 import type { Editor } from "../editor/view";
-import { descend, openedBy, type Outline } from "./outline";
+import { Arranging, type Step } from "./arranging";
+import { descend, fullTitle, openedBy, type Outline } from "./outline";
 import { type Place, Places } from "./places";
 import { prefs, readStored, store } from "./prefs";
+import { askAfterRename } from "./rename";
 import type { ProjectStore } from "./store";
 
 export type Page = "home" | "settings";
@@ -31,7 +34,7 @@ export interface WorkspaceState {
   ownSheet: boolean;
   /** The comment being looked at, and whether its text is being written. */
   comment: { id: string; editing: boolean } | undefined;
-  notice: string | undefined;
+  notice: { text: string; canUndo: boolean } | undefined;
   /** Changes whenever the open editor's text or selection does. */
   editorTick: number;
 }
@@ -43,6 +46,7 @@ export class Workspace {
   state: WorkspaceState;
   editor: Editor | undefined;
   readonly places: Places;
+  readonly arranging = new Arranging();
   /** The item the sidebar last unfolded to. */
   revealed: ViewId | undefined;
   /** Where the last move leads. The address bar, and so `state.view`, follows a moment later. */
@@ -152,14 +156,17 @@ export class Workspace {
   open(asked: ViewId, place?: Place) {
     const view = isPage(asked) ? asked : this.opened(asked);
     if (place && !isPage(view)) {
-      if (view === this.state.view && this.editor) {
+      if (view === this.state.view && view === this.heading && this.editor) {
         this.editor.select(place.from, place.to);
         this.editor.view.focus();
         return;
       }
       this.jump = { node: view, place };
     }
-    if (view !== this.state.view) this.navigate(view);
+    if (view === this.heading) return;
+    this.navigate(view);
+    // Turning back before the address bar has moved changes no address, so nothing else shows it.
+    if (view === this.state.view) this.show(view);
   }
 
   openNew(node: NodeId) {
@@ -196,11 +203,137 @@ export class Workspace {
     this.navigate(tabs.slice(at).find(stays) ?? tabs.slice(0, at).findLast(stays) ?? "home");
   }
 
-  trash(id: NodeId) {
+  undo() {
+    this.travelled(this.store.room.canWrite && this.arranging.undo());
+  }
+  redo() {
+    this.travelled(this.store.room.canWrite && this.arranging.redo());
+  }
+  private travelled(said: string | undefined | false) {
+    if (said) this.notify(said);
+  }
+  undoInText = (text: () => boolean) => this.arranging.undoInText(text, () => this.undo());
+  redoInText = (text: () => boolean) => this.arranging.redoInText(text, () => this.redo());
+
+  private did(step: Step, tell = false) {
+    this.arranging.add(step);
+    if (tell) this.notify(step.redone, true);
+    // An older message's Undo would now take back this step.
+    else if (this.state.notice?.canUndo) this.set({ notice: undefined });
+  }
+  private called(id: NodeId): string {
+    const { outline } = this.store.snapshot;
+    const node = outline.nodes.get(id);
+    return `“${node ? fullTitle(outline, node) : this.store.project.node(id)?.title}”`;
+  }
+
+  private bin(id: NodeId): boolean {
     const { project } = this.store;
+    if (!project.isLive(id)) return false;
     this.closeTabs((tab) => project.isWithin(tab, id));
     project.trashNode(id);
+    return true;
   }
+  private unbin(id: NodeId, view?: ViewId): boolean {
+    const { project } = this.store;
+    if (!project.node(id) || project.isLive(id)) return false;
+    project.restoreNode(id);
+    if (view) this.open(view);
+    return true;
+  }
+
+  trash(id: NodeId) {
+    const { view } = this.state;
+    const reopen = !isPage(view) && this.store.project.isWithin(view, id) ? view : undefined;
+    const name = this.called(id);
+    if (!this.bin(id)) return;
+    const [undone, redone] = [`${name} is back.`, `${name} is in the trash.`];
+    this.did(
+      { undo: () => this.unbin(id, reopen), redo: () => this.bin(id), undone, redone },
+      true,
+    );
+  }
+  restore(id: NodeId) {
+    const name = this.called(id);
+    if (!this.unbin(id)) return;
+    const [undone, redone] = [`${name} is in the trash.`, `${name} is back.`];
+    this.did({ undo: () => this.bin(id), redo: () => this.unbin(id), undone, redone });
+  }
+  /** Call once `id` is in the book. Undoing puts it in the trash, so nothing written in it is lost. */
+  added(id: NodeId, opens = id) {
+    const name = `“${this.store.project.node(id)?.title.trim() || "Untitled scene"}”`;
+    const [undone, redone] = [`${name} is in the trash.`, `${name} is back.`];
+    this.did({ undo: () => this.bin(id), redo: () => this.unbin(id, opens), undone, redone });
+  }
+  duplicate(id: NodeId) {
+    const copy = this.store.project.duplicateNode(id);
+    this.added(copy);
+    this.open(copy);
+  }
+
+  move(id: NodeId, target: NodeId, where: "before" | "after" | "inside") {
+    const { project } = this.store;
+    const from = project.spotOf(id);
+    project.moveNode(id, target, where);
+    const to = project.spotOf(id);
+    if (!from || !to || (from.parent === to.parent && from.before === to.before)) return;
+    const go = (here: Spot, there: Spot) =>
+      project.node(id)?.parent === here.parent && project.moveTo(id, there);
+    const name = this.called(id);
+    this.did(
+      {
+        undo: () => go(to, from),
+        redo: () => go(from, to),
+        undone: `${name} is back where it was.`,
+        redone: `Moved ${name}.`,
+      },
+      true,
+    );
+  }
+
+  setIncluded(id: NodeId, included: boolean) {
+    const { project } = this.store;
+    const set = (to: boolean) => {
+      if (project.node(id)?.included !== !to) return false;
+      project.setIncluded(id, to);
+      return true;
+    };
+    const name = this.called(id);
+    const said = (to: boolean) => `${name} is ${to ? "in" : "left out of"} the book.`;
+    if (!set(included)) return;
+    this.did({
+      undo: () => set(!included),
+      redo: () => set(included),
+      undone: said(!included),
+      redone: said(included),
+    });
+  }
+
+  /** Call once the new title is stored. */
+  renamed(id: NodeId, from: string) {
+    const { project } = this.store;
+    const to = project.node(id)?.title;
+    if (to === undefined || to === from) return;
+    const known = project.node(id)!.aliases.includes(from);
+    const set = (here: string, there: string) => {
+      if (project.node(id)?.title !== here) return false;
+      project.edit(id, (node) => {
+        node.set("title", there);
+        // Keeping the old name after a rename adds it to the others.
+        if (there === from && !known) node.removeFrom("aliases", from);
+      });
+      askAfterRename(this, id, here, there);
+      return true;
+    };
+    this.did({
+      undo: () => set(to, from),
+      redo: () => set(from, to),
+      undone: "The old name is back.",
+      redone: "The new name is back.",
+    });
+    askAfterRename(this, id, from, to);
+  }
+
   deleteForever(id: NodeId) {
     const { project } = this.store;
     this.closeTabs((tab) => project.isWithin(tab, id));
@@ -214,13 +347,21 @@ export class Workspace {
     const items = [...descend(snapshot.outline, root)];
     const empty = items.find((node) => node.kind === "chapter" && !node.children.length);
     if (empty) this.addScene(empty.id);
-    else this.open(this.store.project.createChapter(root, "New chapter"));
+    else this.open(this.newChapter(root));
+  }
+  private newChapter(parent: NodeId, after?: NodeId): NodeId {
+    const { project } = this.store;
+    const scene = project.createChapter(parent, "New chapter", after);
+    this.added(project.node(scene)!.parent!, scene);
+    return scene;
   }
   addChapter(parent: NodeId, after?: NodeId) {
-    this.openNew(this.store.project.createChapter(parent, "New chapter", after));
+    this.openNew(this.newChapter(parent, after));
   }
-  addScene(chapter: NodeId) {
-    this.open(this.store.project.createNode(chapter, "scene", ""));
+  addScene(parent: NodeId, after?: NodeId) {
+    const scene = this.store.project.createNode(parent, "scene", "", after);
+    this.added(scene);
+    this.open(scene);
   }
 
   /** The open text notes its own place on closing, which leaving the page doesn't do. */
@@ -251,10 +392,10 @@ export class Workspace {
     this.set({ reference, ownSheet: false });
   }
 
-  notify(notice: string) {
+  notify(text: string, canUndo = false) {
     clearTimeout(this.noticeTimer);
-    this.set({ notice });
-    this.noticeTimer = setTimeout(() => this.set({ notice: undefined }), 4_000);
+    this.set({ notice: { text, canUndo } });
+    this.noticeTimer = setTimeout(() => this.set({ notice: undefined }), canUndo ? 8_000 : 4_000);
   }
 
   /** Runs a change that may fail and says so if it does. */

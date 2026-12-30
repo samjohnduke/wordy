@@ -1155,6 +1155,13 @@ mark {
   background: var(--ink);
   color: var(--paper);
 }
+.toast button {
+  margin-left: 12px;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .toast:empty {
   display: none;
 }

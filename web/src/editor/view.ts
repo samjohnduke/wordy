@@ -14,6 +14,10 @@ export interface EditorOptions {
   doc: LoroDoc;
   body: LoroText;
   history?: UndoManager;
+  /** Called for each edit that undo takes back in one go, not each letter. */
+  onEdit?: () => void;
+  /** Decides whether undo and redo are about this text. Each is given the text's own. */
+  around?: Record<"undo" | "redo", (text: () => boolean) => boolean>;
   node: NodeId;
   matcher: Matcher;
   label: () => string;
@@ -28,17 +32,17 @@ export interface EditorOptions {
 /** Without an undo history the text is read-only. */
 export function createEditor(mount: HTMLElement, options: EditorOptions) {
   const { doc, body, history } = options;
-  const binding = new BodyBinding(doc, body, history);
+  const binding = new BodyBinding(doc, body, history, options.onEdit);
   const editable = history !== undefined;
   let closed = false;
+  const undo = () => options.around?.undo(binding.undo) ?? binding.undo();
+  const redo = () => options.around?.redo(binding.redo) ?? binding.redo();
 
   const view = new EditorView(mount, {
     state: EditorState.create({
       doc: binding.read(),
       plugins: [
-        ...(editable && options.actions
-          ? editingPlugins({ ...options.actions, undo: binding.undo, redo: binding.redo })
-          : []),
+        ...(editable && options.actions ? editingPlugins({ ...options.actions, undo, redo }) : []),
         mentionPlugin(options.matcher, options.node),
         searchPlugin(),
         ...(editable ? [focusPlugin()] : []),
@@ -78,7 +82,7 @@ export function createEditor(mount: HTMLElement, options: EditorOptions) {
       beforeinput: (_, event) => {
         if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") return false;
         event.preventDefault();
-        return event.inputType === "historyUndo" ? binding.undo() : binding.redo();
+        return event.inputType === "historyUndo" ? undo() : redo();
       },
     },
     handleClick(_, __, event) {
@@ -116,8 +120,8 @@ export function createEditor(mount: HTMLElement, options: EditorOptions) {
 
   return {
     view,
-    undo: binding.undo,
-    redo: binding.redo,
+    undo,
+    redo,
     /** Offsets are positions in the stored text, which survive this editor being closed. */
     select(from: number, to = from) {
       const at = (offset: number) => fromFlat(view.state.doc, offset);

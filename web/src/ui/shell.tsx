@@ -96,7 +96,16 @@ function Layout() {
       {panel && <SidePanel />}
       <div className="scrim" onClick={closeDrawers} />
       <div className="toast" role="status">
-        {notice}
+        {notice?.text}
+        {notice?.canUndo && (
+          <button
+            type="button"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => workspace.undo()}
+          >
+            Undo
+          </button>
+        )}
       </div>
     </div>
   );
@@ -228,6 +237,10 @@ function StatusBar() {
   );
 }
 
+const inField = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  (target.isContentEditable || target.matches("input, textarea, select"));
+
 function shortcut(workspace: Workspace, event: KeyboardEvent) {
   // ProseMirror always claims Escape, so it arrives from the text already prevented.
   const writing = event.key === "Escape" && workspace.editor?.view.hasFocus();
@@ -242,6 +255,13 @@ function shortcut(workspace: Workspace, event: KeyboardEvent) {
   const step = (by: 1 | -1) => () => {
     if (workspace.editor) stepMatch(workspace.editor.view, by);
   };
+  // `key` because Z is elsewhere on some keyboards. A field being typed in has its own undo.
+  const letter = event.altKey ? "" : event.key.toLowerCase();
+  if (letter === "z" || (letter === "y" && !event.shiftKey)) {
+    if (workspace.state.dialog || inField(event.target)) return;
+    event.preventDefault();
+    return letter === "z" && !event.shiftKey ? workspace.undo() : workspace.redo();
+  }
   // `code` because Alt changes the character that Mac keyboards produce.
   const name = `${event.altKey ? "Alt+" : ""}${event.shiftKey ? "Shift+" : ""}${event.code}`;
   const actions: Record<string, () => void> = {
