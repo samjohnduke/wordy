@@ -11,6 +11,7 @@ import {
   type Value,
 } from "loro-crdt";
 import { ulid } from "ulid";
+import { localDate } from "./dates";
 import type { EntityNames } from "./mentions";
 import {
   configureTextStyles,
@@ -26,6 +27,7 @@ import {
   type Space,
   type Status,
 } from "./schema";
+import { countWords } from "./words";
 
 export type BodyDelta = Delta<string>[];
 
@@ -151,6 +153,13 @@ export class ProjectNode {
   get text(): string {
     return (this.body?.toString() ?? "").replace(/\n$/, "");
   }
+  /** Its parent and the siblings either side, as noted when it was trashed. */
+  get trashedFrom(): { parent: NodeId; before: string; after: string } | undefined {
+    const [parent, before = "", after = ""] = this.strings("trashed_from");
+    return parent && /^\d+@\d+$/.test(parent)
+      ? { parent: parent as NodeId, before, after }
+      : undefined;
+  }
   get parent(): NodeId | undefined {
     return this.node.parent()?.id;
   }
@@ -204,6 +213,7 @@ export class ProjectNode {
   }
   private values(key: string): unknown[] {
     const list = this.data.get(key);
+    if (Array.isArray(list)) return list;
     return list && typeof list === "object" && "toArray" in list
       ? (list as LoroList).toArray()
       : [];
@@ -407,22 +417,40 @@ export class Project {
     return id;
   }
 
+  private isLive(id: NodeId): boolean {
+    let top = this.node(id);
+    while (top?.parent) top = this.node(top.parent);
+    return top?.kind === "root";
+  }
+
   trashNode(id: NodeId) {
     const node = this.mustGet(id);
-    // The desktop app would restore to the place of an earlier trashing.
-    node.unset("trashed_from");
-    this.tree.move(id, this.trash(node.space));
-    this.commit();
+    const { parent } = node;
+    if (parent && this.isLive(id)) {
+      const siblings = this.children(parent);
+      const at = siblings.indexOf(id);
+      node.set("trashed_from", [parent, siblings[at - 1] ?? "", siblings[at + 1] ?? ""]);
+    }
+    this.keepingTodaysWords(() => this.tree.move(id, this.trash(node.space)));
   }
   restoreNode(id: NodeId) {
     const node = this.mustGet(id);
-    node.unset("trashed_from");
-    this.tree.move(id, this.root(node.space));
-    this.commit();
+    const from = node.trashedFrom;
+    this.keepingTodaysWords(() => {
+      if (from && this.isLive(from.parent)) {
+        const sibling = (one: string) =>
+          this.children(from.parent).find((child) => child === one && child !== id);
+        const after = sibling(from.after);
+        const before = sibling(from.before);
+        if (after) this.place(id, after, "before");
+        else if (before) this.place(id, before, "after");
+        else this.tree.move(id, from.parent);
+      } else this.tree.move(id, this.root(node.space));
+      node.unset("trashed_from");
+    });
   }
   deleteNode(id: NodeId) {
-    this.tree.delete(id);
-    this.commit();
+    this.keepingTodaysWords(() => this.tree.delete(id));
   }
 
   entityNames(): EntityNames[] {
@@ -538,12 +566,47 @@ export class Project {
       .map(([date, record]) => readSession(date, record))
       .sort(byKey((session) => session.date));
   }
-  updateSession(date: string, start: number, end: number, addSeconds: number) {
-    if (!this.record("sessions", date))
-      this.addRecord("sessions", { words_start: start, words_end: start, seconds: 0 }, date);
+  private session(date: string): Session | undefined {
+    const record = this.record("sessions", date);
+    return record && readSession(date, record);
+  }
+  beginSession(date: string, words: number): Session {
+    const stored = this.session(date);
+    if (stored) return stored;
+    this.addRecord("sessions", { words_start: words, words_end: words, seconds: 0 }, date);
+    return { date, start: words, end: words, seconds: 0 };
+  }
+  /** A new day starts where the last recorded one ended. */
+  beginDay(date: string, words = this.manuscriptWords()): Session {
+    return this.session(date) ?? this.beginSession(date, this.sessions().at(-1)?.end ?? words);
+  }
+  updateSession(date: string, words: number, addSeconds: number) {
+    const { seconds } = this.beginSession(date, words);
     const record = this.record("sessions", date)!;
-    record.set("words_end", end);
-    if (addSeconds > 0) record.set("seconds", readSession(date, record).seconds + addSeconds);
+    record.set("words_end", words);
+    if (addSeconds > 0) record.set("seconds", seconds + addSeconds);
+    this.commit();
+  }
+
+  manuscriptWords(): number {
+    let sum = 0;
+    for (const node of this.walk(this.root("manuscript")))
+      if (node.kind === "scene" && node.included) sum += countWords(node.text);
+    return sum;
+  }
+
+  /** Moving whole scenes in or out of the manuscript is not writing. */
+  private keepingTodaysWords(change: () => void) {
+    const before = this.manuscriptWords();
+    change();
+    const moved = this.manuscriptWords() - before;
+    if (moved) {
+      const date = localDate();
+      const { start, end } = this.beginDay(date, before);
+      const record = this.record("sessions", date)!;
+      record.set("words_start", start + moved);
+      record.set("words_end", end + moved);
+    }
     this.commit();
   }
 
