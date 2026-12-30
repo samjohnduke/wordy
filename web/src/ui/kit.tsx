@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { type Status, STATUS_LABELS } from "../doc/schema";
 
 const ICONS = {
   home: "M3 11.5 12 4l9 7.5M5.5 9.5V20h13V9.5M10 20v-6h4v6",
@@ -38,6 +39,19 @@ export const Icon = ({ name }: { name: IconName }) => (
   <svg viewBox="0 0 24 24" className="icon" aria-hidden="true">
     <path d={ICONS[name]} />
   </svg>
+);
+
+/** Told apart by shape, since colours differ between themes and readers. */
+export const StatusMark = ({ status }: { status: Status | undefined }) => (
+  <i
+    className="dot"
+    data-status={status}
+    {...(status && {
+      role: "img",
+      title: STATUS_LABELS[status],
+      "aria-label": STATUS_LABELS[status],
+    })}
+  />
 );
 
 export function IconButton({

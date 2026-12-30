@@ -1,7 +1,6 @@
-import { type DragEvent, type KeyboardEvent, useMemo, useState } from "react";
+import { type DragEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { snippet } from "../doc/placeholders";
 import {
-  hasBody,
   isContainer,
   type Kind,
   KIND_LABELS,
@@ -14,8 +13,9 @@ import {
   TEMPLATES,
 } from "../doc/schema";
 import { queryPattern } from "../editor/annotations";
-import { descend, liveNodes, matchesFilter, type Outline, type OutlineNode } from "../app/outline";
+import { descend, matchesFilter, unfoldTo, type Outline, type OutlineNode } from "../app/outline";
 import { readStored, store as remember } from "../app/prefs";
+import { searchProject } from "../app/search";
 import type { Workspace } from "../app/workspace";
 import {
   useCanWrite,
@@ -24,7 +24,7 @@ import {
   useWorkspace,
   useWorkspaceState,
 } from "./hooks";
-import { Icon, Menu, type MenuItem, number } from "./kit";
+import { Icon, Menu, type MenuItem, number, StatusMark } from "./kit";
 
 export function totalWords(outline: Outline, words: ReadonlyMap<NodeId, number>, id: NodeId) {
   let sum = words.get(id) ?? 0;
@@ -84,19 +84,46 @@ function SpaceTree({ space }: { space: Space }) {
   const canWrite = useCanWrite();
   const [filter, setFilter] = useState("");
   const key = `wordy-closed-${store.id}`;
-  const [closed, setClosed] = useState(() => new Set(readStored<NodeId[]>(key, [])));
+  const [closed, setClosed] = useState<ReadonlySet<NodeId>>(
+    () => new Set(readStored<NodeId[]>(key, [])),
+  );
   const [renaming, setRenaming] = useState<NodeId>();
   const root = outline.roots[space];
   const trash = outline.trash[space];
   const trashed = (trash && outline.nodes.get(trash)?.children) || [];
 
+  const fold = (next: ReadonlySet<NodeId>) => {
+    setClosed(next);
+    remember(key, [...next]);
+  };
   const toggle = (id: NodeId, open = closed.has(id)) => {
     const next = new Set(closed);
     if (open) next.delete(id);
     else next.add(id);
-    setClosed(next);
-    remember(key, [...next]);
+    fold(next);
   };
+
+  const view = useWorkspaceState((state) => state.view) as NodeId;
+  const opened = outline.nodes.get(view);
+  const here = opened?.space === space && !opened.trashed;
+  const tree = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!here) {
+      if (!opened) workspace.revealed = undefined;
+      return;
+    }
+    // Only when another item opens, so folding it away afterwards holds.
+    if (workspace.revealed !== view) {
+      workspace.revealed = view;
+      const next = unfoldTo(store.snapshot.outline, closed, view);
+      if (next !== closed) fold(next);
+    }
+    const frame = requestAnimationFrame(() =>
+      tree.current?.querySelector(".row[data-current]")?.scrollIntoView({ block: "nearest" }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [view, here]);
+
   const visible = useMemo(() => {
     if (!filter.trim()) return undefined;
     const shown = new Set<NodeId>();
@@ -155,6 +182,7 @@ function SpaceTree({ space }: { space: Space }) {
         onChange={(event) => setFilter(event.target.value)}
       />
       <div
+        ref={tree}
         className="tree"
         onDragOver={(event) => {
           if (dragged) event.preventDefault();
@@ -200,6 +228,8 @@ function moveFocus(event: KeyboardEvent<HTMLElement>) {
   rows[at + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
 }
 
+const DOUBLE_CLICK_MS = 250;
+
 let dragged: NodeId | undefined;
 type Drop = "before" | "after" | "inside";
 
@@ -234,6 +264,9 @@ function Row({
   const words = useSnapshot((snapshot) => totalWords(snapshot.outline, snapshot.words, id));
   const [drop, setDrop] = useState<Drop>();
   const container = isContainer(node.kind);
+  const canRename = canWrite && !node.trashed;
+  const opening = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(opening.current), []);
 
   const items = (): (MenuItem | "divider")[] => {
     if (node.trashed)
@@ -276,7 +309,7 @@ function Row({
           ] as const)
         : []),
       "divider",
-      { label: "Move to trash", danger: true, run: () => project.trashNode(id) },
+      { label: "Move to trash", danger: true, run: () => workspace.trash(id) },
     ];
   };
 
@@ -308,8 +341,18 @@ function Row({
       data-drop={drop}
       style={{ paddingLeft: 8 + depth * 14 }}
       draggable={canWrite && !renaming && !node.trashed}
-      onClick={() => workspace.open(id)}
-      onDoubleClick={() => canWrite && !node.trashed && setRenaming(id)}
+      onClick={() => {
+        clearTimeout(opening.current);
+        if (!canRename) return workspace.open(id);
+        const { view } = workspace.state;
+        opening.current = setTimeout(() => {
+          if (workspace.state.view === view) workspace.open(id);
+        }, DOUBLE_CLICK_MS);
+      }}
+      onDoubleClick={() => {
+        clearTimeout(opening.current);
+        if (canRename) setRenaming(id);
+      }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
         if (event.key === "Enter") workspace.open(id);
@@ -355,7 +398,7 @@ function Row({
           <Icon name="chevron" />
         </button>
       ) : (
-        <span className="dot" data-status={node.space === "manuscript" ? node.status : undefined} />
+        <StatusMark status={node.space === "manuscript" ? node.status : undefined} />
       )}
       {renaming ? (
         <input
@@ -395,12 +438,7 @@ function Search() {
   const results = useMemo(() => {
     const pattern = text.trim().length > 1 && queryPattern({ text: text.trim(), matchCase: false });
     if (!pattern) return undefined;
-    return [...liveNodes(outline)].flatMap((node) => {
-      const body = hasBody(node.kind) ? (store.project.node(node.id)?.text ?? "") : "";
-      const hits = [...body.matchAll(pattern)];
-      const named = new RegExp(pattern).test(node.title);
-      return hits.length || named ? [{ node, body, hits }] : [];
-    });
+    return searchProject(outline, store.project, pattern);
     // `words` changes whenever text does.
   }, [text, outline, words, store]);
   return (
@@ -419,12 +457,22 @@ function Search() {
       />
       <div className="tree results">
         {results?.length === 0 && <p className="quiet">No matches.</p>}
-        {results?.map(({ node, body, hits }) => (
+        {results?.map(({ node, body, hits, details }) => (
           <section key={node.id}>
             <button type="button" className="result-title" onClick={() => workspace.open(node.id)}>
               {node.title}
               {hits.length > 0 && <small>{hits.length}</small>}
             </button>
+            {details.slice(0, MAX_PER_NODE).map(({ text, hit }, index) => (
+              <button
+                key={`detail-${index}`}
+                type="button"
+                className="result"
+                onClick={() => workspace.open(node.id)}
+              >
+                {snippet(text, hit.index, hit.index + hit[0].length)}
+              </button>
+            ))}
             {hits.slice(0, MAX_PER_NODE).map((hit) => {
               const from = hit.index;
               const to = from + hit[0].length;
