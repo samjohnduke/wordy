@@ -74,15 +74,26 @@ const menu = async (page, row, item) => {
   );
   await page.click(`.menu button >> ${item}`);
 };
-const add = async (page, item, title) => {
-  await page.click(".sidebar-head button");
-  await page.click(`.menu button >> ${item}`);
-  await poll("title focus", () =>
+const inText = (page) => page.eval(`!!document.activeElement?.closest(".prose")`);
+const titleSelected = (page) =>
+  poll("title focus", () =>
     page.eval(
       `document.activeElement?.matches(".heading .title") && document.activeElement.selectionEnd > 0`,
     ),
   );
-  await page.type(title);
+const rows = (page, names) => poll(`rows ${names}`, async () => (await rowNames(page)) === names);
+const add = async (page, item, title) => {
+  await page.click(".sidebar-head button");
+  const from = await page.eval("location.href");
+  await page.click(`.menu button >> ${item}`);
+  if (item === "Scene") {
+    await poll("the new scene", async () => (await page.eval("location.href")) !== from);
+    await poll("the caret in its text", () => inText(page));
+    await page.fill(".heading .title", title);
+  } else {
+    await titleSelected(page);
+    await page.type(title);
+  }
   await page.press("Enter");
   await page.see(`.row .name >> ${title}`);
 };
@@ -138,9 +149,23 @@ async function createScene(page) {
   await synced(page);
   await shot(page, "home-new");
   await add(page, "Chapter", "One");
-  await add(page, "Scene", "Harbour");
-  await page.see(".prose");
-  await shot(page, "scene-new");
+  equal(await rowNames(page), "One", "a new chapter is one row");
+  await poll("Enter to move on to the text", () => inText(page));
+  await shot(page, "page-new");
+  await menu(page, "One", "Add scene");
+  await rows(page, "One,Scene 1,Scene 2");
+  await page.see(".tab[data-current] >> Scene 2");
+  await page.click(".row .name >> Scene 1");
+  await page.see(".tab[data-current] >> Scene 1");
+  await page.fill(".heading .title", "Harbour");
+  await page.press("Enter");
+  await menu(page, "Scene 2", "Move to trash");
+  await page.click(".trash summary");
+  await menu(page, "Untitled scene", "Delete permanently");
+  await page.click(".modal button >> Delete permanently");
+  await page.gone(".trash");
+  await rows(page, "One,Harbour");
+  await page.see(".tab[data-current] >> Harbour");
 }
 
 async function writing({ context, open, step }) {
@@ -718,16 +743,138 @@ async function organising(run) {
   await b.click(".panel-tabs button >> Sheet");
   await b.see(".attachments img");
 
-  step("starting a new book makes Chapter 1 and Scene 1, ready to type in");
+  step("starting a new book makes a chapter to name and write in, as one item");
   await a.goto(APP);
   await a.fill(".projects form input", "Second Book");
   await a.press("Enter");
   await a.click(".home .lead button >> Start writing");
-  await poll("the caret in the text", () => a.eval(`!!document.activeElement?.closest(".prose")`));
+  await titleSelected(a);
+  await a.type("Low Water");
+  await a.press("Enter");
+  await poll("the caret in the text", () => inText(a));
   await a.type("Rain.");
   await reads(a, "Rain.");
-  equal(await rowNames(a), "Chapter 1,Scene 1", "rows of a new book");
-  await shot(a, "first-scene");
+  equal(await rowNames(a), "Low Water", "rows of a new book");
+  equal(await a.eval(`!!document.querySelector(".row .twist")`), false, "an arrow on a page");
+  equal(await a.eval(`!!document.querySelector(".heading .within")`), false, "a chapter above");
+  await a.see(".tab[data-current] >> Low Water");
+  await synced(a);
+  const second = await a.eval("location.href");
+  for (const [theme, width] of [
+    ["light", 1440],
+    ["dark", 1440],
+    ["light", 900],
+    ["light", 390],
+  ]) {
+    await a.look(theme, width);
+    if (width === 390) await a.eval(`document.querySelector(".scrim").click()`);
+    await sleep(200);
+    await shot(a, `page-${theme}-${width}`);
+  }
+  await a.look("light", 1440);
+  await a.click('.rail [aria-label^="Manuscript"]');
+
+  step("a page is listed once, and searched by its chapter's name");
+  await a.press("Meta+p");
+  await a.see('.palette [role="option"] >> Low Water');
+  equal(await a.eval(`document.querySelectorAll('.palette [role="option"]').length`), 1, "items");
+  await a.press("Escape");
+  await poll("the list to close", () => a.eval(`!document.querySelector("dialog")`));
+  equal(
+    await a.eval(`document.querySelector(".prose").getAttribute("aria-label")`),
+    "Text of Low Water",
+    "name of the text",
+  );
+  await a.press("Meta+Shift+f");
+  await a.fill('[aria-label="Search the project"]', "rain");
+  await a.see(".result-title >> Low Water");
+  await a.click(".result >> Rain");
+  await a.click('.rail [aria-label^="Manuscript"]');
+  await a.press("Meta+0");
+  await a.see(".home h2 >> Low Water");
+  await shot(a, "home-page");
+  await a.click(".home .lead button >> Continue writing");
+  await reads(a, "Rain.");
+
+  step("adding a scene opens the chapter out, and the open tab in another window stays put");
+  await b.goto(second);
+  await reads(b, "Rain.");
+  await menu(a, "Low Water", "Add scene");
+  await rows(a, "Low Water,Scene 1,Scene 2");
+  await poll("the caret in the new scene", () => inText(a));
+  await a.type("Later that night.");
+  await b.see(".tab[data-current] >> Scene 1");
+  await reads(b, "Rain.");
+  equal(await b.eval("location.href"), second, "address of the other window");
+  for (const [theme, width] of [
+    ["light", 1440],
+    ["dark", 1440],
+    ["light", 900],
+    ["light", 390],
+  ]) {
+    await a.look(theme, width);
+    if (width === 390) await a.eval(`document.querySelector(".scrim").click()`);
+    await sleep(200);
+    await shot(a, `two-scenes-${theme}-${width}`);
+  }
+  await a.look("light", 1440);
+  await a.click('.rail [aria-label^="Manuscript"]');
+  await a.fill(".heading .title", "The boat");
+  await a.press("Enter");
+  await rows(a, "Low Water,Scene 1,The boat");
+  await a.click(".heading .title");
+  await a.eval(`document.activeElement.select()`);
+  await a.press("Backspace");
+  await sleep(900);
+  equal(await rowNames(a), "Low Water,Scene 1,The boat", "rows while the title is empty");
+  await a.press("Enter");
+  await rows(a, "Low Water,Scene 1,Scene 2");
+  await a.click(".row .name >> Low Water");
+  await a.see(".contents button >> Scene 2");
+  await shot(a, "chapter-two-scenes");
+
+  step("back to one unnamed scene, the chapter folds into a page, open list and all");
+  await menu(a, "Scene 2", "Move to trash");
+  await rows(a, "Low Water,Untitled scene");
+  await reads(a, "Rain.");
+  equal(await a.eval("location.href"), second, "address of the page");
+  await b.see(".tab[data-current] >> Low Water");
+  await a.fill(".heading .title", "High Water");
+  await a.press("Enter");
+  await b.see(".row .name >> High Water");
+
+  step("a scene dropped on a page joins it, and a chapter dropped on one goes beside it");
+  await add(a, "Chapter", "Two");
+  await menu(a, "Two", "Add scene");
+  await a.see(".tab[data-current] >> Scene 2");
+  await a.type("Moved.");
+  const drag = (from, onto) =>
+    a.eval(`(async () => {
+      const row = (name) => [...document.querySelectorAll(".row")].find((one) => one.querySelector(".name")?.textContent === name);
+      const [from, onto] = [row(${JSON.stringify(from)}), row(${JSON.stringify(onto)})];
+      const box = onto.getBoundingClientRect();
+      const send = (to, type) => to.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: new DataTransfer(), clientX: box.left + 40, clientY: box.top + box.height * 0.6 }));
+      send(from, "dragstart");
+      send(onto, "dragover");
+      await new Promise((done) => setTimeout(done, 100));
+      send(onto, "drop");
+      send(from, "dragend");
+    })()`);
+  await drag("Two", "High Water");
+  await sleep(300);
+  equal(
+    await rowNames(a),
+    "High Water,Two,Scene 1,Scene 2,Untitled scene",
+    "rows after dropping a chapter on a page",
+  );
+  await drag("Scene 2", "High Water");
+  await rows(a, "High Water,Scene 1,Scene 2,Two,Untitled scene");
+  await reads(a, "Moved.");
+  await menu(a, "Scene 2", "Move to trash");
+  await a.click(".row .name >> High Water");
+  await reads(a, "Rain.");
+  await a.click(".prose p");
+  await a.press("Meta+ArrowDown");
 
   step("the scroll position comes back after a reload");
   await a.type("\n".repeat(60));

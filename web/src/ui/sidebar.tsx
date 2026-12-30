@@ -11,7 +11,17 @@ import {
 } from "../doc/schema";
 import { snippet } from "../doc/words";
 import { queryPattern } from "../editor/annotations";
-import { descend, unfoldTo, type Outline, type OutlineNode } from "../app/outline";
+import {
+  canBeUntitled,
+  descend,
+  displayTitle,
+  fullTitle,
+  isPageChapter,
+  openedBy,
+  type Outline,
+  type OutlineNode,
+  unfoldTo,
+} from "../app/outline";
 import { readStored, store as remember } from "../app/prefs";
 import { searchProject } from "../app/search";
 import { askAfterRename } from "../app/rename";
@@ -33,13 +43,13 @@ export function totalWords(outline: Outline, words: ReadonlyMap<NodeId, number>,
 
 const RANK: Partial<Record<Kind, number>> = { root: 0, act: 1, chapter: 2, scene: 3 };
 const NEW_KINDS: Record<Space, Kind[]> = {
-  manuscript: ["scene", "chapter", "act"],
+  manuscript: ["chapter", "scene", "act"],
   world: ["entity", "folder"],
   notes: ["note", "folder"],
 };
 
 const EMPTY: Record<Space, string> = {
-  manuscript: "Scenes and chapters will line up here.",
+  manuscript: "Chapters and scenes will line up here.",
   world: "The people, places and things in your story.",
   notes: "Research, ideas and anything that isn’t the story itself.",
 };
@@ -60,6 +70,8 @@ export function createItem(workspace: Workspace, space: Space, kind: Kind, templ
     after = parent.id;
     parent = nodes.get(parent.parent)!;
   }
+  if (kind === "scene") return workspace.open(project.createNode(parent.id, kind, "", after));
+  if (kind === "chapter") return workspace.addChapter(parent.id, after);
   const label = template ? templateById(template).label : KIND_LABELS[kind];
   const title = template === "custom" ? "New item" : `New ${label.toLowerCase()}`;
   const id = project.createNode(parent.id, kind, title, after);
@@ -137,7 +149,9 @@ function SpaceTree({ space }: { space: Space }) {
             renaming={renaming === id}
             setRenaming={setRenaming}
           />
-          {open && node.children.length > 0 && <ul role="group">{rows(id, depth + 1)}</ul>}
+          {open && node.children.length > 0 && !isPageChapter(outline, node) && (
+            <ul role="group">{rows(id, depth + 1)}</ul>
+          )}
         </li>
       );
     });
@@ -237,10 +251,13 @@ function Row({
   const store = useProjectStore();
   const { project } = store;
   const canWrite = useCanWrite();
-  const current = useWorkspaceState((state) => state.view === id);
+  const page = useSnapshot((snapshot) => isPageChapter(snapshot.outline, node));
+  const title = useSnapshot((snapshot) => displayTitle(snapshot.outline, node));
+  const opens = useSnapshot((snapshot) => openedBy(snapshot.outline, id));
+  const current = useWorkspaceState((state) => state.view === opens);
   const words = useSnapshot((snapshot) => totalWords(snapshot.outline, snapshot.words, id));
   const [drop, setDrop] = useState<Drop>();
-  const container = isContainer(node.kind);
+  const container = isContainer(node.kind) && !page;
   const canRename = canWrite && !node.trashed;
   const opening = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(opening.current), []);
@@ -258,6 +275,9 @@ function Row({
     const siblings = store.snapshot.outline.nodes.get(node.parent!)?.children ?? [];
     const at = siblings.indexOf(id);
     return [
+      ...(node.kind === "chapter"
+        ? ([{ label: "Add scene", run: () => workspace.addScene(id) }, "divider"] as const)
+        : []),
       { label: "Rename", run: () => setRenaming(id) },
       { label: "Duplicate", run: () => workspace.open(project.duplicateNode(id)) },
       {
@@ -284,10 +304,11 @@ function Row({
     ];
   };
 
-  const rename = (title: string) => {
+  const rename = (text: string) => {
     setRenaming(undefined);
-    const next = title.trim();
-    if (!next || next === node.title) return;
+    const next = text.trim();
+    if (next === node.title) return;
+    if (!next && !canBeUntitled(store.snapshot.outline, node)) return;
     store.rename(id, next);
     askAfterRename(workspace, id, node.title, next);
   };
@@ -327,23 +348,25 @@ function Row({
       onDragStart={(event) => {
         dragged = id;
         event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("text/plain", node.title);
+        event.dataTransfer.setData("text/plain", title);
       }}
       onDragEnd={() => {
         dragged = undefined;
       }}
       onDragOver={(event) => {
         if (!dragged || project.isWithin(id, dragged)) return;
-        if (store.snapshot.outline.nodes.get(dragged)?.space !== node.space) return;
+        const moving = store.snapshot.outline.nodes.get(dragged);
+        if (moving?.space !== node.space) return;
         event.preventDefault();
         event.stopPropagation();
-        setDrop(dropPlace(event, container));
+        setDrop(dropPlace(event, canHold(node, moving.kind)));
       }}
       onDragLeave={() => setDrop(undefined)}
       onDrop={(event) => {
         event.preventDefault();
         event.stopPropagation();
         if (dragged && drop) project.moveNode(dragged, id, drop);
+        if (page && drop === "inside") onToggle(id, true);
         setDrop(undefined);
       }}
     >
@@ -372,6 +395,7 @@ function Row({
         <input
           autoFocus
           defaultValue={node.title}
+          placeholder={title}
           aria-label="New name"
           onFocus={(event) => event.target.select()}
           onClick={(event) => event.stopPropagation()}
@@ -383,11 +407,11 @@ function Row({
           }}
         />
       ) : (
-        <span className="name">{node.title}</span>
+        <span className="name">{title}</span>
       )}
       {node.space === "manuscript" && words > 0 && <small>{number.format(words)}</small>}
       {canWrite && (
-        <Menu label={`Actions for ${node.title}`} items={items}>
+        <Menu label={`Actions for ${title}`} items={items}>
           <Icon name="more" />
         </Menu>
       )}
@@ -428,7 +452,7 @@ function Search() {
         {results?.map(({ node, body, hits, details }) => (
           <section key={node.id}>
             <button type="button" className="result-title" onClick={() => workspace.open(node.id)}>
-              {node.title}
+              {fullTitle(outline, node)}
               {hits.length > 0 && <small>{hits.length}</small>}
             </button>
             {details.slice(0, MAX_PER_NODE).map(({ text, hit }, index) => (

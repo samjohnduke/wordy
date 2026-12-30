@@ -1,4 +1,4 @@
-import { descend } from "../app/outline";
+import { descend, displayTitle, itemOf } from "../app/outline";
 import { useCanWrite, useProjectStore, useSnapshot, useWorkspace } from "./hooks";
 import { clothFor, plural, SavedInput } from "./kit";
 import { createItem } from "./sidebar";
@@ -9,7 +9,8 @@ export function Home() {
   const name = useSnapshot((snapshot) => snapshot.name);
   const words = useSnapshot((snapshot) => snapshot.manuscriptWords);
   const outline = useSnapshot((snapshot) => snapshot.outline);
-  const started = [...descend(outline, outline.roots.manuscript)].length > 0;
+  const items = [...descend(outline, outline.roots.manuscript)];
+  const written = items.some((node) => node.kind === "scene");
   return (
     <div className="page-scroll home">
       <div className="binding cloth" data-cloth={clothFor(store.id)}>
@@ -22,30 +23,25 @@ export function Home() {
           readOnly={!canWrite}
           onSave={(next) => store.renameProject(next)}
         />
-        {started && <p className="length">{words === undefined ? "…" : plural(words, "word")}</p>}
-        {!started && canWrite && <FirstScene />}
-        {started && <Continue />}
+        {items.length > 0 && (
+          <p className="length">{words === undefined ? "…" : plural(words, "word")}</p>
+        )}
+        {!written && canWrite && <FirstChapter />}
+        {written && <Continue />}
       </div>
     </div>
   );
 }
 
-function FirstScene() {
+function FirstChapter() {
   const workspace = useWorkspace();
   return (
     <section className="lead">
-      <h2>Write your first scene</h2>
-      <p>Your book starts here, with Chapter 1 and a blank scene.</p>
+      <h2>Start your first chapter</h2>
+      <p>It opens on a blank page. You can add more chapters and scenes as you go.</p>
       <div className="actions">
         <button type="button" className="button primary" onClick={() => workspace.startWriting()}>
           Start writing
-        </button>
-        <button
-          type="button"
-          className="button"
-          onClick={() => createItem(workspace, "manuscript", "chapter")}
-        >
-          Plan a chapter
         </button>
         <button
           type="button"
@@ -71,12 +67,12 @@ function Continue() {
   );
   const scene = scenes.find((node) => node.id === workspace.lastText) ?? scenes[0];
   if (!scene) return null;
-  const parent = outline.nodes.get(scene.parent!);
+  const parent = outline.nodes.get(itemOf(outline, scene).parent!);
   const text = (store.project.node(scene.id)?.text ?? "").replace(/(?:\*{3}|\s)+/g, " ").trim();
   return (
     <section className="lead">
-      {parent && parent.kind !== "root" && <p className="quiet">{parent.title}</p>}
-      <h2>{scene.title}</h2>
+      {parent && parent.kind !== "root" && <p className="quiet">{displayTitle(outline, parent)}</p>}
+      <h2>{displayTitle(outline, scene)}</h2>
       {text && (
         <p className="excerpt">
           {text.length > EXCERPT_LENGTH

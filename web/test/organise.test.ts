@@ -22,9 +22,7 @@ beforeEach(() => void vi.stubGlobal("localStorage", browserStorage()));
 function desk() {
   const project = Project.create("Book");
   const store = new ProjectStore("p", project.doc, undefined, undefined);
-  const refresh = () => {
-    store.snapshot = { ...store.snapshot, outline: readOutline(store.project) };
-  };
+  const refresh = () => store["update"]({ outline: readOutline(store.project) });
   refresh();
   const workspace: Workspace = new Workspace(store, "home", (view) => workspace.show(view));
   const add = (parent: NodeId, kind: Kind, title: string) => {
@@ -35,28 +33,15 @@ function desk() {
   return { project: store.project, workspace, refresh, add };
 }
 
-describe("an empty book", () => {
-  test("starts with one chapter and scene, open at its text", () => {
-    const { project, workspace } = desk();
-    workspace.startWriting();
-    const [chapter, ...others] = project.children(project.root("manuscript")!);
-    expect(others).toEqual([]);
-    expect(project.node(chapter!)!.title).toBe("Chapter 1");
-    const [scene] = project.children(chapter!);
-    expect(project.node(scene!)!.title).toBe("Scene 1");
-    expect(workspace.state.view).toBe(scene);
-    expect(workspace.takeJump(scene!)).toEqual({ from: 0, to: 0 });
-    expect(project.firstScene()).toBeUndefined();
-  });
-});
-
 describe("a new item", () => {
   const make = (space: Space, kind: Kind, from: (made: ReturnType<typeof desk>) => ViewId) => {
     const made = desk();
     const view = from(made);
     made.workspace.show(view);
     createItem(made.workspace, space, kind);
-    const id = made.workspace.state.view as NodeId;
+    made.refresh();
+    const opened = made.workspace.state.view as NodeId;
+    const id = kind === "chapter" ? made.project.node(opened)!.parent! : opened;
     return { ...made, from: view as NodeId, id };
   };
 

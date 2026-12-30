@@ -1,6 +1,6 @@
 import type { Project } from "../doc/project";
 import { hasBody } from "../doc/schema";
-import { liveNodes, type Outline, type OutlineNode } from "./outline";
+import { liveItems, openedBy, type Outline, type OutlineNode } from "./outline";
 
 export interface Found {
   node: OutlineNode;
@@ -13,9 +13,9 @@ export interface Found {
 /** `pattern` must be global. */
 export function searchProject(outline: Outline, project: Project, pattern: RegExp): Found[] {
   const first = (text: string) => text.matchAll(pattern).next().value;
-  return [...liveNodes(outline)].flatMap((node) => {
-    const stored = project.node(node.id);
-    const body = hasBody(node.kind) ? (stored?.text ?? "") : "";
+  return [...liveItems(outline)].flatMap((node) => {
+    const stored = project.node(openedBy(outline, node.id));
+    const body = stored && hasBody(stored.kind) ? stored.text : "";
     const hits = [...body.matchAll(pattern)];
     const details = [...node.aliases, ...Object.values(stored?.fields ?? {})]
       .flatMap((value) => value.split("\n"))

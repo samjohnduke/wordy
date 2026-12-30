@@ -28,7 +28,14 @@ import { schema } from "../editor/schema";
 import { createEditor, type Editor } from "../editor/view";
 import { withKeys } from "../app/keys";
 import { prefs } from "../app/prefs";
-import type { OutlineNode } from "../app/outline";
+import {
+  canBeUntitled,
+  displayTitle,
+  fullTitle,
+  itemOf,
+  openedBy,
+  type OutlineNode,
+} from "../app/outline";
 import { askAfterRename } from "../app/rename";
 import { isPage, type Workspace } from "../app/workspace";
 import {
@@ -48,7 +55,8 @@ export function NodePane({ id }: { id: NodeId }) {
   const workspace = useWorkspace();
   const store = useProjectStore();
   const canWrite = useCanWrite();
-  if (!node || node.kind === "root" || node.kind === "trash")
+  const item = useSnapshot((snapshot) => node && itemOf(snapshot.outline, node));
+  if (!node || !item || node.kind === "root" || node.kind === "trash")
     return (
       <div className="blank">
         <p>This item isn’t in the project. It may have been deleted on another device.</p>
@@ -67,14 +75,14 @@ export function NodePane({ id }: { id: NodeId }) {
           <p className="banner">
             This is in the trash.
             {canWrite && (
-              <button type="button" onClick={() => store.project.restoreNode(id)}>
+              <button type="button" onClick={() => store.project.restoreNode(item.id)}>
                 Restore
               </button>
             )}
           </p>
         )}
         <article key={id} className="page">
-          <Heading node={node} canWrite={writing} />
+          <Heading node={node} item={item} canWrite={writing} />
           {hasBody(node.kind) ? <Body node={node} canWrite={writing} /> : <Contents node={node} />}
         </article>
       </div>
@@ -82,17 +90,27 @@ export function NodePane({ id }: { id: NodeId }) {
   );
 }
 
-function Heading({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
+function Heading({
+  node,
+  item,
+  canWrite,
+}: {
+  node: OutlineNode;
+  item: OutlineNode;
+  canWrite: boolean;
+}) {
   const workspace = useWorkspace();
   const store = useProjectStore();
-  const parent = useSnapshot((snapshot) => snapshot.outline.nodes.get(node.parent!));
-  const renamed = (from: string, to: string) => askAfterRename(workspace, node.id, from, to);
+  const parent = useSnapshot((snapshot) => snapshot.outline.nodes.get(item.parent!));
+  const title = useSnapshot((snapshot) => displayTitle(snapshot.outline, node));
+  const untitled = useSnapshot((snapshot) => canBeUntitled(snapshot.outline, item));
+  const renamed = (from: string, to: string) => askAfterRename(workspace, item.id, from, to);
   const header = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!workspace.takeUnnamed(node.id)) return;
-    const title = header.current?.querySelector<HTMLTextAreaElement>(".title");
-    title?.focus();
-    title?.select();
+    const field = header.current?.querySelector<HTMLTextAreaElement>(".title");
+    field?.focus();
+    field?.select();
   }, [workspace, node.id]);
   return (
     <header className="heading" data-space={node.space} ref={header}>
@@ -102,13 +120,15 @@ function Heading({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
         </button>
       )}
       <SavedInput
+        key={item.id}
         className="title"
         aria-label="Title"
-        value={node.title}
-        required
+        value={item.title}
+        placeholder={title}
+        required={!untitled}
         wraps
         readOnly={!canWrite}
-        onSave={(title) => store.rename(node.id, title)}
+        onSave={(title) => store.rename(item.id, title.trim() && title)}
         onDone={renamed}
         onEnter={() => workspace.editor?.view.focus()}
       />
@@ -176,6 +196,9 @@ function Body({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
   const store = useProjectStore();
   const matcher = useSnapshot((snapshot) => snapshot.matcher);
   const spellcheck = useSnapshot((snapshot) => snapshot.spellcheck);
+  const title = useSnapshot((snapshot) => displayTitle(snapshot.outline, node));
+  const shownTitle = useRef(title);
+  shownTitle.current = title;
   const stored = useSnapshot(() => store.project.node(id)?.body !== undefined);
   const resolved = useSnapshot(() =>
     store.project
@@ -203,7 +226,7 @@ function Body({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
       history: source.history,
       node: id,
       matcher: store.snapshot.matcher,
-      label: `Text of ${node.title}`,
+      label: () => `Text of ${shownTitle.current}`,
       spellcheck,
       actions: {
         pickLink: (range) => workspace.set({ dialog: { type: "link", range } }),
@@ -250,12 +273,11 @@ function Body({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
       editor.current = undefined;
       created.destroy();
     };
-    // `node.title` only labels the text, so a rename must not rebuild the editor.
   }, [store, workspace, id, canWrite, missing, spellcheck]);
 
   useEffect(() => {
     if (editor.current) setMatcher(editor.current.view, matcher);
-  }, [matcher]);
+  }, [matcher, title]);
 
   if (missing) return <p className="quiet">Nothing written yet.</p>;
   return (
@@ -291,17 +313,18 @@ function Contents({ node }: { node: OutlineNode }) {
   const words = useSnapshot((snapshot) => snapshot.words);
   const canWrite = useCanWrite();
   if (!node.children.length) {
-    const next = node.kind === "chapter" ? "scene" : node.kind === "act" ? "chapter" : undefined;
+    const start =
+      node.kind === "chapter"
+        ? { label: "Start writing", run: () => workspace.addScene(node.id) }
+        : node.kind === "act"
+          ? { label: "Add a chapter", run: () => createItem(workspace, "manuscript", "chapter") }
+          : undefined;
     return (
       <div className="empty">
         <p>Nothing in here yet.</p>
-        {canWrite && !node.trashed && next && (
-          <button
-            type="button"
-            className="button primary"
-            onClick={() => createItem(workspace, "manuscript", next)}
-          >
-            Add a {next}
+        {canWrite && !node.trashed && start && (
+          <button type="button" className="button primary" onClick={start.run}>
+            {start.label}
           </button>
         )}
       </div>
@@ -315,9 +338,9 @@ function Contents({ node }: { node: OutlineNode }) {
         return (
           <li key={id}>
             <button type="button" onClick={() => workspace.open(id)}>
-              <span>{child.title}</span>
+              <span>{displayTitle(outline, child)}</span>
               <small>{plural(totalWords(outline, words, id), "word")}</small>
-              <Opening id={id} />
+              <Opening id={openedBy(outline, id)} />
             </button>
           </li>
         );
@@ -574,8 +597,11 @@ export function Tabs() {
   const panel = stored[workspace.panelPref];
   const open = isPage(view) ? undefined : outline.nodes.get(view);
   const shown = tabs.filter((id) => id === view || outline.nodes.has(id));
-  const titleOf = (id: NodeId) => outline.nodes.get(id)?.title ?? "Missing";
-  const { list, crowded } = useCrowded(view, shown.map(titleOf).join("\n"));
+  const titleOf = (id: NodeId, title = displayTitle) => {
+    const node = outline.nodes.get(id);
+    return node ? title(outline, node) : "Missing";
+  };
+  const { list, crowded } = useCrowded(view, shown.map((id) => titleOf(id)).join("\n"));
   return (
     <div className="tabs">
       <IconButton
@@ -593,7 +619,7 @@ export function Tabs() {
                 type="button"
                 role="tab"
                 aria-selected={id === view}
-                title={title}
+                title={titleOf(id, fullTitle)}
                 onClick={() => workspace.open(id)}
                 onAuxClick={() => workspace.closeTab(id)}
               >
@@ -614,7 +640,7 @@ export function Tabs() {
         <Menu
           label="All open tabs"
           items={shown.map((id) => ({
-            label: titleOf(id),
+            label: titleOf(id, fullTitle),
             checked: id === view,
             run: () => workspace.open(id),
           }))}

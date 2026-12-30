@@ -33,7 +33,6 @@ export const HIGHLIGHT = "yellow";
 
 export const hasBody = (kind: Kind) => kind === "scene" || kind === "note" || kind === "entity";
 export const isContainer = (kind: Kind) => !hasBody(kind);
-export const defaultTitle = (kind: Kind) => `New ${KIND_LABELS[kind]}`;
 
 function parser<T extends string>(values: readonly T[]) {
   return (value: unknown): T | undefined => values.find((known) => known === value);

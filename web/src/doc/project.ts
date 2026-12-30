@@ -355,11 +355,13 @@ export class Project {
     return id;
   }
 
-  /** The first chapter and scene of an empty manuscript; undefined when there is something in it. */
-  firstScene(): NodeId | undefined {
-    const root = this.root("manuscript");
-    if (!root || this.children(root).length) return undefined;
-    return this.createNode(this.createNode(root, "chapter", "Chapter 1"), "scene", "Scene 1");
+  /** A chapter ready to write in. Returns its unnamed scene, made in the same change. */
+  createChapter(parent: NodeId, title: string, after?: NodeId): NodeId {
+    const chapter = this.insertNode(parent, "chapter", title);
+    if (after) this.place(chapter, after, "after");
+    const scene = this.insertNode(chapter, "scene", "");
+    this.commit();
+    return scene;
   }
 
   isWithin(id: NodeId, ancestor: NodeId): boolean {
@@ -384,7 +386,11 @@ export class Project {
 
   duplicateNode(id: NodeId): NodeId {
     const source = this.mustGet(id);
-    const copy = this.copyInto(source, source.parent!, `${source.title} copy`);
+    const copy = this.copyInto(
+      source,
+      source.parent!,
+      source.title.trim() ? `${source.title} copy` : source.title,
+    );
     this.place(copy, id, "after");
     this.commit();
     return copy;

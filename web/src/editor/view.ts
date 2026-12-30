@@ -16,7 +16,7 @@ export interface EditorOptions {
   history?: UndoManager;
   node: NodeId;
   matcher: Matcher;
-  label: string;
+  label: () => string;
   spellcheck: boolean;
   actions?: Omit<EditorActions, "undo" | "redo">;
   onUpdate?: (view: EditorView, change: { typed: boolean; moved: boolean }) => void;
@@ -45,13 +45,13 @@ export function createEditor(mount: HTMLElement, options: EditorOptions) {
       ],
     }),
     editable: () => editable,
-    attributes: {
+    attributes: () => ({
       class: "prose",
       role: "textbox",
       "aria-multiline": "true",
-      "aria-label": options.label,
+      "aria-label": options.label(),
       spellcheck: String(options.spellcheck),
-    },
+    }),
     dispatchTransaction(tr) {
       const before = view.state;
       const { state, transactions } = before.applyTransaction(tr);

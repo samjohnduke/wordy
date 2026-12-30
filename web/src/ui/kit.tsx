@@ -290,6 +290,9 @@ export function SavedInput({
       const text = wraps ? target.value.replace(/\s*\n\s*/g, " ") : target.value;
       setDraft(text);
       clearTimeout(timer.current);
+      timer.current = undefined;
+      // A title emptied to type another isn't unnamed yet.
+      if (wraps && !text.trim()) return;
       timer.current = setTimeout(() => save(text), SAVE_AFTER_MS);
     },
     onBlur: () => {

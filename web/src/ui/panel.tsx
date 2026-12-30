@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { keys } from "../app/keys";
 import { appearances, entitiesIn, placeOf } from "../app/mentions";
-import { liveNodes } from "../app/outline";
+import { displayTitle, fullTitle, liveNodes } from "../app/outline";
 import type { Panel } from "../app/workspace";
 import { isPage } from "../app/workspace";
 import type { Attachment, Comment, Version } from "../doc/project";
@@ -90,11 +90,15 @@ function Kept({ id }: { id: NodeId }) {
   const workspace = useWorkspace();
   const node = useNode(id);
   const words = useSnapshot((snapshot) => snapshot.words.get(id) ?? 0);
+  const title = useSnapshot(({ outline }) => {
+    const shown = outline.nodes.get(id);
+    return shown && fullTitle(outline, shown);
+  });
   if (!node) return null;
   return (
     <>
       <div className="inline">
-        <h2 className="gap">{node.title}</h2>
+        <h2 className="gap">{title}</h2>
         <IconButton
           icon="close"
           label="Close"
@@ -229,11 +233,11 @@ function Appearances({ id }: { id: NodeId }) {
       <ul className="links">
         {found.map(({ node, text, mentions }) => {
           const { from, to } = mentions[0]!;
-          const place = placeOf(outline, node);
+          const title = [placeOf(outline, node), displayTitle(outline, node)];
           return (
             <li key={node.id}>
               <button type="button" onClick={() => workspace.open(node.id, { from, to })}>
-                {place ? `${place}, ${node.title}` : node.title}
+                {title.filter(Boolean).join(", ")}
                 <small>{mentions.length}</small>
                 <q>{snippet(text, from, to)}</q>
               </button>
