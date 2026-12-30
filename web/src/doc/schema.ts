@@ -22,7 +22,7 @@ export const KIND_LABELS: Record<Kind, string> = {
   scene: "Scene",
   folder: "Folder",
   note: "Note",
-  entity: "Entity",
+  entity: "Character",
   trash: "Trash",
 };
 
@@ -133,5 +133,6 @@ export const TEMPLATES: Template[] = [
   CUSTOM,
 ];
 
-export const templateById = (id: string | undefined) =>
+/** An entry whose type was never set is a character, as on the desktop. */
+export const templateById = (id = "character") =>
   TEMPLATES.find((template) => template.id === id) ?? CUSTOM;
