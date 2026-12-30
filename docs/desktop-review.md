@@ -226,8 +226,7 @@ fix was built there again, following the desktop's rules and reusing its test ca
 Still open:
 
 - [ ] **1.29** applies to both apps.
-- [ ] **Desktop only:** duplicating a scene, or leaving it out of the book and putting it back, changes
-  today's word count. The web app no longer does this. `duplicate_node` and `set_include_in_compile`
-  need `keeping_todays_words`. *Code*
+- [x] **Desktop only:** duplicating a scene, or leaving it out of the book and putting it back, changed
+  today's word count. Daily counts are gone (see `simplify.md`).
 - [x] **Web only:** a title too long for the page is cut off in the heading.
 - [ ] The web app was tested in Chrome on a Mac only, not in Safari or Firefox, or on Windows or Linux.
