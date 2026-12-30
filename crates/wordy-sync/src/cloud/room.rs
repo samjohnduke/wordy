@@ -805,8 +805,10 @@ impl AssetCache {
     /// Local sha of `path`, hashing if the cache is stale.
     fn local_sha(&mut self, path: &str) -> Result<Option<String>> {
         let full = self.dir.join(path);
-        let Ok(meta) = std::fs::metadata(&full) else {
-            return Ok(None);
+        let meta = match std::fs::metadata(&full) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("looking at {}", full.display())),
         };
         if !meta.is_file() {
             return Ok(None);
@@ -856,7 +858,7 @@ impl AssetCache {
     /// Bring the local file up to the server's `entry`, unless only the local
     /// one has changed.
     fn settle(&mut self, client: &Client, opts: &RoomOptions, entry: &AssetEntry) -> Result<Settled> {
-        if !safe_relative(&entry.path) || entry.path.eq_ignore_ascii_case(SYNCED_FILE) {
+        if !may_receive(&entry.path) {
             bail!("unsafe path from the server");
         }
         match self.step(entry)? {
@@ -895,6 +897,12 @@ impl AssetCache {
         self.agree(entry);
         Ok(Settled::Downloaded(kept))
     }
+}
+
+/// Hidden files are never sent, and one from the server could replace
+/// [`SYNCED_FILE`].
+fn may_receive(path: &str) -> bool {
+    safe_relative(path) && !path.split('/').any(|part| part.starts_with('.'))
 }
 
 /// The hash keeps copies made on two computers apart.
@@ -977,6 +985,32 @@ mod tests {
         let settled = assets.replace(&entry(b"theirs again"), b"theirs again").unwrap();
         assert!(matches!(settled, Settled::ChangedHere));
         assert_eq!(std::fs::read(&file).unwrap(), b"ours again");
+    }
+
+    #[test]
+    fn the_server_cannot_write_outside_or_over_the_record() {
+        for path in ["../x", "/x", ".synced.json", ".SYNCED.json", ".synced.json/", "maps/.x"] {
+            assert!(!may_receive(path), "{path}");
+        }
+        assert!(may_receive("maps/isle (1).docx"));
+        assert_eq!(
+            kept_name("maps/isle.docx", "0123456789"),
+            "maps/isle (kept copy 01234567).docx"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_looked_at_does_not_count_as_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let maps = dir.path().join("maps");
+        write_file(&maps.join("isle.docx"), b"ours").unwrap();
+        let mode = |m| std::fs::set_permissions(&maps, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        let settled = AssetCache::new(dir.path().to_path_buf()).step(&entry(b"theirs"));
+        mode(0o755);
+        assert!(settled.is_err());
     }
 
     #[test]
