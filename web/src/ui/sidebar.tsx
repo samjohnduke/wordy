@@ -192,7 +192,7 @@ function SpaceTree({ space }: { space: Space }) {
           <div className="tree-empty">
             <p className="quiet">{EMPTY[space]}</p>
             {canWrite &&
-              kinds.slice(0, 2).map(({ label, run }) => (
+              kinds.slice(0, space === "manuscript" ? 1 : 2).map(({ label, run }) => (
                 <button key={label} type="button" className="button" onClick={run}>
                   New {label.toLowerCase()}
                 </button>
