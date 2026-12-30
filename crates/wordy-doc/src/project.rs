@@ -850,6 +850,22 @@ impl Project {
         out
     }
 
+    /// A file changed on two computers and `copy` is the version from this
+    /// one: attach it wherever `path` is attached. Returns the names used.
+    pub fn attach_kept_copy(&self, path: &str, copy: &str) -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        for id in self.all_nodes() {
+            let node = self.node(id)?;
+            for a in node.attachments().iter().filter(|a| a.path == path) {
+                let name = storage::add_to_name(&a.name, "kept copy");
+                node.add_attachment(&name, copy, &a.mime)?;
+                names.push(name);
+            }
+        }
+        self.commit_meta();
+        Ok(names)
+    }
+
     /// Whether `id` is live (under a space root rather than a trash root or gone).
     pub fn is_live(&self, id: TreeID) -> bool {
         let tree = self.tree();
@@ -1505,6 +1521,33 @@ mod tests {
         assert_eq!(a3.node(sc).unwrap().plain_text(), b.node(sc).unwrap().plain_text());
         assert!(a3.node(sc).unwrap().plain_text().starts_with("A: "));
         assert!(a3.node(sc).unwrap().plain_text().ends_with("B end"));
+    }
+
+    #[test]
+    fn a_kept_copy_is_attached_beside_the_file_it_came_from() {
+        let p = Project::new_in_memory("t").unwrap();
+        let add = |title| p.create_node(p.root(Space::World), NodeKind::Entity, title).unwrap();
+        let (isle, other) = (add("Isle"), add("Other"));
+        p.node(isle)
+            .unwrap()
+            .add_attachment("Map.docx", "1f.docx", "x")
+            .unwrap();
+        p.node(other)
+            .unwrap()
+            .add_attachment("Else.docx", "2f.docx", "x")
+            .unwrap();
+
+        let names = p.attach_kept_copy("1f.docx", "1f (kept copy ab).docx").unwrap();
+        assert_eq!(names, ["Map (kept copy).docx"]);
+        let files: Vec<_> = p
+            .node(isle)
+            .unwrap()
+            .attachments()
+            .into_iter()
+            .map(|a| a.path)
+            .collect();
+        assert_eq!(files, ["1f.docx", "1f (kept copy ab).docx"]);
+        assert_eq!(p.node(other).unwrap().attachments().len(), 1);
     }
 
     #[test]

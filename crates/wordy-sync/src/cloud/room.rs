@@ -6,7 +6,7 @@
 //! [`RoomEvent`]s on the callback; the app applies updates on its own
 //! schedule.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -16,11 +16,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::http::HeaderValue;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
-use wordy_doc::storage::safe_relative;
+use wordy_doc::storage::{add_to_name, safe_relative, write_atomic};
 
 use super::protocol::{split_frame, AssetEntry, ClientMsg, ServerMsg, MAX_INLINE, PROTOCOL_VERSION};
 use super::{is_unauthorized, Client};
@@ -75,6 +76,9 @@ pub enum RoomEvent {
     Assets {
         downloaded: Vec<String>,
         uploaded: Vec<String>,
+        /// Files that changed here and in the room: the path, which now has
+        /// the room's version, and where ours was kept.
+        kept: Vec<(String, String)>,
     },
     /// Names of the devices currently in the room (ourselves included).
     Presence(Vec<String>),
@@ -507,6 +511,7 @@ impl Conn<'_> {
                     return self.hello();
                 }
                 self.role = role.clone();
+                assets.iter().for_each(|a| self.assets.confirm(a));
                 self.server_assets = assets.into_iter().map(|a| (a.path.clone(), a)).collect();
                 self.welcome = Some((log_count, log_bytes));
                 self.emit(RoomEvent::Connected { role });
@@ -561,16 +566,10 @@ impl Conn<'_> {
             ServerMsg::Dictionary { words } => self.emit(RoomEvent::Dictionary(words)),
             ServerMsg::Asset { path, sha256, size } => {
                 let entry = AssetEntry { path, sha256, size };
-                self.server_assets.insert(entry.path.clone(), entry.clone());
+                self.assets.confirm(&entry);
+                self.server_assets.insert(entry.path.clone(), entry);
                 if self.synced {
-                    match self.assets.download_if_needed(self.client, self.opts, &entry) {
-                        Ok(true) => self.emit(RoomEvent::Assets {
-                            downloaded: vec![entry.path],
-                            uploaded: Vec::new(),
-                        }),
-                        Ok(false) => {}
-                        Err(e) => self.emit(RoomEvent::Warning(format!("asset {}: {e:#}", entry.path))),
-                    }
+                    self.reconcile_assets();
                 }
             }
             ServerMsg::BaseMoved { base } => {
@@ -602,8 +601,8 @@ impl Conn<'_> {
     }
 
     /// Bring `assets/` and the room's manifest into agreement: download
-    /// what the server has and we lack (the server wins on a clash),
-    /// upload what we have and it lacks.
+    /// what changed there, upload what changed here, and keep both versions
+    /// of a file that changed on both sides.
     fn reconcile_assets(&mut self) {
         let local = match self.assets.scan() {
             Ok(l) => l,
@@ -614,23 +613,34 @@ impl Conn<'_> {
         };
         let mut downloaded = Vec::new();
         let mut uploaded = Vec::new();
+        let mut kept = Vec::new();
         let mut warnings = Vec::new();
+        let mut changed_here = HashSet::new();
         for entry in self.server_assets.clone().values() {
-            match self.assets.download_if_needed(self.client, self.opts, entry) {
-                Ok(true) => downloaded.push(entry.path.clone()),
-                Ok(false) => {}
+            match self.assets.settle(self.client, self.opts, entry) {
+                Ok(Settled::Same) => {}
+                Ok(Settled::ChangedHere) => {
+                    changed_here.insert(entry.path.clone());
+                }
+                Ok(Settled::Downloaded(copy)) => {
+                    downloaded.push(entry.path.clone());
+                    kept.extend(copy.map(|copy| (entry.path.clone(), copy)));
+                }
                 Err(e) => warnings.push(format!("asset {}: {e:#}", entry.path)),
             }
         }
         if self.writer() {
             for entry in local {
-                if self.server_assets.contains_key(&entry.path) {
+                if self.server_assets.contains_key(&entry.path) && !changed_here.contains(&entry.path) {
                     continue;
                 }
                 let full = self.assets.dir.join(&entry.path);
                 let result = std::fs::read(&full)
                     .with_context(|| format!("reading {}", full.display()))
                     .and_then(|bytes| {
+                        if sha256_hex(&bytes) != entry.sha256 {
+                            bail!("it changed while it was being read");
+                        }
                         self.client
                             .put_asset(&self.opts.token, &self.opts.project_id, &entry.sha256, &bytes)
                     })
@@ -643,6 +653,7 @@ impl Conn<'_> {
                     });
                 match result {
                     Ok(()) => {
+                        self.assets.synced.entry(entry.path.clone()).or_default().sent = entry.sha256.clone();
                         self.server_assets.insert(entry.path.clone(), entry.clone());
                         uploaded.push(entry.path);
                     }
@@ -650,30 +661,91 @@ impl Conn<'_> {
                 }
             }
         }
+        if let Err(e) = self.assets.save_synced() {
+            warnings.push(format!("assets: {e:#}"));
+        }
         for w in warnings {
             self.emit(RoomEvent::Warning(w));
         }
         if !downloaded.is_empty() || !uploaded.is_empty() {
             downloaded.sort();
             uploaded.sort();
-            self.emit(RoomEvent::Assets { downloaded, uploaded });
+            self.emit(RoomEvent::Assets {
+                downloaded,
+                uploaded,
+                kept,
+            });
         }
     }
 }
+
+/// The version of a file, as its hash, that this copy and the room last had
+/// in common, and one we sent since that the room has not confirmed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct LastSynced {
+    agreed: String,
+    sent: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Nothing,
+    Upload,
+    Download,
+    KeepBoth,
+}
+
+fn next_step(local: Option<&str>, server: &str, last: &LastSynced) -> Step {
+    match local {
+        None => Step::Download,
+        Some(local) if local == server => Step::Nothing,
+        _ if server == last.agreed || server == last.sent => Step::Upload,
+        Some(local) if local == last.agreed => Step::Download,
+        _ => Step::KeepBoth,
+    }
+}
+
+enum Settled {
+    Same,
+    ChangedHere,
+    /// With the name our own version was kept under, if it had changed.
+    Downloaded(Option<String>),
+}
+
+/// Hidden, so the scan leaves it alone.
+const SYNCED_FILE: &str = ".synced.json";
 
 /// The local `assets/` folder with hashes cached by size and mtime, so a
 /// rescan after every save stays cheap.
 struct AssetCache {
     dir: PathBuf,
     known: HashMap<String, (u64, SystemTime, String)>,
+    synced: BTreeMap<String, LastSynced>,
+    saved: BTreeMap<String, LastSynced>,
 }
 
 impl AssetCache {
     fn new(dir: PathBuf) -> Self {
+        // Without it every difference counts as a change on both sides.
+        let synced: BTreeMap<_, _> = std::fs::read(dir.join(SYNCED_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
         Self {
             dir,
             known: HashMap::new(),
+            saved: synced.clone(),
+            synced,
         }
+    }
+
+    fn save_synced(&mut self) -> Result<()> {
+        if self.synced != self.saved {
+            write_atomic(&self.dir.join(SYNCED_FILE), &serde_json::to_vec_pretty(&self.synced)?)?;
+            self.saved = self.synced.clone();
+        }
+        Ok(())
     }
 
     fn scan(&mut self) -> Result<Vec<AssetEntry>> {
@@ -752,22 +824,88 @@ impl AssetCache {
         Ok(Some(sha))
     }
 
-    /// Fetch `entry` unless the local file already matches. True when a
-    /// file was written.
-    fn download_if_needed(&mut self, client: &Client, opts: &RoomOptions, entry: &AssetEntry) -> Result<bool> {
-        if !safe_relative(&entry.path) {
+    fn step(&mut self, entry: &AssetEntry) -> Result<Step> {
+        let local = self.local_sha(&entry.path)?;
+        let last = self.synced.entry(entry.path.clone()).or_default();
+        let step = next_step(local.as_deref(), &entry.sha256, last);
+        if step == Step::Nothing {
+            self.agree(entry);
+        }
+        Ok(step)
+    }
+
+    /// The room itself says that it has `entry`. It does not answer uploads,
+    /// so this is the only proof that one of ours arrived.
+    fn confirm(&mut self, entry: &AssetEntry) {
+        if let Some(last) = self.synced.get_mut(&entry.path).filter(|l| l.sent == entry.sha256) {
+            last.agreed = std::mem::take(&mut last.sent);
+        }
+    }
+
+    fn agree(&mut self, entry: &AssetEntry) {
+        if self.synced.get(&entry.path).is_some_and(|l| l.sent == entry.sha256) {
+            return;
+        }
+        let last = LastSynced {
+            agreed: entry.sha256.clone(),
+            sent: String::new(),
+        };
+        self.synced.insert(entry.path.clone(), last);
+    }
+
+    /// Bring the local file up to the server's `entry`, unless only the local
+    /// one has changed.
+    fn settle(&mut self, client: &Client, opts: &RoomOptions, entry: &AssetEntry) -> Result<Settled> {
+        if !safe_relative(&entry.path) || entry.path.eq_ignore_ascii_case(SYNCED_FILE) {
             bail!("unsafe path from the server");
         }
-        if self.local_sha(&entry.path)?.as_deref() == Some(entry.sha256.as_str()) {
-            return Ok(false);
+        match self.step(entry)? {
+            Step::Nothing => return Ok(Settled::Same),
+            Step::Upload => return Ok(Settled::ChangedHere),
+            Step::Download | Step::KeepBoth => {}
         }
         let bytes = client.fetch_asset(&opts.token, &opts.project_id, &entry.sha256)?;
         if sha256_hex(&bytes) != entry.sha256 {
             bail!("downloaded file does not match its hash");
         }
-        write_file(&self.dir.join(&entry.path), &bytes)?;
+        self.replace(entry, &bytes)
+    }
+
+    fn replace(&mut self, entry: &AssetEntry, bytes: &[u8]) -> Result<Settled> {
+        let full = self.dir.join(&entry.path);
+        // The file can have changed while the server's version came down.
+        let kept = match self.step(entry)? {
+            Step::Nothing => return Ok(Settled::Same),
+            Step::Upload => return Ok(Settled::ChangedHere),
+            Step::Download => None,
+            Step::KeepBoth => {
+                let sha = self.local_sha(&entry.path)?.unwrap_or_default();
+                let copy = kept_name(&entry.path, &sha);
+                std::fs::rename(&full, self.dir.join(&copy)).context("keeping the version from this computer")?;
+                Some(copy)
+            }
+        };
+        if let Err(e) = write_file(&full, bytes) {
+            if let Some(copy) = &kept {
+                let _ = std::fs::rename(self.dir.join(copy), &full);
+            }
+            return Err(e);
+        }
         self.known.remove(&entry.path);
-        Ok(true)
+        self.agree(entry);
+        Ok(Settled::Downloaded(kept))
+    }
+}
+
+/// The hash keeps copies made on two computers apart.
+fn kept_name(path: &str, sha: &str) -> String {
+    let (dir, name) = path.rsplit_once('/').map_or(("", path), |(dir, name)| (dir, name));
+    let suffix = format!("kept copy {}", &sha[..sha.len().min(8)]);
+    let name = add_to_name(name, &suffix);
+    if dir.is_empty() {
+        name
+    } else {
+        format!("{dir}/{name}")
     }
 }
 
@@ -779,7 +917,9 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
         "{}.tmp",
         path.extension().and_then(|e| e.to_str()).unwrap_or("bin")
     ));
-    std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::File::open(&tmp)?.sync_all())
+        .with_context(|| format!("writing {}", tmp.display()))?;
     #[cfg(target_os = "macos")]
     mark_downloaded(&tmp);
     std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))?;
@@ -800,10 +940,86 @@ fn mark_downloaded(path: &Path) {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
-    use super::write_file;
+    use super::*;
 
+    fn entry(bytes: &[u8]) -> AssetEntry {
+        AssetEntry {
+            path: "maps/isle.docx".into(),
+            sha256: sha256_hex(bytes),
+            size: bytes.len() as u64,
+        }
+    }
+
+    #[test]
+    fn a_file_changed_on_two_computers_is_kept_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("maps/isle.docx");
+        write_file(&file, b"ours, never compared").unwrap();
+        let mut assets = AssetCache::new(dir.path().to_path_buf());
+
+        let Settled::Downloaded(Some(copy)) = assets.replace(&entry(b"theirs"), b"theirs").unwrap() else {
+            panic!("ours was not kept");
+        };
+        assert!(
+            copy.starts_with("maps/isle (kept copy ") && copy.ends_with(").docx"),
+            "{copy}"
+        );
+        assert_eq!(std::fs::read(dir.path().join(&copy)).unwrap(), b"ours, never compared");
+        assert_eq!(std::fs::read(&file).unwrap(), b"theirs");
+        assets.save_synced().unwrap();
+
+        let mut assets = AssetCache::new(dir.path().to_path_buf());
+        let settled = assets.replace(&entry(b"theirs again"), b"theirs again").unwrap();
+        assert!(matches!(settled, Settled::Downloaded(None)), "only theirs changed");
+        std::fs::write(&file, b"ours again").unwrap();
+        let settled = assets.replace(&entry(b"theirs again"), b"theirs again").unwrap();
+        assert!(matches!(settled, Settled::ChangedHere));
+        assert_eq!(std::fs::read(&file).unwrap(), b"ours again");
+    }
+
+    #[test]
+    fn an_upload_that_never_arrived_is_not_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("maps/isle.docx");
+        write_file(&file, b"old").unwrap();
+        let mut assets = AssetCache::new(dir.path().to_path_buf());
+        assets.replace(&entry(b"old"), b"old").unwrap();
+        std::fs::write(&file, b"edited here").unwrap();
+        assets.synced.get_mut("maps/isle.docx").unwrap().sent = entry(b"edited here").sha256;
+
+        let settled = assets.replace(&entry(b"edited here"), b"").unwrap();
+        assert!(matches!(settled, Settled::Same), "what we believe we sent");
+        assets.confirm(&entry(b"old"));
+        let settled = assets.replace(&entry(b"old"), b"old").unwrap();
+        assert!(matches!(settled, Settled::ChangedHere));
+        assert_eq!(std::fs::read(&file).unwrap(), b"edited here");
+
+        assets.confirm(&entry(b"edited here"));
+        let settled = assets.replace(&entry(b"theirs"), b"theirs").unwrap();
+        assert!(matches!(settled, Settled::Downloaded(None)));
+    }
+
+    #[test]
+    fn a_file_is_only_replaced_when_nothing_changed_here() {
+        let last = |agreed: &str, sent: &str| LastSynced {
+            agreed: agreed.into(),
+            sent: sent.into(),
+        };
+        let step = |local, server, last| next_step(local, server, &last);
+        assert_eq!(step(None, "b", last("", "")), Step::Download);
+        assert_eq!(step(Some("b"), "b", last("a", "")), Step::Nothing);
+        assert_eq!(step(Some("a"), "b", last("a", "")), Step::Download);
+        assert_eq!(step(Some("b"), "a", last("a", "")), Step::Upload);
+        assert_eq!(step(Some("a"), "b", last("", "")), Step::KeepBoth, "no record");
+        assert_eq!(step(Some("b"), "c", last("a", "")), Step::KeepBoth);
+        assert_eq!(step(Some("c"), "b", last("a", "b")), Step::Upload, "edited twice here");
+        assert_eq!(step(Some("b"), "a", last("a", "b")), Step::Upload, "never got there");
+        assert_eq!(step(Some("b"), "c", last("a", "b")), Step::KeepBoth);
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_downloaded_file_carries_the_quarantine_mark() {
         let dir = tempfile::tempdir().unwrap();

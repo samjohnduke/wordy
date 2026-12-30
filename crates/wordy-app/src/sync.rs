@@ -32,8 +32,9 @@ pub enum SyncEvent {
     RemoteReady,
     /// Words arrived from the cloud; they are already in the dictionary file.
     CloudWords,
-    /// Files under `assets/` came down from the cloud.
-    CloudAssets,
+    /// Files under `assets/` came down from the cloud. These had changed here
+    /// too, so our version was kept: its old path and the new one.
+    CloudAssets { kept: Vec<(String, String)> },
 }
 
 /// Where this project's cloud sync stands, for the Account card and the
@@ -701,12 +702,16 @@ impl SyncManager {
                     cx.emit(SyncEvent::CloudWords);
                 }
             }
-            RoomEvent::Assets { downloaded, uploaded } => {
+            RoomEvent::Assets {
+                downloaded,
+                uploaded,
+                kept,
+            } => {
                 if !downloaded.is_empty() || !uploaded.is_empty() {
                     tracing::info!("cloud assets: {} down, {} up", downloaded.len(), uploaded.len());
                 }
                 if !downloaded.is_empty() {
-                    cx.emit(SyncEvent::CloudAssets);
+                    cx.emit(SyncEvent::CloudAssets { kept });
                 }
             }
             RoomEvent::Presence(names) => c.presence = names,

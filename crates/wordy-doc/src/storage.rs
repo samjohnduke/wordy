@@ -36,6 +36,14 @@ pub fn safe_relative(path: &str) -> bool {
     Path::new(path).components().all(|c| matches!(c, Component::Normal(_)))
 }
 
+/// `map.png` with "old" added: `map (old).png`.
+pub fn add_to_name(name: &str, suffix: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem} ({suffix}).{ext}"),
+        _ => format!("{name} ({suffix})"),
+    }
+}
+
 /// Default projects folder: `~/Wordy`.
 /// `~/Wordy`, or `WORDY_PROJECTS_DIR` when set (a second instance for
 /// testing keeps its projects apart that way).

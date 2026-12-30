@@ -505,7 +505,7 @@ impl Workspace {
         let sync_sub = cx.subscribe(&sync, |this, _, ev: &SyncEvent, cx| match ev {
             SyncEvent::RemoteReady => this.apply_cloud(cx),
             SyncEvent::CloudWords => this.on_cloud_words(cx),
-            SyncEvent::CloudAssets => this.on_cloud_assets(cx),
+            SyncEvent::CloudAssets { kept } => this.on_cloud_assets(kept, cx),
         });
 
         let focus = cx.focus_handle();
@@ -1157,7 +1157,23 @@ impl Workspace {
     }
 
     /// Attachments came down from the cloud: images may now resolve.
-    fn on_cloud_assets(&mut self, cx: &mut Context<Self>) {
+    fn on_cloud_assets(&mut self, kept: &[(String, String)], cx: &mut Context<Self>) {
+        for (path, copy) in kept {
+            let attached = if self.project.read_only() {
+                Vec::new()
+            } else {
+                let attached = self.project.project.attach_kept_copy(path, copy);
+                self.save_with(false, cx);
+                attached.unwrap_or_else(|e| {
+                    tracing::error!("attach {copy}: {e:#}");
+                    Vec::new()
+                })
+            };
+            let name = attached.first().unwrap_or(copy);
+            self.notice = Some(format!(
+                "An attached file was changed on two computers. Both were kept; this computer's is “{name}”"
+            ));
+        }
         for panel in self.editors.values() {
             panel.update(cx, |_, cx| cx.notify());
         }
