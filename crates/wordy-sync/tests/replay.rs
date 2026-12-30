@@ -1,6 +1,8 @@
 //! What survives a connection that drops, against a room played by the test.
 
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -10,6 +12,7 @@ use wordy_sync::cloud::{fetch_project, RoomEvent, RoomHandle, RoomOptions};
 use wordy_sync::loro::ExportMode;
 
 const PATIENCE: Duration = Duration::from_secs(20);
+const UPLOAD: &[u8] = b"notes from the desk";
 
 struct Server {
     listener: TcpListener,
@@ -28,6 +31,20 @@ impl Server {
         tcp.set_read_timeout(Some(PATIENCE)).unwrap();
         Client(tungstenite::accept(tcp).unwrap())
     }
+
+    fn take_upload(&self) {
+        let (mut tcp, _) = self.listener.accept().unwrap();
+        tcp.set_read_timeout(Some(PATIENCE)).unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(UPLOAD) {
+            let mut chunk = [0; 1024];
+            let n = tcp.read(&mut chunk).unwrap();
+            assert!(n > 0, "the upload was cut short");
+            request.extend_from_slice(&chunk[..n]);
+        }
+        tcp.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    }
 }
 
 /// The app's end of the socket, as the server sees it.
@@ -40,6 +57,16 @@ impl Client {
                 let msg: serde_json::Value = serde_json::from_str(&text).unwrap();
                 assert_eq!(msg["t"], "hello");
                 return msg["since"].as_u64().unwrap();
+            }
+        }
+    }
+
+    fn expect(&mut self, kind: &str) {
+        loop {
+            if let Message::Text(text) = self.0.read().unwrap() {
+                let msg: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(msg["t"], kind);
+                return;
             }
         }
     }
@@ -70,6 +97,10 @@ impl Client {
 }
 
 fn join(server: &Server, since: u64) -> (RoomHandle, mpsc::Receiver<RoomEvent>) {
+    join_with(server, since, "/nonexistent/assets".into())
+}
+
+fn join_with(server: &Server, since: u64, assets_dir: PathBuf) -> (RoomHandle, mpsc::Receiver<RoomEvent>) {
     let (tx, rx) = mpsc::channel();
     let room = RoomHandle::start(
         RoomOptions {
@@ -77,7 +108,7 @@ fn join(server: &Server, since: u64) -> (RoomHandle, mpsc::Receiver<RoomEvent>) 
             token: "token".into(),
             project_id: "project".into(),
             project_name: "Novel".into(),
-            assets_dir: "/nonexistent/assets".into(),
+            assets_dir,
             since,
             dictionary: Vec::new(),
         },
@@ -288,4 +319,38 @@ fn hearing_the_whole_room_again_adds_only_what_was_lost() {
         }
         assert_eq!(copy.node(ours).unwrap().plain_text(), "Our words");
     }
+}
+
+/// Uploads a file and returns whether this copy then counts it as arrived.
+fn upload_counts_as_arrived(answer: impl FnOnce(&mut Client)) -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("notes.txt"), UPLOAD).unwrap();
+    let server = Server::new();
+    let (room, events) = join_with(&server, 0, dir.path().to_path_buf());
+    let mut client = server.accept();
+    client.hello();
+    client.welcome(0, false);
+    client.synced(0);
+    server.take_upload();
+    client.expect("asset");
+    client.expect("ping");
+    answer(&mut client);
+    // Whatever was said before this has been dealt with once it is heard.
+    client.say(serde_json::json!({ "t": "presence", "devices": [] }));
+    while !matches!(events.recv_timeout(PATIENCE).unwrap(), RoomEvent::Presence(_)) {}
+    drop(room);
+    let record = std::fs::read(dir.path().join(".synced.json")).unwrap();
+    let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+    record["notes.txt"]["agreed"] != ""
+}
+
+#[test]
+fn an_upload_arrived_once_the_room_answers_what_came_after_it() {
+    let pong = || serde_json::json!({ "t": "pong" });
+    assert!(upload_counts_as_arrived(|client| client.say(pong())));
+    assert!(!upload_counts_as_arrived(|_| {}));
+    assert!(!upload_counts_as_arrived(|client| {
+        client.say(serde_json::json!({ "t": "role", "role": "reader" }));
+        client.say(pong());
+    }));
 }

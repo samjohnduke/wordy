@@ -210,6 +210,7 @@ fn run(opts: RoomOptions, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, emit: Emit) 
                     welcome: None,
                     last_rx: Instant::now(),
                     ping_sent: None,
+                    pings: VecDeque::new(),
                 };
                 let result = conn.run(&rx, &stop);
                 since = conn.since;
@@ -335,7 +336,11 @@ struct Conn<'a> {
     /// (log_count, log_bytes) from the welcome, for the Synced event.
     welcome: Option<(u64, u64)>,
     last_rx: Instant,
+    /// When the oldest ping still unanswered began to count as late.
     ping_sent: Option<Instant>,
+    /// For each of those, the uploads announced just before it. The room takes
+    /// messages in order, so the answer proves that they arrived.
+    pings: VecDeque<Vec<AssetEntry>>,
 }
 
 impl Conn<'_> {
@@ -438,10 +443,29 @@ impl Conn<'_> {
                 );
             }
         } else if self.last_rx.elapsed() > PING_AFTER {
-            self.send(&ClientMsg::Ping)?;
-            self.ping_sent = Some(Instant::now());
+            self.ping(Vec::new())?;
         }
         Ok(())
+    }
+
+    fn ping(&mut self, uploads: Vec<AssetEntry>) -> Result<()> {
+        self.send(&ClientMsg::Ping)?;
+        self.ping_sent.get_or_insert_with(Instant::now);
+        self.pings.push_back(uploads);
+        Ok(())
+    }
+
+    fn ponged(&mut self) {
+        let uploads = self.pings.pop_front().unwrap_or_default();
+        self.ping_sent = (!self.pings.is_empty()).then(Instant::now);
+        // The room drops a reader's uploads without a word.
+        if uploads.is_empty() || !self.writer() {
+            return;
+        }
+        uploads.iter().for_each(|entry| self.assets.confirm(entry));
+        if let Err(e) = self.assets.save_synced() {
+            self.emit(RoomEvent::Warning(format!("assets: {e:#}")));
+        }
     }
 
     fn handle_cmd(&mut self, cmd: Cmd) -> Result<()> {
@@ -583,7 +607,7 @@ impl Conn<'_> {
                 self.role = role.clone();
                 self.emit(RoomEvent::Role(role));
             }
-            ServerMsg::Pong => self.ping_sent = None,
+            ServerMsg::Pong => self.ponged(),
             ServerMsg::Error { message } => bail!("server: {message}"),
         }
         Ok(())
@@ -613,6 +637,7 @@ impl Conn<'_> {
         };
         let mut downloaded = Vec::new();
         let mut uploaded = Vec::new();
+        let mut announced = Vec::new();
         let mut kept = Vec::new();
         let mut warnings = Vec::new();
         let mut changed_here = HashSet::new();
@@ -655,10 +680,16 @@ impl Conn<'_> {
                     Ok(()) => {
                         self.assets.synced.entry(entry.path.clone()).or_default().sent = entry.sha256.clone();
                         self.server_assets.insert(entry.path.clone(), entry.clone());
-                        uploaded.push(entry.path);
+                        uploaded.push(entry.path.clone());
+                        announced.push(entry);
                     }
                     Err(e) => warnings.push(format!("uploading {}: {e:#}", entry.path)),
                 }
+            }
+        }
+        if !announced.is_empty() {
+            if let Err(e) = self.ping(announced) {
+                warnings.push(format!("assets: {e:#}"));
             }
         }
         if let Err(e) = self.assets.save_synced() {
@@ -836,8 +867,8 @@ impl AssetCache {
         Ok(step)
     }
 
-    /// The room itself says that it has `entry`. It does not answer uploads,
-    /// so this is the only proof that one of ours arrived.
+    /// The room has, or had, `entry`. That is the only proof that an upload
+    /// of ours arrived.
     fn confirm(&mut self, entry: &AssetEntry) {
         if let Some(last) = self.synced.get_mut(&entry.path).filter(|l| l.sent == entry.sha256) {
             last.agreed = std::mem::take(&mut last.sent);
