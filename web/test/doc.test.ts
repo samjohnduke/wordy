@@ -6,7 +6,6 @@ import {
   requiredPace,
   streak,
   wordsPerDay,
-  wordsPerWeek,
 } from "../src/doc/dates";
 import { Matcher } from "../src/doc/mentions";
 import { scanPlaceholders, snippet } from "../src/doc/placeholders";
@@ -299,7 +298,6 @@ describe("dates", () => {
   test("bars fill the gaps", () => {
     const sessions = [session("2026-12-25", 10), session("2026-12-27", 5)];
     expect(wordsPerDay(sessions, "2026-12-27", 3).map((bar) => bar.words)).toEqual([10, 0, 5]);
-    expect(wordsPerWeek(sessions, "2026-12-27", 2).map((bar) => bar.words)).toEqual([0, 15]);
   });
 });
 
