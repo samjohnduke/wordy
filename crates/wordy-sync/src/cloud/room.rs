@@ -7,7 +7,7 @@
 //! schedule.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -956,8 +956,9 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
         "{}.tmp",
         path.extension().and_then(|e| e.to_str()).unwrap_or("bin")
     ));
-    std::fs::write(&tmp, bytes)
-        .and_then(|()| std::fs::File::open(&tmp)?.sync_all())
+    // Windows only flushes a file through the handle that may write to it.
+    std::fs::File::create(&tmp)
+        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
         .with_context(|| format!("writing {}", tmp.display()))?;
     #[cfg(target_os = "macos")]
     mark_downloaded(&tmp);
