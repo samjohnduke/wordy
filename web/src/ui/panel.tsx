@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { appearances, entitiesIn } from "../app/mentions";
+import { appearances, entitiesIn, placeOf } from "../app/mentions";
 import { liveNodes } from "../app/outline";
 import type { Panel } from "../app/workspace";
 import { isPage } from "../app/workspace";
@@ -177,10 +177,11 @@ function Appearances({ id }: { id: NodeId }) {
       <ul className="links">
         {found.map(({ node, text, mentions }) => {
           const { from, to } = mentions[0]!;
+          const place = placeOf(outline, node);
           return (
             <li key={node.id}>
               <button type="button" onClick={() => workspace.open(node.id, { from, to })}>
-                {node.title}
+                {place ? `${place}, ${node.title}` : node.title}
                 <small>{mentions.length}</small>
                 <q>{snippet(text, from, to)}</q>
               </button>

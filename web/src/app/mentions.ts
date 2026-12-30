@@ -1,6 +1,6 @@
 import type { Matcher, Mention } from "../doc/mentions";
 import type { ProjectNode } from "../doc/project";
-import { hasBody, type NodeId } from "../doc/schema";
+import { hasBody, type NodeId, SPACE_LABELS } from "../doc/schema";
 import { liveNodes, type Outline, type OutlineNode } from "./outline";
 import type { ProjectStore } from "./store";
 
@@ -24,6 +24,15 @@ export function entitiesIn(node: ProjectNode, matcher: Matcher): [NodeId, Mentio
     if (link) add(link, { from, to: at, candidates: [link] });
   }
   return [...found].sort((a, b) => b[1].length - a[1].length);
+}
+
+/** The chapter around a text, or failing that its act or folder. Outside the book, the space. */
+export function placeOf(outline: Outline, node: OutlineNode): string | undefined {
+  if (node.space !== "manuscript") return SPACE_LABELS[node.space];
+  const parent = outline.nodes.get(node.parent!);
+  for (let at = parent; at; at = outline.nodes.get(at.parent!))
+    if (at.kind === "chapter") return at.title;
+  return parent?.kind === "root" ? undefined : parent?.title;
 }
 
 export interface Appearance {
