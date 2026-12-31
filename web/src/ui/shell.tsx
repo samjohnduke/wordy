@@ -1,11 +1,11 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { commandFor } from "../app/commands";
 import { MAC, withKeys } from "../app/keys";
 import { thisDevice } from "../app/session";
-import { prefs } from "../app/prefs";
+import { isDark, prefs, switchLight } from "../app/prefs";
 import type { Section, Workspace } from "../app/workspace";
 import { isPage } from "../app/workspace";
 import type { NodeId } from "../doc/schema";
-import { stepMatch } from "../editor/annotations";
 import { signInUrl } from "../sync/api";
 import type { RoomState } from "../sync/room";
 import { Dialogs } from "./dialogs";
@@ -72,12 +72,12 @@ const closeDrawers = () => prefs.set({ sidebar: false, textPanel: false, worldPa
 
 function Layout() {
   const workspace = useWorkspace();
-  const { view, focus, notice } = useWorkspaceState((state) => state);
+  const { view, focus, notice, settings } = useWorkspaceState((state) => state);
   const { sidebar, ...stored } = usePrefs();
   const panel = stored[workspace.panelPref] && !focus && !isPage(view);
   useEffect(() => {
     if (matchMedia("(max-width: 860px)").matches) closeDrawers();
-  }, [view]);
+  }, [view, settings]);
   return (
     <div
       className="shell"
@@ -118,10 +118,24 @@ const SECTIONS: { section: Section; label: string; icon: IconName }[] = [
   { section: "search", label: withKeys("Search", "Mod+Shift+F"), icon: "search" },
 ];
 
+const deviceDark = matchMedia("(prefers-color-scheme: dark)");
+function useDark() {
+  return useSyncExternalStore((listener) => {
+    const stop = prefs.subscribe(listener);
+    deviceDark.addEventListener("change", listener);
+    return () => {
+      stop();
+      deviceDark.removeEventListener("change", listener);
+    };
+  }, isDark);
+}
+
 function Rail() {
   const workspace = useWorkspace();
   const { view, section } = useWorkspaceState((state) => state);
   const { sidebar } = usePrefs();
+  const dark = useDark();
+  const showing = (one: Section) => sidebar && section === one && view !== "settings";
   return (
     <div className="rail">
       <a href="/app" className="icon-button" title="All projects" aria-label="All projects">
@@ -139,15 +153,21 @@ function Rail() {
             key={one.section}
             icon={one.icon}
             label={one.label}
-            pressed={sidebar && section === one.section}
-            onClick={() => {
-              prefs.set({ sidebar: !(sidebar && section === one.section) });
-              workspace.set({ section: one.section });
-            }}
+            pressed={showing(one.section)}
+            onClick={() =>
+              showing(one.section)
+                ? prefs.set({ sidebar: false })
+                : workspace.showSection(one.section)
+            }
           />
         ))}
       </div>
       <span className="gap" />
+      <IconButton
+        icon={dark ? "sun" : "moon"}
+        label={withKeys(dark ? "Switch to light" : "Switch to dark", "Mod+Alt+T")}
+        onClick={switchLight}
+      />
       <IconButton
         icon="settings"
         label={withKeys("Settings", "Mod+,")}
@@ -249,12 +269,6 @@ function shortcut(workspace: Workspace, event: KeyboardEvent) {
     return workspace.set({ focus: false });
   // On a Mac, Ctrl with a letter moves the caret or deletes.
   if (!(MAC ? event.metaKey : event.ctrlKey)) return;
-  const find = (mode: "find" | "replace") => () => {
-    if (workspace.editor) workspace.set({ find: mode });
-  };
-  const step = (by: 1 | -1) => () => {
-    if (workspace.editor) stepMatch(workspace.editor.view, by);
-  };
   // `key` because Z is elsewhere on some keyboards. A field being typed in has its own undo.
   const letter = event.altKey ? "" : event.key.toLowerCase();
   if (letter === "z" || (letter === "y" && !event.shiftKey)) {
@@ -262,27 +276,10 @@ function shortcut(workspace: Workspace, event: KeyboardEvent) {
     event.preventDefault();
     return letter === "z" && !event.shiftKey ? workspace.undo() : workspace.redo();
   }
-  // `code` because Alt changes the character that Mac keyboards produce.
-  const name = `${event.altKey ? "Alt+" : ""}${event.shiftKey ? "Shift+" : ""}${event.code}`;
-  const actions: Record<string, () => void> = {
-    KeyP: () => workspace.set({ dialog: { type: "open" } }),
-    KeyF: find("find"),
-    // Cmd-H hides the browser.
-    [MAC ? "Alt+KeyF" : "KeyH"]: find("replace"),
-    KeyG: step(1),
-    "Shift+KeyG": step(-1),
-    "Shift+KeyF": () => {
-      prefs.set({ sidebar: true });
-      workspace.set({ section: "search", focus: false });
-    },
-    Digit0: () => workspace.open("home"),
-    Comma: () => workspace.open("settings"),
-    "Shift+KeyD": () => workspace.set({ focus: !workspace.state.focus }),
-    "Shift+KeyY": () => prefs.set({ typewriter: !prefs.get().typewriter }),
-    "Shift+KeyR": () => workspace.set({ dialog: { type: "reference" } }),
-  };
-  const action = actions[name];
-  if (!action) return;
+  // AltGr types letters on many keyboards, and arrives as Ctrl with Alt.
+  if (!MAC && event.getModifierState("AltGraph")) return;
+  const command = commandFor(workspace, event);
+  if (!command) return;
   event.preventDefault();
-  if (!workspace.state.dialog) action();
+  if (!workspace.state.dialog) void command.run();
 }

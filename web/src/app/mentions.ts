@@ -41,6 +41,16 @@ export interface Appearance {
   mentions: Mention[];
 }
 
+/** The scenes that mention `entity`, and what they are inside. */
+export function scenesNaming(store: ProjectStore, outline: Outline, entity: NodeId): Set<NodeId> {
+  const shown = new Set<NodeId>();
+  for (const { node } of appearances(store, outline, entity))
+    if (node.space === "manuscript")
+      for (let at: OutlineNode | undefined = node; at; at = outline.nodes.get(at.parent!))
+        shown.add(at.id);
+  return shown;
+}
+
 export function appearances(store: ProjectStore, outline: Outline, entity: NodeId): Appearance[] {
   return [...liveNodes(outline)].flatMap((node) => {
     if (node.id === entity || !hasBody(node.kind)) return [];

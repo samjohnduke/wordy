@@ -226,10 +226,27 @@ function Appearances({ id }: { id: NodeId }) {
   const outline = useSnapshot((snapshot) => snapshot.outline);
   const words = useSnapshot((snapshot) => snapshot.words);
   const found = useMemo(() => appearances(store, outline, id), [store, outline, words, id]);
+  const canWrite = useCanWrite();
+  const scenes = found.filter(({ node }) => node.space === "manuscript").length;
   return (
     <section>
       <h3>Appears in</h3>
-      {found.length === 0 && <p className="quiet">Not mentioned yet.</p>}
+      {found.length === 0 && (
+        <p className="quiet">
+          Not mentioned anywhere yet.
+          {canWrite && ` Type this name in a chapter, or link it with ${keys("Mod+K")}.`}
+        </p>
+      )}
+      {scenes > 0 && (
+        <button
+          type="button"
+          className="button"
+          title="List only the scenes that mention this name"
+          onClick={() => workspace.showMentions(id)}
+        >
+          Show {plural(scenes, "scene")} in Manuscript
+        </button>
+      )}
       <ul className="links">
         {found.map(({ node, text, mentions }) => {
           const { from, to } = mentions[0]!;
@@ -337,15 +354,16 @@ function Attachments({ id, canWrite }: { id: NodeId; canWrite: boolean }) {
       </ul>
       {canWrite && (
         <label className="button file">
-          {busy ? "Uploading…" : "Attach a file"}
+          {busy ? "Uploading…" : "Add files…"}
           <input
             type="file"
+            multiple
             disabled={busy}
             onChange={async ({ target }) => {
-              const file = target.files?.[0];
-              if (!file) return;
               setBusy(true);
-              await workspace.attempt(() => store.attach(id, file));
+              await workspace.attempt(async () => {
+                for (const file of target.files ?? []) await store.attach(id, file);
+              });
               setBusy(false);
               target.value = "";
             }}
@@ -408,7 +426,8 @@ function Comments({ id }: { id: NodeId }) {
   const store = useProjectStore();
   const all = useSnapshot((snapshot) => snapshot.comments);
   const words = useSnapshot((snapshot) => snapshot.words);
-  const [showResolved, setShowResolved] = useState(false);
+  const workspace = useWorkspace();
+  const showResolved = useWorkspaceState((state) => state.resolvedShown);
   const comments = all.filter((comment) => comment.node === id);
   const resolved = comments.filter((comment) => comment.resolved).length;
   const quotes = useMemo(() => commentedText(store, id), [store, id, words, all]);
@@ -433,7 +452,11 @@ function Comments({ id }: { id: NodeId }) {
         ))}
       </ul>
       {resolved > 0 && (
-        <button type="button" className="button" onClick={() => setShowResolved(!showResolved)}>
+        <button
+          type="button"
+          className="button"
+          onClick={() => workspace.set({ resolvedShown: !showResolved })}
+        >
           {showResolved ? "Hide" : "Show"} {resolved} resolved
         </button>
       )}
@@ -509,12 +532,20 @@ function CommentCard({
   );
 }
 
+const versionTime = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 function Versions({ id }: { id: NodeId }) {
   const store = useProjectStore();
   const workspace = useWorkspace();
   const canWrite = useCanWrite();
   const node = useNode(id);
-  const [label, setLabel] = useState("");
+  const [typed, setTyped] = useState<string>();
+  const label = typed ?? `Version ${versionTime.format()}`;
   const [comparing, setComparing] = useState<Version>();
   const [deleting, setDeleting] = useState<Version>();
   if (!node || !hasBody(node.kind)) return <p className="quiet">Only texts have versions.</p>;
@@ -527,15 +558,14 @@ function Versions({ id }: { id: NodeId }) {
           onSubmit={(event) => {
             event.preventDefault();
             if (!node.body) return workspace.notify("There is nothing to save yet.");
-            store.project.saveVersion(id, label.trim() || "Saved version");
-            setLabel("");
+            store.project.saveVersion(id, label.trim() || "Version");
+            setTyped(undefined);
           }}
         >
           <input
             value={label}
-            placeholder="Before the rewrite"
             aria-label="Version name"
-            onChange={(event) => setLabel(event.target.value)}
+            onChange={(event) => setTyped(event.target.value)}
           />
           <button type="submit" className="button">
             Save version

@@ -37,6 +37,13 @@ export interface Attachment {
   path: string;
   mime: string;
 }
+/** What goes on an exported book. */
+export interface BookDetails {
+  /** Empty for the project's own name. */
+  title: string;
+  author: string;
+  sceneTitles: boolean;
+}
 export interface Comment {
   id: string;
   text: string;
@@ -492,6 +499,23 @@ export class Project {
   }
   setSpellcheck(on: boolean) {
     this.setSetting("spellcheck", on ? undefined : false);
+    this.commit();
+  }
+  get bookDetails(): BookDetails {
+    const text = (key: string) => {
+      const value = this.settings?.get(key);
+      return typeof value === "string" ? value : "";
+    };
+    return {
+      title: text("export.title"),
+      author: text("export.author"),
+      sceneTitles: this.settings?.get("export.scene_titles") === true,
+    };
+  }
+  setBookDetails({ title, author, sceneTitles }: Partial<BookDetails>) {
+    if (title !== undefined) this.setSetting("export.title", title);
+    if (author !== undefined) this.setSetting("export.author", author);
+    if (sceneTitles !== undefined) this.setSetting("export.scene_titles", sceneTitles);
     this.commit();
   }
   private setSetting(key: string, value: Value) {

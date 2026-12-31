@@ -54,6 +54,8 @@ async function whoami(): Promise<Account> {
   }
 }
 
+export const forgetAccount = () => store(ACCOUNT_KEY, null);
+
 export interface Listed {
   id: string;
   name: string;

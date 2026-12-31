@@ -25,10 +25,15 @@ export function ProjectPage() {
         store = opened;
         store.start();
         setWorkspace(
-          new Workspace(store, viewOf(latest.current.nodeId), (view, replace) => {
-            const path = `/p/${projectId}${view === "home" ? "" : `/${view}`}`;
-            void latest.current.navigate(path, { replace });
-          }),
+          new Workspace(
+            store,
+            viewOf(latest.current.nodeId),
+            (view, replace) => {
+              const path = `/p/${projectId}${view === "home" ? "" : `/${view}`}`;
+              void latest.current.navigate(path, { replace });
+            },
+            (to) => void latest.current.navigate(to === "new" ? "/#new" : "/"),
+          ),
         );
       },
       (error: unknown) => {

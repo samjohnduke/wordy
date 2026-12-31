@@ -27,7 +27,9 @@ build() {
   wasm-bindgen --target web --remove-name-section --remove-producers-section \
     --out-dir "$out" --out-name "$name" "$target/wasm32-unknown-unknown/web/wordy_web.wasm"
   # Compressed by hand: with the PDF engine it is over Cloudflare's 25 MiB limit for one file.
-  gzip -9 -n "$out/${name}_bg.wasm"
+  # Not named `.gz`, because some servers then have the browser unpack it too.
+  gzip -9 -n -c "$out/${name}_bg.wasm" > "$out/${name}_bg.wasm.bin"
+  rm "$out/${name}_bg.wasm"
 }
 build book --no-default-features
 build book_pdf

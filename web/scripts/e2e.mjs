@@ -2,7 +2,7 @@
 //
 //   pnpm wrangler dev --port 8787   (in site/)
 //   pnpm dev                        (here)
-//   pnpm test:e2e [writing] [world] [organising]
+//   pnpm test:e2e [writing] [world] [organising] [matching]
 import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { launch, poll, sleep } from "./browser.mjs";
@@ -74,6 +74,45 @@ const menu = async (page, row, item) => {
   );
   await page.click(`.menu button >> ${item}`);
 };
+const section = async (page, name) => {
+  await page.click(`.settings-nav button >> ${name}`);
+  await page.see(`.settings h1 >> ${name}`);
+};
+const paper = (page) => page.eval(`getComputedStyle(document.body).backgroundColor`);
+/** Notes what the page saves instead of downloading it. */
+const catchSaves = (page) =>
+  page.eval(`(() => {
+    window.saved = [];
+    const made = URL.createObjectURL;
+    let last;
+    URL.createObjectURL = (blob) => made.call(URL, (last = blob));
+    HTMLAnchorElement.prototype.click = function () {
+      const name = this.download;
+      const blob = last;
+      void blob.slice(0, 4).text().then((starts) => saved.push({ name, starts, size: blob.size }));
+    };
+  })()`);
+const saves = async (page, name, starts) => {
+  const file = await poll(
+    `${name} to be saved`,
+    () => page.eval(`saved.find(({ name }) => name === ${JSON.stringify(name)})`),
+    20_000,
+  );
+  equal(file.starts, starts, `how ${name} starts`);
+  if (file.size < 60) throw new Error(`${name} is only ${file.size} bytes`);
+};
+const addFile = (page, label, name, base64) =>
+  page.eval(`(async () => {
+    const bytes = Uint8Array.from(atob("${base64}"), (char) => char.charCodeAt(0));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([bytes], "${name}"));
+    const label = [...document.querySelectorAll(".button.file")].find((one) =>
+      one.textContent.includes("${label}"),
+    );
+    const input = label.querySelector("input");
+    input.files = transfer.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
 const inText = (page) => page.eval(`!!document.activeElement?.closest(".prose")`);
 const titleSelected = (page) =>
   poll("title focus", () =>
@@ -255,6 +294,7 @@ async function writing({ context, open, step }) {
   const mac = await a.eval(`navigator.platform.startsWith("Mac")`);
   await a.see(`[aria-label="Comment (${mac ? "⇧⌘M" : "Ctrl+Shift+M"})"]`);
   await a.press("Meta+,");
+  await section(a, "Shortcuts");
   await a.see(`.shortcuts div:has(dd) >> ${mac ? "⌥⌘4" : "Ctrl+Alt+4"}`);
   await shot(a, "settings");
   await a.goto(scene);
@@ -762,7 +802,7 @@ async function organising(run) {
   await a.see(".home");
   await shot(a, "home-light");
   await a.click('[aria-label^="Settings"]');
-  await a.see("h2 >> Shortcuts");
+  await a.see(".settings h1");
   await shot(a, "settings-light");
   await a.click('.rail [aria-label^="Home"]');
   await a.see(".home");
@@ -1008,10 +1048,12 @@ async function organising(run) {
   );
   await reader.press("Escape");
   await reader.press("Meta+,");
+  await section(reader, "Shortcuts");
   await reader.see(".shortcuts dd >> Search the project");
-  const settings = await reader.eval(
-    `document.querySelector("main")?.innerText ?? document.body.innerText`,
-  );
+  let settings = await reader.eval(`document.querySelector(".settings").innerText`);
+  await section(reader, "Account");
+  await reader.see(".settings p >> Shared with you to read");
+  settings += await reader.eval(`document.querySelector(".settings").innerText`);
   for (const offer of ["Replace on this page", "Share this project"])
     equal(settings.includes(offer), false, `reader is offered "${offer}"`);
   await shot(reader, "settings-reader");
@@ -1040,7 +1082,201 @@ async function organising(run) {
   equal(await reader.eval(`!!document.querySelector(".book")`), false, "projects after sign-out");
 }
 
-const scenarios = { writing, world, organising };
+async function matching({ context, open, step }) {
+  const { a, url } = await start({ context, open }, "matching");
+  const look = async (name) => {
+    for (const [theme, width] of [
+      ["light", 1440],
+      ["dark", 1440],
+      ["light", 700],
+    ]) {
+      await a.look(theme, width);
+      if (width === 700) await a.click(".scrim");
+      await sleep(300);
+      await shot(a, `settings-${name}-${theme}-${width}`);
+    }
+    await a.look("light", 1440);
+    await a.click('[aria-label*="sidebar"]');
+  };
+
+  step("every settings section opens, and Settings goes back to where you were");
+  await a.press("Meta+,");
+  for (const name of [
+    "Account",
+    "Export",
+    "Appearance",
+    "Text",
+    "Project",
+    "Shortcuts",
+    "Updates",
+    "Advanced",
+  ]) {
+    await section(a, name);
+    await sleep(400);
+    await look(name.toLowerCase());
+  }
+  await a.click(".button >> Back to the project");
+  await a.see(".tab[data-current] >> Harbour");
+
+  step("the account section knows this browser and lists what is linked");
+  await a.press("Meta+,");
+  await section(a, "Account");
+  await a.see(".settings p >> Signed in as e2e-web-matching");
+  await a.see(".listing small >> this browser");
+  equal(
+    await a.eval(`!!document.querySelector(".listing button")`),
+    false,
+    "removing this browser",
+  );
+
+  step("export the book in every format, and back it up");
+  await section(a, "Export");
+  await a.see("[data-counts] >> 1 chapter, 1 scene");
+  await a.fill(".settings .field input", "Low Water");
+  await a.press("Enter");
+  await catchSaves(a);
+  for (const [button, name, starts] of [
+    ["Word", "Low Water.docx", "PK\u0003\u0004"],
+    ["ePub", "Low Water.epub", "PK\u0003\u0004"],
+    ["PDF", "Low Water.pdf", "%PDF"],
+    ["Markdown", "Low Water.md", "# Lo"],
+    ["Back up project", "The Salt Road.zip", "PK\u0003\u0004"],
+  ]) {
+    await a.click(`.settings .button:not(:disabled) >> ${button}`);
+    await saves(a, name, starts);
+  }
+
+  step("themes change the colours, light and dark, and are remembered");
+  await section(a, "Appearance");
+  const plain = await paper(a);
+  for (const family of ["Catppuccin", "High contrast", "Default"]) {
+    await a.click(`.themes label >> ${family}`);
+    await shot(a, `theme-${family}-light`);
+    await a.look("dark", 1440);
+    await shot(a, `theme-${family}-dark`);
+    await a.look("light", 1440);
+  }
+  await a.click(".themes label >> Catppuccin");
+  await poll("other colours", async () => (await paper(a)) !== plain);
+  const catppuccin = await paper(a);
+  await a.goto(url);
+  await a.see(".prose");
+  equal(await paper(a), catppuccin, "the theme after a reload");
+  await shot(a, "page-catppuccin");
+  await a.press("Meta+Alt+t");
+  await poll("dark", async () => (await paper(a)) !== catppuccin);
+  await shot(a, "page-catppuccin-dark");
+  await a.click('[aria-label^="Switch to light"]');
+  await poll("light", async () => (await paper(a)) === catppuccin);
+
+  step("the text settings change the page, and go back");
+  await a.press("Meta+,");
+  await section(a, "Text");
+  const style = (name) => a.eval(`getComputedStyle(document.querySelector(".prose")).${name}`);
+  const before = await style("lineHeight");
+  await a.eval(`(() => {
+    const spacing = [...document.querySelectorAll(".settings label")]
+      .find((label) => label.textContent.includes("Line spacing")).querySelector("input");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(spacing, "2.2");
+    spacing.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await poll("wider lines", async () => (await style("lineHeight")) !== before);
+  await a.click(".button >> Reset to defaults");
+  await poll("the usual lines", async () => (await style("lineHeight")) === before);
+
+  step("add a theme and a font, and refuse files that are neither");
+  await section(a, "Advanced");
+  await addFile(a, "Add themes", "broken.json", btoa("{"));
+  await a.see('.settings [role="alert"] >> broken.json');
+  const theme = readFileSync(
+    join(import.meta.dirname, "../../crates/wordy-app/themes/catppuccin.json"),
+    "utf8",
+  ).replace(/"name": *"Catppuccin"/, '"name": "Harbour lights"');
+  await addFile(a, "Add themes", "harbour.json", btoa(unescape(encodeURIComponent(theme))));
+  await a.see(".listing li >> Harbour lights");
+  await addFile(a, "Add fonts", "not-a-font.ttf", btoa("hello"));
+  await a.see('.settings [role="alert"] >> not-a-font.ttf');
+  const font = readFileSync(
+    join(import.meta.dirname, "../../assets/fonts/LibertinusSerif-Italic.otf"),
+  );
+  await addFile(a, "Add fonts", "Mine.otf", font.toString("base64"));
+  await a.see(".listing small >> Mine.otf");
+  await shot(a, "settings-advanced-filled");
+  await section(a, "Appearance");
+  await a.see(".themes label >> Harbour lights");
+  await a.goto(url);
+  await a.see(".prose");
+  await a.press("Meta+,");
+  await section(a, "Advanced");
+  await a.see(".listing small >> Mine.otf");
+  await a.click('.listing [aria-label="Remove Harbour lights"]');
+  await a.gone(".listing li >> Harbour lights");
+
+  step("the command list finds and runs commands, and shows their keys");
+  await a.goto(url);
+  await a.see(".prose");
+  await a.press("Meta+p");
+  await a.type(">foc");
+  await a.see('.palette [role="option"] >> Focus mode');
+  await shot(a, "commands");
+  await a.eval(`document.querySelector('.palette input').select()`);
+  await a.type(">home");
+  await a.press("Enter");
+  await a.see(".home");
+
+  step("make a picture of the paragraph being written");
+  await a.goto(url);
+  await a.see(".prose");
+  await catchSaves(a);
+  await a.click(".prose p");
+  await a.click('[aria-label="Picture of the selection"]');
+  await a.click(".menu button >> Wide, dark");
+  const picture = await poll("the picture", () => a.eval("saved[0]"), 20_000);
+  equal(/^snippet-\d{8}-\d{6}\.png$/.test(picture.name), true, `picture name ${picture.name}`);
+  equal(picture.starts.slice(1), "PNG", "how the picture starts");
+
+  step("list only the scenes that mention someone");
+  await a.goto(url);
+  await add(a, "Chapter", "Two");
+  await a.click('.rail [aria-label^="World"]');
+  await add(a, "Character", "Mara");
+  await showPanel(a);
+  await a.click(".panel button >> Show 1 scene in Manuscript");
+  await a.see(".only >> Mentions Mara");
+  await rows(a, "One,Harbour");
+  await shot(a, "mentions");
+  await a.click('[aria-label="Show the whole book again"]');
+  await rows(a, "One,Harbour,Two");
+
+  step("the keyboard trashes a row and moves between pages");
+  await a.click(".row .name >> Two");
+  await a.see(".tab[data-current] >> Two");
+  await a.press("Meta+Alt+ArrowUp");
+  await a.see(".tab[data-current] >> Harbour");
+  await a.press("Meta+e");
+  const onRow = (name) =>
+    poll(`focus on ${name}`, () =>
+      a.eval(`document.activeElement?.querySelector(".name")?.textContent === "${name}"`),
+    );
+  await onRow("Harbour");
+  await a.press("ArrowDown");
+  await onRow("Two");
+  await a.press("Delete");
+  await a.see(".trash summary");
+  await a.press("Meta+z");
+  await rows(a, "One,Harbour,Two");
+
+  step("Enter on New project goes to the form for one");
+  await a.press("Meta+,");
+  await section(a, "Project");
+  await a.click(".button >> New project…");
+  await a.see(".projects form input");
+  await poll("the name field focused", () =>
+    a.eval(`document.activeElement?.matches(".projects form input")`),
+  );
+}
+
+const scenarios = { writing, world, organising, matching };
 const only = process.argv.slice(2);
 const browser = await launch();
 

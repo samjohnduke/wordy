@@ -8,7 +8,7 @@ import { Project } from "../src/doc/project";
 import type { NodeId } from "../src/doc/schema";
 import { Histories } from "../src/editor/history";
 import { BodyBinding } from "../src/editor/binding";
-import { createItem } from "../src/ui/sidebar";
+import { createItem } from "../src/app/create";
 import { Peer } from "./peer";
 
 beforeEach(() => {

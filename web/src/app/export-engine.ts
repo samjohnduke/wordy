@@ -1,8 +1,8 @@
 import type { BackupFile, Counts, ExportOptions, Format } from "./exporter";
 import loadBook, * as book from "../exporter/book.js";
-import bookUrl from "../exporter/book_bg.wasm.gz?url";
+import bookUrl from "../exporter/book_bg.wasm.bin?url";
 import loadPdf, * as pdf from "../exporter/book_pdf.js";
-import pdfUrl from "../exporter/book_pdf_bg.wasm.gz?url";
+import pdfUrl from "../exporter/book_pdf_bg.wasm.bin?url";
 
 type Read = (url: string) => Promise<ReadableStream<Uint8Array>>;
 

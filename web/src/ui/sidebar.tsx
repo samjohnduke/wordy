@@ -22,9 +22,10 @@ import {
   type OutlineNode,
   unfoldTo,
 } from "../app/outline";
+import { canHold, createItem } from "../app/create";
+import { scenesNaming } from "../app/mentions";
 import { readStored, store as remember } from "../app/prefs";
 import { searchProject } from "../app/search";
-import type { Workspace } from "../app/workspace";
 import {
   useCanWrite,
   useProjectStore,
@@ -32,7 +33,8 @@ import {
   useWorkspace,
   useWorkspaceState,
 } from "./hooks";
-import { ENTITY_ICONS, Icon, Menu, type MenuItem, number } from "./kit";
+import { ENTITY_ICONS, Icon, IconButton, Menu, type MenuItem, number } from "./kit";
+import { SettingsNav } from "./settings-nav";
 
 export function totalWords(outline: Outline, words: ReadonlyMap<NodeId, number>, id: NodeId) {
   let sum = words.get(id) ?? 0;
@@ -40,7 +42,6 @@ export function totalWords(outline: Outline, words: ReadonlyMap<NodeId, number>,
   return sum;
 }
 
-const RANK: Partial<Record<Kind, number>> = { root: 0, act: 1, chapter: 2, scene: 3 };
 const NEW_KINDS: Record<Space, Kind[]> = {
   manuscript: ["chapter", "scene", "act"],
   world: ["entity", "folder"],
@@ -53,34 +54,18 @@ const EMPTY: Record<Space, string> = {
   notes: "Research, ideas and anything that isn’t the story itself.",
 };
 
-const canHold = (parent: OutlineNode, kind: Kind) =>
-  isContainer(parent.kind) && (RANK[kind] === undefined || RANK[parent.kind]! < RANK[kind]!);
-
-/** Adds beside or inside what is open, at the nearest level that suits the new item. */
-export function createItem(workspace: Workspace, space: Space, kind: Kind, template?: string) {
-  const { project, snapshot } = workspace.store;
-  const { nodes, roots } = snapshot.outline;
-  const root = roots[space];
-  if (!root) return;
-  let parent = nodes.get(workspace.state.view as NodeId);
-  if (parent?.space !== space || parent.trashed) parent = nodes.get(root)!;
-  let after: NodeId | undefined;
-  while (!canHold(parent, kind) && parent.parent) {
-    after = parent.id;
-    parent = nodes.get(parent.parent)!;
-  }
-  if (kind === "scene") return workspace.addScene(parent.id, after);
-  if (kind === "chapter") return workspace.addChapter(parent.id, after);
-  const label = template ? templateById(template).label : KIND_LABELS[kind];
-  const title = template === "custom" ? "New item" : `New ${label.toLowerCase()}`;
-  const id = project.createNode(parent.id, kind, title, after);
-  if (template) project.edit(id, (node) => node.set("template", template));
-  workspace.added(id);
-  workspace.openNew(id);
-}
-
 export function Sidebar() {
   const section = useWorkspaceState((state) => state.section);
+  const inSettings = useWorkspaceState((state) => state.view === "settings");
+  if (inSettings)
+    return (
+      <nav className="sidebar" aria-label="Settings">
+        <div className="sidebar-head">
+          <h2>Settings</h2>
+        </div>
+        <SettingsNav />
+      </nav>
+    );
   return (
     <nav className="sidebar" aria-label={section === "search" ? "Search" : SPACE_LABELS[section]}>
       {section === "search" ? <Search /> : <SpaceTree key={section} space={section} />}
@@ -134,11 +119,20 @@ function SpaceTree({ space }: { space: Space }) {
     return () => cancelAnimationFrame(frame);
   }, [view, here]);
 
+  const naming = useWorkspaceState((state) => state.mentions);
+  const named = space === "manuscript" && naming ? outline.nodes.get(naming) : undefined;
+  const words = useSnapshot((snapshot) => snapshot.words);
+  const shown = useMemo(
+    () => (named ? scenesNaming(store, outline, named.id) : undefined),
+    // `words` changes whenever text does.
+    [named, outline, words, store],
+  );
+
   const rows = (parent: NodeId | undefined, depth: number): React.ReactNode =>
     (parent && outline.nodes.get(parent)?.children)?.map((id) => {
       const node = outline.nodes.get(id);
-      if (!node) return null;
-      const open = !closed.has(id);
+      if (!node || (shown && !shown.has(id))) return null;
+      const open = !closed.has(id) || shown !== undefined;
       return (
         <li key={id} role="none">
           <Row
@@ -174,6 +168,16 @@ function SpaceTree({ space }: { space: Space }) {
           </Menu>
         )}
       </div>
+      {named && (
+        <p className="only">
+          <span>Mentions {named.title}</span>
+          <IconButton
+            icon="close"
+            label="Show the whole book again"
+            onClick={() => workspace.set({ mentions: undefined })}
+          />
+        </p>
+      )}
       <div
         ref={tree}
         className="tree"
@@ -199,7 +203,10 @@ function SpaceTree({ space }: { space: Space }) {
               ))}
           </div>
         )}
-        {trashed.length > 0 && (
+        {named && shown?.size === 0 && (
+          <p className="quiet">Nothing in the book mentions {named.title} yet.</p>
+        )}
+        {trashed.length > 0 && !named && (
           <details className="trash">
             <summary>Trash ({trashed.length})</summary>
             <ul>{rows(trash, 0)}</ul>
@@ -344,6 +351,12 @@ function Row({
         else if (event.key === "F2" && canWrite) setRenaming(id);
         else if (event.key === "ArrowRight" && container) onToggle(id, true);
         else if (event.key === "ArrowLeft" && container) onToggle(id, false);
+        else if ((event.key === "Delete" || event.key === "Backspace") && canRename) {
+          const rows = [...document.querySelectorAll<HTMLElement>(".tree [role=treeitem]")];
+          const next = rows[rows.indexOf(event.currentTarget) + 1] ?? rows.at(-2);
+          workspace.trash(id);
+          next?.focus();
+        } else if (event.key === "Escape") workspace.editor?.view.focus();
       }}
       onDragStart={(event) => {
         dragged = id;

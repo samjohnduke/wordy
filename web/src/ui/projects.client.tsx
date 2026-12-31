@@ -136,6 +136,7 @@ function NewBook({
         {children}
         <input
           value={name}
+          autoFocus={location.hash === "#new"}
           required
           placeholder="Working title"
           aria-label="Name of a new project"

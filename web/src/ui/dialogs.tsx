@@ -1,7 +1,18 @@
 import { type KeyboardEvent, useCallback, useMemo, useState } from "react";
-import { displayTitle, isPageChapter, liveItems, type OutlineNode, trail } from "../app/outline";
+import { commandsFor } from "../app/commands";
+import { keys } from "../app/keys";
+import { bestRank, matchRank } from "../app/match";
+import {
+  descend,
+  displayTitle,
+  isPageChapter,
+  liveItems,
+  type Outline,
+  type OutlineNode,
+  trail,
+} from "../app/outline";
 import type { Dialog } from "../app/workspace";
-import { KIND_LABELS, SPACE_LABELS, templateById } from "../doc/schema";
+import { KIND_LABELS, type NodeId, SPACE_LABELS, templateById } from "../doc/schema";
 import { setLink } from "../editor/commands";
 import {
   useCanWrite,
@@ -10,18 +21,17 @@ import {
   useWorkspace,
   useWorkspaceState,
 } from "./hooks";
-import { Modal } from "./kit";
+import { Modal, plural } from "./kit";
 
 export function Dialogs() {
   const workspace = useWorkspace();
   const dialog = useWorkspaceState((state) => state.dialog);
   const close = () => workspace.set({ dialog: undefined });
   if (!dialog) return null;
-  if (dialog.type === "open")
-    return <Picker title="Open" onPick={(node) => workspace.open(node.id)} onClose={close} />;
+  if (dialog.type === "open") return <Palette onClose={close} />;
   if (dialog.type === "reference")
     return (
-      <Picker
+      <PagePicker
         title="Keep in view"
         onPick={(node) => workspace.keepInView(node.id)}
         onClose={close}
@@ -33,56 +43,100 @@ export function Dialogs() {
   return <Delete dialog={dialog} onClose={close} />;
 }
 
+interface Option {
+  key: string;
+  label: string;
+  /** Said more quietly under the label. */
+  detail?: string;
+  keys?: string;
+  run: () => unknown;
+}
+
 const MAX_SHOWN = 50;
+
+const ranked = <T,>(all: Iterable<T>, rank: (one: T) => number) =>
+  [...all]
+    .map((one) => ({ one, rank: rank(one) }))
+    .filter(({ rank }) => rank > 0)
+    .sort((a, b) => b.rank - a.rank)
+    .slice(0, MAX_SHOWN)
+    .map(({ one }) => one);
+
+function itemOptions(
+  outline: Outline,
+  text: string,
+  onPick: (node: OutlineNode) => void,
+  filter: (node: OutlineNode) => boolean = () => true,
+): Option[] {
+  const found = ranked([...liveItems(outline)].filter(filter), (node) =>
+    bestRank(displayTitle(outline, node), node.aliases, text),
+  );
+  return found.map((node) => {
+    const title = displayTitle(outline, node);
+    const alias =
+      matchRank(title, text) < 2
+        ? node.aliases.find((name) => matchRank(name, text) > 1 && text.trim())
+        : undefined;
+    const kind =
+      node.kind === "entity" ? templateById(node.template).label : KIND_LABELS[node.kind];
+    const place = [SPACE_LABELS[node.space], ...trail(outline, node.id)].join(" › ");
+    return {
+      key: node.id,
+      label: title,
+      detail: `${alias ? `also ${alias} · ` : ""}${place} · ${kind}`,
+      run: () => onPick(node),
+    };
+  });
+}
+
+function Palette({ onClose }: { onClose: () => void }) {
+  const workspace = useWorkspace();
+  const outline = useSnapshot((snapshot) => snapshot.outline);
+  const options = useCallback(
+    (text: string): Option[] => {
+      if (!text.startsWith(">"))
+        return itemOptions(outline, text, (node) => workspace.open(node.id));
+      const commands = commandsFor(workspace).filter(({ unlisted }) => !unlisted);
+      return ranked(commands, ({ group, label }) =>
+        Math.max(matchRank(label, text.slice(1)), matchRank(`${group} ${label}`, text.slice(1))),
+      ).map(({ group, label, keys, run }) => ({ key: label, label, detail: group, keys, run }));
+    },
+    [workspace, outline],
+  );
+  return (
+    <Picker
+      title="Open"
+      placeholder="Go to a page, or type > for commands"
+      options={options}
+      onClose={onClose}
+    />
+  );
+}
 
 function Picker({
   title,
-  filter = () => true,
-  onPick,
-  onCreate,
+  placeholder = title,
+  options,
   onClose,
 }: {
   title: string;
-  filter?: (node: OutlineNode) => boolean;
-  onPick: (node: OutlineNode) => void;
-  onCreate?: (title: string) => void;
+  placeholder?: string;
+  options: (text: string) => Option[];
   onClose: () => void;
 }) {
-  const outline = useSnapshot((snapshot) => snapshot.outline);
   const [text, setText] = useState("");
   const [at, setAt] = useState(0);
-  const found = useMemo(() => {
-    const want = text.trim().toLowerCase();
-    return [...liveItems(outline)]
-      .filter(filter)
-      .map((node) => {
-        const names = [displayTitle(outline, node), ...node.aliases].map((name) =>
-          name.toLowerCase(),
-        );
-        const score = names.some((name) => name.startsWith(want))
-          ? 0
-          : names.some((name) => name.includes(want))
-            ? 1
-            : 2;
-        return { node, score };
-      })
-      .filter(({ score }) => score < 2)
-      .sort((a, b) => a.score - b.score)
-      .slice(0, MAX_SHOWN)
-      .map(({ node }) => node);
-  }, [outline, text, filter]);
-  const create = onCreate && text.trim() ? text.trim() : undefined;
-  const count = found.length + (create ? 1 : 0);
+  const found = useMemo(() => options(text), [options, text]);
   const pick = (index: number) => {
     onClose();
-    const node = found[index];
     // After the dialog has given focus back.
-    setTimeout(() => (node ? onPick(node) : create && onCreate!(create)));
+    setTimeout(() => found[index]?.run());
   };
-  const keys = (event: KeyboardEvent) => {
-    if (event.key === "ArrowDown") setAt((at + 1) % Math.max(count, 1));
-    else if (event.key === "ArrowUp") setAt((at - 1 + count) % Math.max(count, 1));
-    else if (event.key === "Enter" && count) pick(at);
+  const keyDown = (event: KeyboardEvent) => {
+    const count = Math.max(found.length, 1);
+    if (event.key === "ArrowDown") setAt((at + 1) % count);
+    else if (event.key === "ArrowUp") setAt((at - 1 + count) % count);
+    else if (event.key === "Enter" && found.length) pick(at);
     else return;
     event.preventDefault();
   };
@@ -91,22 +145,22 @@ function Picker({
       <input
         autoFocus
         value={text}
-        placeholder={title}
+        placeholder={placeholder}
         aria-label={title}
         role="combobox"
         aria-expanded
         aria-controls="picker"
-        aria-activedescendant={count ? `pick-${at}` : undefined}
+        aria-activedescendant={found.length ? `pick-${at}` : undefined}
         onChange={(event) => {
           setText(event.target.value.normalize("NFC"));
           setAt(0);
         }}
-        onKeyDown={keys}
+        onKeyDown={keyDown}
       />
       <ul id="picker" role="listbox" aria-label={title}>
-        {found.map((node, index) => (
+        {found.map(({ key, label, detail, keys: chord }, index) => (
           <li
-            key={node.id}
+            key={key}
             id={`pick-${index}`}
             role="option"
             aria-selected={index === at}
@@ -116,31 +170,32 @@ function Picker({
             onPointerMove={() => setAt(index)}
             onClick={() => pick(index)}
           >
-            {displayTitle(outline, node)}
-            <small>
-              {[SPACE_LABELS[node.space], ...trail(outline, node.id)].join(" › ")} ·{" "}
-              {node.kind === "entity" ? templateById(node.template).label : KIND_LABELS[node.kind]}
-            </small>
+            {label}
+            {detail && <small>{detail}</small>}
+            {chord && <kbd>{keys(chord)}</kbd>}
           </li>
         ))}
-        {create && (
-          <li
-            id={`pick-${found.length}`}
-            role="option"
-            aria-selected={at === found.length}
-            onPointerMove={() => setAt(found.length)}
-            onClick={() => pick(found.length)}
-          >
-            Create “{create}”
-          </li>
-        )}
-        {!count && <li className="quiet">Nothing matches.</li>}
+        {!found.length && <li className="quiet">Nothing matches.</li>}
       </ul>
     </Modal>
   );
 }
 
-const isEntity = (node: OutlineNode) => node.kind === "entity";
+function PagePicker({
+  title,
+  filter,
+  onPick,
+  onClose,
+}: {
+  title: string;
+  filter?: (node: OutlineNode) => boolean;
+  onPick: (node: OutlineNode) => void;
+  onClose: () => void;
+}) {
+  const outline = useSnapshot((snapshot) => snapshot.outline);
+  const options = (text: string) => itemOptions(outline, text, onPick, filter);
+  return <Picker title={title} options={options} onClose={onClose} />;
+}
 
 function LinkPicker({
   dialog: { range },
@@ -151,6 +206,7 @@ function LinkPicker({
 }) {
   const workspace = useWorkspace();
   const { project } = useProjectStore();
+  const outline = useSnapshot((snapshot) => snapshot.outline);
   const link = (id: OutlineNode["id"], title: string) => {
     const view = workspace.editor?.view;
     if (!view) return;
@@ -160,12 +216,31 @@ function LinkPicker({
     setLink(id, title, opened)(view.state, view.dispatch);
     view.focus();
   };
+  const create = (title: string) =>
+    link(project.createNode(project.root("world")!, "entity", title), title);
   return (
     <Picker
       title="Link to"
-      filter={isEntity}
-      onPick={(node) => link(node.id, node.title)}
-      onCreate={(title) => link(project.createNode(project.root("world")!, "entity", title), title)}
+      placeholder="Link to a character, place, chapter or note"
+      options={(text) => {
+        const found = itemOptions(outline, text, (node) =>
+          link(node.id, displayTitle(outline, node)),
+        );
+        // People and places first: they are what most links are to.
+        const [entities, others] = [true, false].map((wanted) =>
+          found.filter(
+            ({ key }) => (outline.nodes.get(key as NodeId)?.kind === "entity") === wanted,
+          ),
+        );
+        const title = text.trim();
+        const making: Option = {
+          key: "create",
+          label: `Create “${title}”`,
+          detail: SPACE_LABELS.world,
+          run: () => create(title),
+        };
+        return [...entities!, ...(title ? [making] : []), ...others!];
+      }}
       onClose={onClose}
     />
   );
@@ -181,7 +256,7 @@ function Which({
   const workspace = useWorkspace();
   const filter = useCallback((node: OutlineNode) => entities.includes(node.id), [entities]);
   return (
-    <Picker
+    <PagePicker
       title="Which one?"
       filter={filter}
       onPick={(node) => workspace.open(node.id)}
@@ -239,16 +314,16 @@ function Delete({
   const workspace = useWorkspace();
   const node = useSnapshot((snapshot) => snapshot.outline.nodes.get(id));
   const title = useSnapshot(({ outline }) => node && displayTitle(outline, node));
-  const holds = useSnapshot(
-    ({ outline }) => !!node?.children.length && !isPageChapter(outline, node),
+  const holds = useSnapshot(({ outline }) =>
+    node && !isPageChapter(outline, node) ? [...descend(outline, node.id)].length : 0,
   );
   const canWrite = useCanWrite();
   if (!node || !canWrite) return null;
   return (
     <Modal title={`Delete “${title}”?`} onClose={onClose}>
       <p>
-        {holds && "Everything inside it goes too. "}
-        This can’t be undone, on any device.
+        {holds > 0 && `The ${plural(holds, "item")} inside it ${holds === 1 ? "goes" : "go"} too. `}
+        You can’t undo this, on any device.
       </p>
       <footer>
         <button type="button" className="button" autoFocus onClick={onClose}>

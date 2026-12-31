@@ -8,7 +8,7 @@ import { type ViewId, Workspace } from "../src/app/workspace";
 import { Project } from "../src/doc/project";
 import type { Kind, NodeId, Space } from "../src/doc/schema";
 import { queryPattern } from "../src/editor/annotations";
-import { createItem } from "../src/ui/sidebar";
+import { createItem } from "../src/app/create";
 
 function browserStorage() {
   const kept = new Map<string, string>();

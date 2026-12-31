@@ -1,7 +1,7 @@
+import { createItem } from "../app/create";
 import { descend, displayTitle, itemOf } from "../app/outline";
 import { useCanWrite, useProjectStore, useSnapshot, useWorkspace } from "./hooks";
 import { clothFor, plural, SavedInput } from "./kit";
-import { createItem } from "./sidebar";
 
 export function Home() {
   const store = useProjectStore();
@@ -82,7 +82,7 @@ function Continue() {
       )}
       <div className="actions">
         <button type="button" className="button primary" onClick={() => workspace.open(scene.id)}>
-          {!canWrite ? "Read" : text ? "Continue writing" : "Start writing"}
+          {!canWrite ? "Read the book" : text ? "Continue writing" : "Start writing"}
         </button>
       </div>
     </section>

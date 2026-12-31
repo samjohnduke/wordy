@@ -69,9 +69,10 @@ export default defineConfig({
     // Vite can't load the default entry's direct wasm import; the `web` build takes a URL instead.
     alias: [{ find: /^loro-crdt$/, replacement: "loro-crdt/web" }],
   },
+  define: { __BUILT_AT__: Date.now() },
   // Assets are served by this Worker, whose route only covers `/app*`.
   build: { assetsDir: "app/assets", target: "es2022" },
   optimizeDeps: { exclude: ["loro-crdt"] },
   // Only the shared protocol, because the site's folder also holds its local secrets.
-  server: { fs: { allow: [".", "../site/src/server/rooms"] } },
+  server: { fs: { allow: [".", "../site/src/server/rooms", "../crates/wordy-app/themes"] } },
 });

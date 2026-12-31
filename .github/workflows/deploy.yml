@@ -51,10 +51,29 @@ jobs:
             exit 1
           fi
 
-  deploy:
-    name: Site, then web app
+  # Apart from the deploy, so that no Rust build script runs beside the API token.
+  exporter:
+    name: Book exporter
     needs: ready
     if: needs.ready.outputs.sha != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ needs.ready.outputs.sha }}
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: web/scripts/build-exporter.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: exporter
+          path: web/src/exporter
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    name: Site, then web app
+    needs: [ready, exporter]
     runs-on: ubuntu-latest
     concurrency: deploy
     # Holds the API token, and only accepts main and v* tags.
@@ -74,6 +93,10 @@ jobs:
           cache-dependency-path: |
             site/pnpm-lock.yaml
             web/pnpm-lock.yaml
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: exporter
+          path: web/src/exporter
       - run: pnpm install --frozen-lockfile
         working-directory: site
       - run: pnpm install --frozen-lockfile

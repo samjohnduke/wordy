@@ -99,8 +99,12 @@ With the server from step 1 running:
 ```sh
 cd web
 pnpm install
+pnpm exporter                         # needs rustup; again after changes to crates/wordy-export
 pnpm dev                              # http://localhost:5180/app
 ```
+
+`pnpm exporter` compiles the desktop app's exporter for the browser. The first run takes a few
+minutes and the app won't build without it.
 
 It passes sign-in and sync through to the site on port 8787, so accounts and projects are
 the same ones. Sign in at <http://localhost:5180/login>, not on port 8787, so that it

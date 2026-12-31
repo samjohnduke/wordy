@@ -96,7 +96,10 @@ jobs:
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
 
+      - uses: Swatinem/rust-cache@v2
+
       - run: pnpm install --frozen-lockfile
+      - run: pnpm exporter
       - run: pnpm format:check
       - run: pnpm typecheck
       - run: pnpm test

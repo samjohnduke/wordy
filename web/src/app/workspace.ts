@@ -1,8 +1,8 @@
 import type { Spot } from "../doc/project";
-import type { NodeId, Space } from "../doc/schema";
+import { hasBody, type NodeId, type Space } from "../doc/schema";
 import type { Editor } from "../editor/view";
 import { Arranging, type Step } from "./arranging";
-import { descend, fullTitle, openedBy, type Outline } from "./outline";
+import { descend, fullTitle, openedBy, type Outline, type OutlineNode } from "./outline";
 import { type Place, Places } from "./places";
 import { prefs, readStored, store } from "./prefs";
 import { askAfterRename } from "./rename";
@@ -12,6 +12,8 @@ export type Page = "home" | "settings";
 export type ViewId = Page | NodeId;
 export type Panel = "sheet" | "comments" | "versions";
 export type Section = Space | "search";
+export type SettingsSection =
+  "account" | "export" | "appearance" | "text" | "project" | "shortcuts" | "updates" | "advanced";
 
 export type Dialog =
   | { type: "open" }
@@ -25,6 +27,10 @@ export interface WorkspaceState {
   view: ViewId;
   tabs: NodeId[];
   section: Section;
+  settings: SettingsSection;
+  /** Whose scenes the manuscript is narrowed to. */
+  mentions: NodeId | undefined;
+  resolvedShown: boolean;
   panel: Panel;
   dialog: Dialog | undefined;
   find: "closed" | "find" | "replace";
@@ -51,6 +57,9 @@ export class Workspace {
   revealed: ViewId | undefined;
   /** Where the last move leads. The address bar, and so `state.view`, follows a moment later. */
   heading: ViewId;
+  private beforeSettings: ViewId = "home";
+  /** Set while a page with names in it is open. */
+  nameCard: (() => void) | undefined;
   private jump: { node: NodeId; place: Place } | undefined;
   private unnamed: NodeId | undefined;
   private settled: Outline | undefined;
@@ -61,6 +70,8 @@ export class Workspace {
     readonly store: ProjectStore,
     view: ViewId,
     private readonly visit: (view: ViewId, replace?: boolean) => void,
+    /** Goes to the list of projects. */
+    readonly leave: (to?: "new") => void = () => {},
   ) {
     this.heading = view;
     this.places = new Places(`wordy-places-${store.id}`);
@@ -68,6 +79,9 @@ export class Workspace {
       view,
       tabs: readStored<NodeId[]>(this.tabsKey, []),
       section: "manuscript",
+      settings: "account",
+      mentions: undefined,
+      resolvedShown: false,
       panel: "sheet",
       dialog: undefined,
       find: "closed",
@@ -136,6 +150,8 @@ export class Workspace {
   /** Follows the address bar. */
   show(asked: ViewId) {
     this.heading = asked;
+    if (asked === "settings" && this.state.view !== "settings")
+      this.beforeSettings = this.state.view;
     if (isPage(asked)) return this.set({ view: asked, find: "closed" });
     const view = this.opened(asked);
     const node = this.store.snapshot.outline.nodes.get(view);
@@ -201,6 +217,77 @@ export class Workspace {
     const stays = (tab: NodeId) => !closes(tab) && nodes.has(tab);
     const at = tabs.indexOf(view);
     this.navigate(tabs.slice(at).find(stays) ?? tabs.slice(0, at).findLast(stays) ?? "home");
+  }
+
+  closeOpenTab() {
+    const { view } = this.state;
+    if (!isPage(view)) this.closeTab(view);
+  }
+  stepTab(by: 1 | -1) {
+    const { view } = this.state;
+    const { nodes } = this.store.snapshot.outline;
+    const tabs = this.state.tabs.filter((tab) => nodes.has(tab));
+    if (!tabs.length) return;
+    const at = isPage(view) ? (by > 0 ? -1 : 0) : tabs.indexOf(view);
+    this.open(tabs[(at + by + tabs.length) % tabs.length]!);
+  }
+
+  /** The part of the project being worked in. */
+  get space(): Space {
+    const { view, section } = this.state;
+    const open = isPage(view) ? undefined : this.store.snapshot.outline.nodes.get(view);
+    return open?.space ?? (section === "search" ? "manuscript" : section);
+  }
+  /** Goes to the page above or below the open one in the sidebar. */
+  stepPage(by: 1 | -1) {
+    const { outline } = this.store.snapshot;
+    const readable = (node: OutlineNode) => hasBody(node.kind);
+    const pages = [...descend(outline, outline.roots[this.space])].filter(readable);
+    const at = pages.findIndex((node) => node.id === this.state.view);
+    const next = at < 0 ? pages.at(by > 0 ? 0 : -1) : pages[at + by];
+    if (next) this.open(next.id);
+  }
+
+  showSection(section: Section) {
+    this.leaveSettings();
+    prefs.set({ sidebar: true });
+    this.set({ section, focus: false, mentions: undefined });
+  }
+  showMentions(mentions: NodeId) {
+    this.showSection("manuscript");
+    this.set({ mentions });
+  }
+  focusSidebar() {
+    this.showSection(this.space);
+    setTimeout(() => {
+      const rows = document.querySelectorAll<HTMLElement>(".tree [role=treeitem]");
+      ([...rows].find((row) => row.tabIndex === 0) ?? rows[0])?.focus();
+    });
+  }
+  leaveSettings() {
+    if (this.state.view === "settings") this.open(this.beforeSettings);
+  }
+  openSettings(settings: SettingsSection) {
+    this.set({ settings });
+    this.open("settings");
+  }
+
+  saveNow() {
+    const { online, state } = this.store.room;
+    if (state.unsaved) return this.notify("This browser won’t store your work. Keep the tab open.");
+    this.notify(
+      online ? "Saved. Wordy saves as you write." : "Saved in this browser. It syncs once online.",
+    );
+  }
+
+  /** Whichever of the text and the outline changed last, as the shortcut does in the text. */
+  undoAnywhere() {
+    if (this.editor) this.editor.undo();
+    else this.undo();
+  }
+  redoAnywhere() {
+    if (this.editor) this.editor.redo();
+    else this.redo();
   }
 
   undo() {
@@ -384,6 +471,12 @@ export class Workspace {
   showPanel(panel: Panel) {
     prefs.set({ [this.panelPref]: true });
     this.set({ panel, focus: false });
+  }
+
+  togglePanel() {
+    if (isPage(this.state.view)) return;
+    prefs.set({ [this.panelPref]: this.state.focus || !prefs.get()[this.panelPref] });
+    this.set({ focus: false });
   }
 
   keepInView(asked: NodeId) {

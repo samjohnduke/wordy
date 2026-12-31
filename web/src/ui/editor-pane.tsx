@@ -12,21 +12,21 @@ import {
 } from "../editor/annotations";
 import {
   activeMarks,
-  addCommentMark,
   clearFormatting,
   FORMATS,
   type Format,
   insertSceneBreak,
   isHighlighted,
-  markableRange,
   selectedParagraphs,
   setBlock,
   toggleFormat,
   toggleHighlight,
 } from "../editor/commands";
-import { schema } from "../editor/schema";
 import { createEditor, type Editor } from "../editor/view";
+import { editComment, startComment } from "../app/comments";
+import { createItem } from "../app/create";
 import { withKeys } from "../app/keys";
+import { makePicture, PICTURES } from "../app/snippet";
 import { prefs } from "../app/prefs";
 import {
   canBeUntitled,
@@ -36,7 +36,7 @@ import {
   openedBy,
   type OutlineNode,
 } from "../app/outline";
-import { isPage, type Workspace } from "../app/workspace";
+import { isPage } from "../app/workspace";
 import {
   useCanWrite,
   usePrefs,
@@ -47,7 +47,7 @@ import {
 } from "./hooks";
 import { Icon, IconButton, Menu, plural, SavedInput } from "./kit";
 import { NameCard } from "./name-card";
-import { createItem, totalWords } from "./sidebar";
+import { totalWords } from "./sidebar";
 
 export function NodePane({ id }: { id: NodeId }) {
   const node = useSnapshot((snapshot) => snapshot.outline.nodes.get(id));
@@ -66,7 +66,7 @@ export function NodePane({ id }: { id: NodeId }) {
   const writing = canWrite && !node.trashed;
   return (
     <>
-      {hasBody(node.kind) && writing && <Toolbar node={id} />}
+      {hasBody(node.kind) && writing && <Toolbar />}
       {hasBody(node.kind) && <FindBar key={id} canWrite={writing} />}
       <div className="page-scroll">
         {node.trashed && (
@@ -229,14 +229,8 @@ function Body({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
       spellcheck,
       actions: {
         pickLink: (range) => workspace.set({ dialog: { type: "link", range } }),
-        comment: () => startComment(workspace, id),
-        editComment: () => {
-          const { $from } = created.view.state.selection;
-          const mark = $from.marks().find((one) => one.type === schema.marks.comment);
-          if (!mark) return startComment(workspace, id);
-          workspace.showPanel("comments");
-          workspace.set({ comment: { id: mark.attrs.value, editing: true } });
-        },
+        comment: () => startComment(workspace),
+        editComment: () => editComment(workspace),
       },
       onUpdate: (_, { typed, moved }) => {
         workspace.editorChanged();
@@ -288,16 +282,6 @@ function Body({ node, canWrite }: { node: OutlineNode; canWrite: boolean }) {
       <NameCard />
     </>
   );
-}
-
-function startComment(workspace: Workspace, node: NodeId) {
-  const view = workspace.editor?.view;
-  if (!view) return;
-  if (!markableRange(view.state)) return workspace.notify("Select the words to comment on.");
-  const id = workspace.store.project.addComment(node, "");
-  addCommentMark(id)(view.state, view.dispatch);
-  workspace.showPanel("comments");
-  workspace.set({ comment: { id, editing: true } });
 }
 
 function centreCaret({ view }: Editor, scroller: HTMLElement) {
@@ -371,7 +355,7 @@ const FORMAT_KEYS: Record<Format, { label: string; keys: string; sample: string 
   underline: { label: "Underline", keys: "Mod+U", sample: "U" },
 };
 
-function Toolbar({ node }: { node: NodeId }) {
+function Toolbar() {
   const workspace = useWorkspace();
   useWorkspaceState((state) => state.editorTick);
   const view = workspace.editor?.view;
@@ -430,13 +414,13 @@ function Toolbar({ node }: { node: NodeId }) {
       <span className="divider" />
       <IconButton
         icon="link"
-        label={withKeys("Link a character or place", "Mod+K")}
+        label={withKeys("Link a character, place or page", "Mod+K")}
         onClick={() => workspace.set({ dialog: { type: "link" } })}
       />
       <IconButton
         icon="comment"
         label={withKeys("Comment", "Mod+Shift+M")}
-        onClick={() => startComment(workspace, node)}
+        onClick={() => startComment(workspace)}
       />
       <IconButton
         icon="break"
@@ -448,6 +432,15 @@ function Toolbar({ node }: { node: NodeId }) {
         label={withKeys("Clear formatting", "Mod+\\")}
         onClick={() => run(clearFormatting)}
       />
+      <Menu
+        label="Picture of the selection"
+        items={PICTURES.map(({ label, wide, dark }) => ({
+          label,
+          run: () => makePicture(workspace, wide, dark),
+        }))}
+      >
+        <Icon name="picture" />
+      </Menu>
     </div>
   );
 }

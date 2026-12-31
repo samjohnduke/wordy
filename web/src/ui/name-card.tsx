@@ -42,7 +42,9 @@ export function NameCard() {
       doc = view.state.doc;
       watching.textMoved();
     });
+    workspace.nameCard = watching.showAtCaret;
     return () => {
+      workspace.nameCard = undefined;
       unsubscribe();
       watching.stop();
     };
@@ -219,6 +221,13 @@ function watch(
   const scroll = (event: Event) => {
     if ((event.target as Node).contains(view.dom)) textMoved();
   };
+  const showAtCaret = () => {
+    const name = nameBeside(view.state);
+    if (!name) return;
+    const caret = view.coordsAtPos(view.state.selection.head);
+    hover.openAt(anchored(view, name, caret.left, (caret.top + caret.bottom) / 2));
+    settle();
+  };
   const keydown = (event: KeyboardEvent) => {
     if (MODIFIERS.includes(event.key)) return;
     const { open } = hover;
@@ -232,11 +241,7 @@ function watch(
     if (!command || event.code !== "KeyJ" || !isInText(view)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    const name = open ? undefined : nameBeside(view.state);
-    if (!name) return;
-    const caret = view.coordsAtPos(view.state.selection.head);
-    hover.openAt(anchored(view, name, caret.left, (caret.top + caret.bottom) / 2));
-    settle();
+    if (!open) showAtCaret();
   };
 
   const listening = new AbortController();
@@ -252,6 +257,7 @@ function watch(
 
   return {
     textMoved,
+    showAtCaret,
     stop() {
       listening.abort();
       textMoved();

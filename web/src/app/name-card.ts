@@ -55,7 +55,7 @@ const isLive = (project: Project, id: NodeId) =>
 /** What the card says. Follows the desktop app's `panels/card.rs`. */
 export function facts(project: Project, id: NodeId): Facts | undefined {
   const node = project.node(id);
-  if (!node || !isLive(project, id)) return undefined;
+  if (node?.kind !== "entity" || !isLive(project, id)) return undefined;
   const template = templateById(node.template);
   const { fields, aliases } = node;
   const relations = node.relations

@@ -58,6 +58,22 @@ export async function register(): Promise<Account> {
   return { ...user, device: device.id };
 }
 
+export interface Device {
+  id: string;
+  name: string;
+  platform: string;
+  lastSeenAt: string | number;
+}
+
+export async function listDevices(): Promise<Device[]> {
+  const response = await call("/api/devices");
+  return ((await response.json()) as { devices: Device[] }).devices;
+}
+
+export async function removeDevice(id: string): Promise<void> {
+  await call(`/api/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
 export async function listProjects(): Promise<RemoteProject[]> {
   const response = await call("/api/projects");
   return ((await response.json()) as { projects: RemoteProject[] }).projects;
