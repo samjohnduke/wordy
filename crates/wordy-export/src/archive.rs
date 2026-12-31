@@ -65,13 +65,13 @@ pub struct Backup {
 impl Backup {
     pub fn new(folder: &str) -> Self {
         Self {
-            folder: folder.to_string(),
+            folder: crate::file_stem(folder),
             zip: ZipWriter::new(io::Cursor::new(Vec::new())),
         }
     }
 
     pub fn add(&mut self, path: &str, bytes: &[u8]) -> Result<()> {
-        if !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))) {
+        if !wordy_doc::storage::safe_relative(path) {
             return Err(anyhow!("{path} is not a path inside the project"));
         }
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -125,7 +125,9 @@ mod tests {
         let snapshot = project.doc.export(wordy_doc::loro::ExportMode::Snapshot).unwrap();
         backup.add("project.loro", &snapshot).unwrap();
         backup.add("assets/map.png", b"a map").unwrap();
-        assert!(backup.add("../outside", b"x").is_err());
+        for path in ["../outside", "..\\outside", "a\\b", "/outside", "a\0b", ""] {
+            assert!(backup.add(path, b"x").is_err(), "{path:?}");
+        }
 
         let out = tempfile::tempdir().unwrap();
         let mut zip = zip::ZipArchive::new(Cursor::new(backup.finish().unwrap())).unwrap();
@@ -133,5 +135,14 @@ mod tests {
         let dir = out.path().join("My Novel");
         assert_eq!(wordy_doc::Project::open(&dir).unwrap().name(), "My Novel");
         assert_eq!(std::fs::read(dir.join("assets/map.png")).unwrap(), b"a map");
+    }
+    #[test]
+    fn a_backup_stays_in_one_folder_whatever_its_name() {
+        for (name, folder) in [("../../up", "up"), ("a/b\\c", "abc"), ("..", "Manuscript")] {
+            let mut backup = Backup::new(name);
+            backup.add("project.loro", b"loro").unwrap();
+            let mut zip = zip::ZipArchive::new(Cursor::new(backup.finish().unwrap())).unwrap();
+            assert_eq!(zip.by_index(0).unwrap().name(), format!("{folder}/project.loro"));
+        }
     }
 }
