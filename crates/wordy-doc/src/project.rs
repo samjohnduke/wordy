@@ -81,17 +81,7 @@ pub(crate) fn now_ms() -> i64 {
 impl Project {
     /// Create a new empty project in memory with the three space roots.
     pub fn new_in_memory(name: &str) -> Result<Self> {
-        let doc = LoroDoc::new();
-        doc.set_record_timestamp(true);
-        schema::configure_text_styles(&doc);
-        let project = Self {
-            doc,
-            dir: None,
-            recovered_from: None,
-            shallow_root: RefCell::new(None),
-            last_mirror: Cell::new(None),
-            saved_vv: RefCell::default(),
-        };
+        let project = Self::in_memory(Self::empty_doc());
         project.init_schema(name)?;
         project.ensure_id()?;
         Ok(project)
@@ -179,11 +169,33 @@ impl Project {
         self.doc.commit_with(CommitOptions::default().origin(META_ORIGIN));
     }
 
-    fn load_doc(path: &Path) -> Result<LoroDoc> {
-        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    pub fn from_snapshot(bytes: &[u8]) -> Result<Self> {
+        let doc = Self::empty_doc();
+        doc.import(bytes).map_err(|e| anyhow!("import: {e}"))?;
+        Ok(Self::in_memory(doc))
+    }
+
+    fn in_memory(doc: LoroDoc) -> Self {
+        Self {
+            doc,
+            dir: None,
+            recovered_from: None,
+            shallow_root: RefCell::new(None),
+            last_mirror: Cell::new(None),
+            saved_vv: RefCell::default(),
+        }
+    }
+
+    fn empty_doc() -> LoroDoc {
         let doc = LoroDoc::new();
         doc.set_record_timestamp(true);
         schema::configure_text_styles(&doc);
+        doc
+    }
+
+    fn load_doc(path: &Path) -> Result<LoroDoc> {
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let doc = Self::empty_doc();
         doc.import(&bytes)
             .map_err(|e| anyhow!("import {}: {e}", path.display()))?;
         if doc.get_tree(schema::NODES).is_empty() && doc.get_map(schema::PROJECT).is_empty() {

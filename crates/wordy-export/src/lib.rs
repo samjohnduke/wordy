@@ -10,6 +10,7 @@ pub mod docx;
 pub mod epub;
 pub mod fonts;
 pub mod markdown;
+#[cfg(feature = "pdf")]
 pub mod pdf;
 pub mod snippet;
 
@@ -54,7 +55,10 @@ pub fn render(compiled: &Compiled, format: Format) -> Result<Vec<u8>> {
     match format {
         Format::Docx => docx::render(compiled),
         Format::Epub => epub::render(compiled),
+        #[cfg(feature = "pdf")]
         Format::Pdf => pdf::render(compiled),
+        #[cfg(not(feature = "pdf"))]
+        Format::Pdf => anyhow::bail!("this build has no PDF export"),
         Format::Markdown => Ok(markdown::render(compiled).into_bytes()),
     }
 }

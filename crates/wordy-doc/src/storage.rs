@@ -159,8 +159,11 @@ pub fn write_snapshot(dir: &Path, snapshot: &[u8]) -> Result<()> {
 /// debugging. It is derived, so callers may skip it on most autosaves.
 pub fn write_json_mirror(doc: &LoroDoc, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    let json = serde_json::to_string_pretty(&doc.get_deep_value())?;
-    write_atomic(&json_path(dir), json.as_bytes())
+    write_atomic(&json_path(dir), json_mirror(doc)?.as_bytes())
+}
+
+pub fn json_mirror(doc: &LoroDoc) -> Result<String> {
+    Ok(serde_json::to_string_pretty(&doc.get_deep_value())?)
 }
 
 /// The project id as the JSON mirror has it, without loading the project.

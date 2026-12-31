@@ -2,3 +2,4 @@
 .react-router
 pnpm-lock.yaml
 test/fixtures
+src/exporter

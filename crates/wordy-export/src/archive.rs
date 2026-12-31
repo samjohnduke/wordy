@@ -56,6 +56,35 @@ pub fn write_zip<W: Write + io::Seek>(dir: &Path, writer: W) -> Result<usize> {
     Ok(count)
 }
 
+/// A backup built from files held in memory, laid out like [`write_zip`]'s.
+pub struct Backup {
+    folder: String,
+    zip: ZipWriter<io::Cursor<Vec<u8>>>,
+}
+
+impl Backup {
+    pub fn new(folder: &str) -> Self {
+        Self {
+            folder: folder.to_string(),
+            zip: ZipWriter::new(io::Cursor::new(Vec::new())),
+        }
+    }
+
+    pub fn add(&mut self, path: &str, bytes: &[u8]) -> Result<()> {
+        if !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(anyhow!("{path} is not a path inside the project"));
+        }
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        self.zip.start_file(format!("{}/{path}", self.folder), opts)?;
+        self.zip.write_all(bytes)?;
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<Vec<u8>> {
+        Ok(self.zip.finish()?.into_inner())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,5 +116,22 @@ mod tests {
             .read_to_string(&mut s)
             .unwrap();
         assert_eq!(s, "loro");
+    }
+
+    #[test]
+    fn a_backup_built_in_memory_unzips_to_a_project_folder() {
+        let project = wordy_doc::Project::new_in_memory("My Novel").unwrap();
+        let mut backup = Backup::new("My Novel");
+        let snapshot = project.doc.export(wordy_doc::loro::ExportMode::Snapshot).unwrap();
+        backup.add("project.loro", &snapshot).unwrap();
+        backup.add("assets/map.png", b"a map").unwrap();
+        assert!(backup.add("../outside", b"x").is_err());
+
+        let out = tempfile::tempdir().unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(backup.finish().unwrap())).unwrap();
+        zip.extract(out.path()).unwrap();
+        let dir = out.path().join("My Novel");
+        assert_eq!(wordy_doc::Project::open(&dir).unwrap().name(), "My Novel");
+        assert_eq!(std::fs::read(dir.join("assets/map.png")).unwrap(), b"a map");
     }
 }
